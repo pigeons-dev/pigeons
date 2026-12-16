@@ -1,0 +1,86 @@
+# @pigeons/core
+
+The [Pigeons](https://github.com/pigeons-dev/pigeons) server: open source, self-hosted email for developers and AI agents. It sends transactional email, receives mail into agent inboxes, and runs campaigns and sequences, on your own AWS account through Amazon SES.
+
+## Run it
+
+Pigeons needs Node.js 22 or later and an AWS account with SES. The quickest way to create the AWS resources is the setup wizard in the CLI, which prints the variables below:
+
+```bash
+npx @pigeons/cli setup aws --domain example.com
+```
+
+Put the variables in a `.env` file and start the server in the same directory:
+
+```bash
+npx @pigeons/core
+```
+
+The server applies its database migrations, prints an API key on the first start (save it, it is shown only once) and listens on port 3891. Its data is stored in `./data/pigeons.db`.
+
+To install it instead of running it with `npx`:
+
+```bash
+npm install -g @pigeons/core
+pigeons-server
+```
+
+The same server is published as a Docker image, `ghcr.io/pigeons-dev/pigeons`:
+
+```bash
+docker run -d --env-file .env -p 3891:3891 \
+  -v pigeons-data:/app/packages/core/data \
+  ghcr.io/pigeons-dev/pigeons:latest
+```
+
+## Configuration
+
+Variables come from the environment or from a `.env` file in the directory the server starts in. Variables already set in the environment win.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `PIGEONS_AWS_ACCESS_KEY_ID` | Yes | | AWS access key |
+| `PIGEONS_AWS_SECRET_ACCESS_KEY` | Yes | | AWS secret key |
+| `PIGEONS_AWS_REGION` | Yes | | AWS region, such as `us-east-1` |
+| `PIGEONS_FROM_EMAIL` | Yes | | Default sender address |
+| `PIGEONS_PORT` | No | `3891` | Port the server listens on |
+| `PIGEONS_DATABASE_URL` | No | `file:data/pigeons.db` | libSQL URL, such as a Turso database |
+| `PIGEONS_CONFIGURATION_SET` | No | | SES configuration set for delivery, bounce, complaint and open events |
+| `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
+| `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
+| `PIGEONS_BASE_URL` | No | | Public URL of the server, used in open-tracking links |
+| `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
+| `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
+
+## Connect SES events and inbound mail
+
+SES reports deliveries, bounces, complaints and opens, and hands over inbound mail, through two SNS topics. Subscribe them to the server over HTTPS; `pigeons setup aws` prints the exact commands.
+
+| SNS topic | Endpoint |
+|---|---|
+| Events (from the configuration set) | `POST https://<your-server>/v1/internal/ses/events` |
+| Inbound (from the receipt rule) | `POST https://<your-server>/v1/internal/ses/inbound` |
+
+The server confirms the subscriptions itself and checks the signature of every SNS message.
+
+## The API
+
+Every request sends the API key in the `x-api-key` header. Keys can be limited to scopes.
+
+| Path | What it does |
+|---|---|
+| `/v1/emails` | Send, schedule, batch, look up and cancel email |
+| `/v1/inboxes` | Agent inboxes, their messages and their threads |
+| `/v1/domains` | Sending domains, DNS verification and deliverability stats |
+| `/v1/templates` | Templates, with previews |
+| `/v1/contacts` | Contacts, tags, properties and unsubscribes |
+| `/v1/campaigns`, `/v1/sequences`, `/v1/topics` | Campaigns, multi-step sequences and subscription topics |
+| `/v1/webhooks` | Signed webhooks for email, inbox, contact, campaign and sequence events |
+| `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
+| `/health` | Health check with the server version, no key needed |
+
+Use the API from the [TypeScript and Python SDKs](https://github.com/pigeons-dev/pigeons-sdks), the [CLI](https://www.npmjs.com/package/@pigeons/cli) or the [MCP server](https://www.npmjs.com/package/@pigeons/mcp). The full reference is in the [docs](https://pigeons.dev/docs).
+
+## License
+
+Apache 2.0
