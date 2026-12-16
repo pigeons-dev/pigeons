@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3 (2026-12-16)
+
+### Security
+
+- upgrade dependencies with known vulnerabilities, including zod 4 and drizzle-orm 0.45
+- accept SNS messages only from this server's topics and store redelivered mail once
+- pin webhook deliveries to validated addresses and stop following redirects
+- only join a thread by subject when the sender or recipient is already in it
+- run template code in a QuickJS WebAssembly sandbox instead of node:vm
+
+### Documentation
+
+- describe the template sandbox
+
 ## 0.1.2 (2026-12-16)
 
 Maintenance release.

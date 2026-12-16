@@ -1,6 +1,6 @@
 {
   "name": "@pigeons/core",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Pigeons email infrastructure server",
   "license": "Apache-2.0",
   "repository": {
