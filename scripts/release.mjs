@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 
 const config = readJson('package.json').releasePackages ?? {}
-const PLACEHOLDER = '0.0.0-stage'
+const PLACEHOLDER = '0.0.1-bootstrap.0'
 const CHANGELOG_SECTIONS = [
   ['feat', 'Features'],
   ['fix', 'Fixes'],
