@@ -1,4 +1,5 @@
 import { Command } from 'commander'
+import { randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts'
@@ -386,6 +387,9 @@ setupCommand
       if (topicArns.length > 0) {
         console.log(`  PIGEONS_SNS_TOPIC_ARNS=${topicArns.join(',')}`)
       }
+      console.log(`  PIGEONS_ENCRYPTION_KEY=${randomBytes(32).toString('base64')}`)
+      console.log('\n  PIGEONS_ENCRYPTION_KEY encrypts webhook secrets in the database. It is new each time this wizard')
+      console.log('  runs: if your server already has one, keep the old key, or its stored secrets cannot be read.')
       console.log('\n  On EC2, ECS or EKS you can leave out the two key variables and give the server an IAM role.')
       console.log()
 
