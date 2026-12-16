@@ -80,6 +80,21 @@ refactor: extract email validation
 - No em dashes in content. Use hyphens.
 - "Open source" not "Open-source".
 
+## Releasing
+
+Maintainers release from an up-to-date `main`. `@pigeons/core`, `@pigeons/cli` and `@pigeons/mcp` share one version.
+
+```bash
+pnpm release minor            # or patch, major, or an exact version like 0.2.0
+pnpm release minor --dry-run  # preview the version and changelog without changing anything
+```
+
+`pnpm release` runs the checks, bumps every package, writes `CHANGELOG.md` from the commit messages since the last release, commits, tags `v<version>`, pushes `main` and the tag together, and follows the release workflow. The workflow publishes to npm with trusted publishing (no tokens), creates the GitHub release and pushes the Docker image.
+
+- `pnpm release:status` shows each package's version locally, on GitHub and on npm, and flags anything out of sync.
+- `pnpm release:retry` re-runs a release that failed. Never bump the version to retry: anything already published is skipped.
+- Packages are only ever published by CI. Don't run `npm publish` locally.
+
 ## Reporting Bugs
 
 Open an issue on GitHub with:
