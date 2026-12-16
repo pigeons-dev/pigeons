@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
@@ -14,6 +15,7 @@ export function createDatabase(config: Config): DB {
   }
 
   const url = config.databaseUrl ?? 'file:data/pigeons.db'
+  if (!config.databaseUrl) mkdirSync('data', { recursive: true })
 
   const client = createClient({ url })
 
