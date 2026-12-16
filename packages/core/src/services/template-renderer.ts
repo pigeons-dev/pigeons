@@ -1,6 +1,90 @@
-import vm from 'node:vm'
 import { render } from '@react-email/render'
 import { transform } from 'sucrase'
+import {
+  newQuickJSWASMModuleFromVariant,
+  shouldInterruptAfterDeadline,
+  type QuickJSWASMModule,
+} from 'quickjs-emscripten-core'
+import quickJsVariant from '@jitl/quickjs-wasmfile-release-sync'
+import { ValidationError } from '../utils/errors.js'
+
+// Template code is untrusted. It runs inside QuickJS compiled to WebAssembly, a separate JavaScript engine with no
+// access to Node (no process, require, network or file system). There it only builds a description of the email as
+// plain data. The real React Email components are created from that data here, outside the sandbox.
+
+const TIMEOUT_MS = 1000
+const MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
+const STACK_LIMIT_BYTES = 256 * 1024
+const MAX_TREE_CHARS = 4 * 1024 * 1024
+const MAX_DEPTH = 200
+const HTML_TAG = /^[a-zA-Z][a-zA-Z0-9:-]*$/
+
+// Defined inside the sandbox before the template runs. createElement calls the template's own function components
+// right away, so only HTML tags and React Email component names are left in the tree that comes back.
+const SANDBOX_PRELUDE = `
+const __component = (name) => Object.freeze({ $$pigeons: 'component', name });
+const Fragment = __component('Fragment');
+function createElement(type, props, ...children) {
+  const { children: propChildren, ...rest } = props ?? {};
+  const kids = children.length > 0 ? children : propChildren === undefined ? [] : [propChildren];
+  if (typeof type === 'function') {
+    return type({ ...rest, children: kids.length === 0 ? undefined : kids.length === 1 ? kids[0] : kids });
+  }
+  if (typeof type === 'string') return { $$pigeons: 'element', type, props: rest, children: kids };
+  if (type && type.$$pigeons === 'component') {
+    return { $$pigeons: 'element', type: { component: type.name }, props: rest, children: kids };
+  }
+  throw new TypeError('Unknown element type. Use an HTML tag, a React Email component or a function component.');
+}
+const React = Object.freeze({ createElement, Fragment });
+const data = JSON.parse(__dataJson);
+`
+
+const SANDBOX_RUN = `
+;(() => {
+  const _exported = typeof Template === 'function' ? Template
+    : typeof exports !== 'undefined' && typeof exports.default === 'function' ? exports.default
+    : null;
+  if (!_exported) throw new Error('Template must export a Template function');
+  return JSON.stringify(_exported(data)) ?? 'null';
+})()
+`
+
+interface ReactEmail {
+  createElement: typeof import('react').createElement
+  Fragment: typeof import('react').Fragment
+  /** React Email components a template may use, by name */
+  components: Map<string, React.ElementType>
+  /** Other exports of @react-email/components, such as CodeBlock themes, as JSON */
+  values: Map<string, string>
+}
+
+let reactEmailPromise: Promise<ReactEmail> | null = null
+let quickJsPromise: Promise<QuickJSWASMModule> | null = null
+
+function loadReactEmail(): Promise<ReactEmail> {
+  reactEmailPromise ??= (async () => {
+    const React = await import('react')
+    const exported = (await import('@react-email/components')) as Record<string, unknown>
+    const components = new Map<string, React.ElementType>()
+    const values = new Map<string, string>()
+    for (const [name, value] of Object.entries(exported)) {
+      const isComponent =
+        typeof value === 'function' || (typeof value === 'object' && value !== null && '$$typeof' in value)
+      if (isComponent && /^[A-Z]/.test(name)) components.set(name, value as React.ElementType)
+      else if (typeof value === 'object' && value !== null) values.set(name, JSON.stringify(value))
+    }
+    return { createElement: React.createElement, Fragment: React.Fragment, components, values }
+  })()
+  return reactEmailPromise
+}
+
+function loadQuickJs(): Promise<QuickJSWASMModule> {
+  // The package's types describe its CommonJS build, so the ESM default import needs a cast
+  const variant = quickJsVariant as unknown as Parameters<typeof newQuickJSWASMModuleFromVariant>[0]
+  quickJsPromise ??= newQuickJSWASMModuleFromVariant(variant) as Promise<QuickJSWASMModule>
+  return quickJsPromise
+}
 
 export async function renderTemplate(
   source: string,
@@ -16,13 +100,12 @@ async function buildElement(
   source: string,
   data: Record<string, unknown>,
 ): Promise<React.ReactElement> {
-  const React = await import('react')
-  const components = await import('@react-email/components')
+  const reactEmail = await loadReactEmail()
 
   const stripped = source
-    .replace(/^import\s+.*?from\s+['"].*?['"];?\s*$/gm, '')
-    .replace(/^import\s+{[^}]*}\s+from\s+['"].*?['"];?\s*$/gm, '')
-    .replace(/^export\s+default\s+\w+;?\s*$/gm, '')
+    .replace(/^[ \t]*import\s+.*?from\s+['"].*?['"];?\s*$/gm, '')
+    .replace(/^[ \t]*import\s+{[^}]*}\s+from\s+['"].*?['"];?\s*$/gm, '')
+    .replace(/^[ \t]*export\s+default\s+\w+;?\s*$/gm, '')
 
   let code: string
   try {
@@ -36,29 +119,137 @@ async function buildElement(
     code = stripped
   }
 
-  const componentNames = Object.keys(components)
-  const sandbox = Object.create(null) as Record<string, unknown>
-  sandbox.React = React
-  sandbox.components = components
-  sandbox.data = data
-  sandbox.createElement = React.createElement
-  sandbox.__result = undefined
-  for (const name of componentNames) {
-    sandbox[name] = (components as Record<string, unknown>)[name]
+  const tree = await runInSandbox(code, data, reactEmail)
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(tree)
+  } catch {
+    throw new ValidationError('Template did not return a valid element', 'template_error')
+  }
+  const isElement = typeof parsed === 'object' && parsed !== null && (parsed as { $$pigeons?: unknown }).$$pigeons === 'element'
+  if (!isElement) throw new ValidationError('Template must return an element', 'template_error')
+  return revive(parsed, reactEmail, 0) as React.ReactElement
+}
+
+/** Runs the template in a fresh QuickJS runtime and returns the element tree it built, as JSON. */
+async function runInSandbox(
+  code: string,
+  data: Record<string, unknown>,
+  reactEmail: ReactEmail,
+): Promise<string> {
+  const quickJs = await loadQuickJs()
+
+  let declarations = ''
+  for (const name of reactEmail.components.keys()) {
+    declarations += `const ${name} = __component(${JSON.stringify(name)});\n`
+  }
+  // Themes are large, so only the ones the template mentions are passed in
+  for (const [name, json] of reactEmail.values) {
+    if (code.includes(name)) declarations += `const ${name} = JSON.parse(${JSON.stringify(json)});\n`
   }
 
-  const script = `
-    ${code}
-    const _exported = typeof Template === 'function' ? Template
-      : typeof exports !== 'undefined' && typeof exports.default === 'function' ? exports.default
-      : null;
-    if (_exported) __result = _exported(data);
-    else throw new Error('Template must export a Template function');
-  `
+  let failure: string | null = null
+  let result: string | null = null
+  let healthy = true
 
-  vm.runInNewContext(script, sandbox, { timeout: 1000 })
+  const runtime = quickJs.newRuntime()
+  try {
+    runtime.setMemoryLimit(MEMORY_LIMIT_BYTES)
+    runtime.setMaxStackSize(STACK_LIMIT_BYTES)
+    runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + TIMEOUT_MS))
+    const context = runtime.newContext()
+    try {
+      const dataJson = context.newString(JSON.stringify(data))
+      context.setProp(context.global, '__dataJson', dataJson)
+      dataJson.dispose()
 
-  return sandbox.__result as React.ReactElement
+      const evaluated = context.evalCode(`${SANDBOX_PRELUDE}${declarations}${code}\n${SANDBOX_RUN}`)
+      if (evaluated.error) {
+        const error = context.dump(evaluated.error) as { name?: string; message?: string } | string
+        if (evaluated.error.alive) evaluated.error.dispose()
+        const message = typeof error === 'string' ? error : (error?.message ?? 'unknown error')
+        failure = message === 'interrupted' ? `took longer than ${TIMEOUT_MS} ms` : message
+      } else {
+        result = context.typeof(evaluated.value) === 'string' ? context.getString(evaluated.value) : null
+        if (evaluated.value.alive) evaluated.value.dispose()
+      }
+    } finally {
+      context.dispose()
+    }
+  } catch (err) {
+    // A template that exhausts the stack or memory can leave the engine in a bad state
+    healthy = false
+    if (result === null) failure ??= err instanceof Error ? err.message : 'sandbox error'
+  } finally {
+    try {
+      runtime.dispose()
+    } catch {
+      healthy = false
+    }
+  }
+
+  // Start from a clean engine next time, so nothing leaks from a template that broke this one
+  if (!healthy) quickJsPromise = null
+
+  if (failure !== null) throw new ValidationError(`Template failed to render: ${failure}`, 'template_error')
+  if (result === null) throw new ValidationError('Template did not return an element', 'template_error')
+  if (result.length > MAX_TREE_CHARS) {
+    throw new ValidationError('Template output is too large', 'template_error')
+  }
+  return result
+}
+
+/** Turns the plain data built in the sandbox into real React elements. Only known components are allowed. */
+function revive(value: unknown, reactEmail: ReactEmail, depth: number): unknown {
+  if (depth > MAX_DEPTH) throw new ValidationError('Template is nested too deeply', 'template_error')
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => revive(item, reactEmail, depth + 1))
+
+  const node = value as Record<string, unknown>
+
+  if (node.$$pigeons === 'component') {
+    return resolveType({ component: node.name }, reactEmail)
+  }
+
+  if (node.$$pigeons === 'element') {
+    const type = resolveType(node.type, reactEmail)
+    const props = revivePlainObject(node.props, reactEmail, depth, true)
+    const children = Array.isArray(node.children)
+      ? node.children.map((child) => revive(child, reactEmail, depth + 1) as React.ReactNode)
+      : []
+    return reactEmail.createElement(type, props, ...children)
+  }
+
+  return revivePlainObject(node, reactEmail, depth, false)
+}
+
+function revivePlainObject(
+  value: unknown,
+  reactEmail: ReactEmail,
+  depth: number,
+  isProps: boolean,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return out
+  for (const [key, item] of Object.entries(value)) {
+    if (key === '__proto__') continue
+    if (isProps && key === 'ref') continue
+    out[key] = revive(item, reactEmail, depth + 1)
+  }
+  return out
+}
+
+function resolveType(type: unknown, reactEmail: ReactEmail): React.ElementType {
+  if (typeof type === 'string') {
+    if (!HTML_TAG.test(type)) throw new ValidationError(`Invalid HTML tag '${type}' in template`, 'template_error')
+    return type as React.ElementType
+  }
+  const name = typeof type === 'object' && type !== null ? (type as { component?: unknown }).component : undefined
+  if (name === 'Fragment') return reactEmail.Fragment
+  const component = typeof name === 'string' ? reactEmail.components.get(name) : undefined
+  if (!component) throw new ValidationError(`Unknown component '${String(name)}' in template`, 'template_error')
+  return component
 }
 
 export function interpolateSubject(
