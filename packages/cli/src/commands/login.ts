@@ -7,7 +7,9 @@ export const loginCommand = new Command('login')
   .description('Configure connection to a Pigeons instance')
   .option('--url <url>', 'Instance URL')
   .option('--api-key <key>', 'API key')
-  .action(async (opts) => {
+  .action(async (_opts, command: Command) => {
+    // --url and --api-key are also options of the main program, which is where commander puts their values
+    const opts = command.optsWithGlobals<{ url?: string; apiKey?: string }>()
     let url = opts.url
     let apiKey = opts.apiKey
 
@@ -19,6 +21,11 @@ export const loginCommand = new Command('login')
       } finally {
         rl.close()
       }
+    }
+
+    if (!url || !apiKey) {
+      console.error('Both a URL and an API key are needed.')
+      process.exit(1)
     }
 
     url = url.replace(/\/+$/, '')

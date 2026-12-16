@@ -29,6 +29,13 @@ program
   .option('--url <url>', 'Pigeons instance URL')
   .option('--api-key <key>', 'API key')
 
+// Make --url and --api-key work on every command: the commands read the connection from the environment
+program.hook('preAction', (command) => {
+  const { url, apiKey } = command.opts<{ url?: string; apiKey?: string }>()
+  if (url) process.env.PIGEONS_URL = url
+  if (apiKey) process.env.PIGEONS_API_KEY = apiKey
+})
+
 program.addCommand(loginCommand)
 program.addCommand(whoamiCommand)
 program.addCommand(sendCommand)
