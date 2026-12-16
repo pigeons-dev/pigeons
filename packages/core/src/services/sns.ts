@@ -1,5 +1,6 @@
 import MessageValidator from 'sns-validator'
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts'
+import { awsClientConfig } from '../utils/aws.js'
 import type { Config } from '../config.js'
 
 export interface SnsMessage {
@@ -38,13 +39,7 @@ export function createSnsVerifier(config: Config) {
   const warned = new Set<string>()
 
   function ownAccountId(): Promise<string> {
-    accountId ??= new STSClient({
-      region: config.aws.region,
-      credentials: {
-        accessKeyId: config.aws.accessKeyId,
-        secretAccessKey: config.aws.secretAccessKey,
-      },
-    })
+    accountId ??= new STSClient(awsClientConfig(config))
       .send(new GetCallerIdentityCommand({}))
       .then((identity) => {
         if (!identity.Account) throw new Error('STS did not return an account')

@@ -10,16 +10,11 @@ import { domains } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
+import { awsClientConfig } from '../utils/aws.js'
 import type { Config } from '../config.js'
 
 function getSesClient(config: Config): SESv2Client {
-  return new SESv2Client({
-    region: config.aws.region,
-    credentials: {
-      accessKeyId: config.aws.accessKeyId,
-      secretAccessKey: config.aws.secretAccessKey,
-    },
-  })
+  return new SESv2Client(awsClientConfig(config))
 }
 
 function buildRecords(

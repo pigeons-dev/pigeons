@@ -6,6 +6,8 @@ import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, Creat
 import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand } from '@aws-sdk/client-ses'
 import { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand } from '@aws-sdk/client-s3'
 import { SNSClient, CreateTopicCommand } from '@aws-sdk/client-sns'
+import { IAMClient } from '@aws-sdk/client-iam'
+import { createServerUser, serverPolicy } from './setup-iam.js'
 
 const SES_INBOUND_REGIONS = ['us-east-1', 'us-west-2', 'eu-west-1']
 
@@ -19,6 +21,7 @@ setupCommand
   .option('--access-key-id <key>', 'AWS access key ID')
   .option('--secret-access-key <key>', 'AWS secret access key')
   .option('--skip-inbound', 'Skip inbound email setup (S3, SNS inbound topic, receipt rule)')
+  .option('--no-iam-user', 'Do not create an IAM user for the server; print the policy it needs instead')
   .action(async (opts) => {
     const rl = createInterface({ input: stdin, output: stdout })
     const failures: string[] = []
@@ -328,11 +331,50 @@ setupCommand
         console.log(`         "v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}"\n`)
       }
 
-      // 14. Print env vars
+      // 14. Give the server its own credentials. The setup credentials can create buckets, topics and receipt
+      // rules; the server only needs to send email and read inbound mail.
+      const policy = serverPolicy({ region, accountId, bucketName: bucketName || undefined })
+      let serverAccessKeyId = accessKeyId
+      let serverSecretAccessKey = secretAccessKey
+      let printPolicy = false
+
+      if (opts.iamUser === false) {
+        printPolicy = true
+      } else {
+        const userName = `pigeons-server-${slug}`
+        step('Creating a least-privilege IAM user for the server')
+        try {
+          const iam = new IAMClient({ region: 'us-east-1', credentials })
+          const user = await createServerUser(iam, { userName, policy })
+          if (user.status === 'created') {
+            serverAccessKeyId = user.accessKeyId
+            serverSecretAccessKey = user.secretAccessKey
+            ok(`Created IAM user ${userName} with its own access key`)
+          } else {
+            serverAccessKeyId = `<access key ID of ${userName}>`
+            serverSecretAccessKey = `<secret access key of ${userName}>`
+            ok(`IAM user ${userName} already exists; its policy was updated`)
+            warn(`Use the access key you saved for ${userName}, or create a new one for it in the IAM console.`)
+          }
+        } catch (err: any) {
+          warn(`Could not create an IAM user (${err.name ?? err.message}). The variables below use your setup credentials.`)
+          printPolicy = true
+        }
+      }
+
+      if (printPolicy) {
+        console.log('\n  ─── Server Permissions ───\n')
+        console.log('  The server only needs this policy. For production, attach it to an IAM role or a')
+        console.log('  separate IAM user, and give the server those credentials instead of your setup keys:\n')
+        console.log(JSON.stringify(policy, null, 2).replace(/^/gm, '  '))
+        console.log()
+      }
+
+      // 15. Print env vars
       console.log('  ─── Environment Variables ───\n')
       console.log('  Add these to your .env or Docker config:\n')
-      console.log(`  PIGEONS_AWS_ACCESS_KEY_ID=${accessKeyId}`)
-      console.log(`  PIGEONS_AWS_SECRET_ACCESS_KEY=${secretAccessKey}`)
+      console.log(`  PIGEONS_AWS_ACCESS_KEY_ID=${serverAccessKeyId}`)
+      console.log(`  PIGEONS_AWS_SECRET_ACCESS_KEY=${serverSecretAccessKey}`)
       console.log(`  PIGEONS_AWS_REGION=${region}`)
       console.log(`  PIGEONS_FROM_EMAIL=noreply@${domain}`)
       console.log(`  PIGEONS_CONFIGURATION_SET=${configSetName}`)
@@ -344,9 +386,10 @@ setupCommand
       if (topicArns.length > 0) {
         console.log(`  PIGEONS_SNS_TOPIC_ARNS=${topicArns.join(',')}`)
       }
+      console.log('\n  On EC2, ECS or EKS you can leave out the two key variables and give the server an IAM role.')
       console.log()
 
-      // 15. Print SNS topic ARNs for subscription
+      // 16. Print SNS topic ARNs for subscription
       if (eventsTopicArn || inboundTopicArn) {
         console.log('  ─── SNS Topics ───\n')
         console.log('  After starting your Pigeons server, subscribe these topics')

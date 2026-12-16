@@ -1,17 +1,12 @@
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
+import { awsClientConfig } from '../utils/aws.js'
 import type { Config } from '../config.js'
 
 let client: SESv2Client | null = null
 
 function getClient(config: Config): SESv2Client {
   if (!client) {
-    client = new SESv2Client({
-      region: config.aws.region,
-      credentials: {
-        accessKeyId: config.aws.accessKeyId,
-        secretAccessKey: config.aws.secretAccessKey,
-      },
-    })
+    client = new SESv2Client(awsClientConfig(config))
   }
   return client
 }

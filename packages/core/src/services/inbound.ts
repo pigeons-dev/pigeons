@@ -6,6 +6,7 @@ import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
 import type { DB } from '../db/index.js'
+import { awsClientConfig } from '../utils/aws.js'
 import type { Config } from '../config.js'
 
 export interface SesNotification {
@@ -41,13 +42,7 @@ let s3Client: S3Client | null = null
 
 function getS3Client(config: Config): S3Client {
   if (!s3Client) {
-    s3Client = new S3Client({
-      region: config.aws.region,
-      credentials: {
-        accessKeyId: config.aws.accessKeyId,
-        secretAccessKey: config.aws.secretAccessKey,
-      },
-    })
+    s3Client = new S3Client(awsClientConfig(config))
   }
   return s3Client
 }

@@ -3,11 +3,16 @@ import { z } from 'zod'
 const configSchema = z.object({
   port: z.coerce.number().default(3891),
   databaseUrl: z.string().optional(),
-  aws: z.object({
-    accessKeyId: z.string().min(1, 'PIGEONS_AWS_ACCESS_KEY_ID is required'),
-    secretAccessKey: z.string().min(1, 'PIGEONS_AWS_SECRET_ACCESS_KEY is required'),
-    region: z.string().min(1, 'PIGEONS_AWS_REGION is required'),
-  }),
+  aws: z
+    .object({
+      // Optional: without static keys the AWS SDK uses its default credentials, such as an IAM role
+      accessKeyId: z.string().min(1).optional(),
+      secretAccessKey: z.string().min(1).optional(),
+      region: z.string().min(1, 'PIGEONS_AWS_REGION is required'),
+    })
+    .refine((aws) => Boolean(aws.accessKeyId) === Boolean(aws.secretAccessKey), {
+      message: 'Set both PIGEONS_AWS_ACCESS_KEY_ID and PIGEONS_AWS_SECRET_ACCESS_KEY, or neither to use an IAM role',
+    }),
   fromEmail: z.string().email('PIGEONS_FROM_EMAIL must be a valid email'),
   apiKey: z.string().optional(),
   webhookSecret: z.string().optional(),
@@ -39,8 +44,8 @@ export function loadConfig(): Config {
     port: process.env.PIGEONS_PORT,
     databaseUrl: process.env.PIGEONS_DATABASE_URL,
     aws: {
-      accessKeyId: process.env.PIGEONS_AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.PIGEONS_AWS_SECRET_ACCESS_KEY,
+      accessKeyId: process.env.PIGEONS_AWS_ACCESS_KEY_ID || undefined,
+      secretAccessKey: process.env.PIGEONS_AWS_SECRET_ACCESS_KEY || undefined,
       region: process.env.PIGEONS_AWS_REGION,
     },
     fromEmail: process.env.PIGEONS_FROM_EMAIL,
