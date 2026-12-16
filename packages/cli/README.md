@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/pigeons-dev/pigeons/main/.github/assets/logo.png" alt="Pigeons" width="64">
+
 # @pigeons/cli
 
 `pigeons`, the command line for [Pigeons](https://github.com/pigeons-dev/pigeons): open source, self-hosted email for developers and AI agents. It sets up the AWS resources a Pigeons server needs, and manages a running server: email, agent inboxes, domains, templates, contacts, campaigns, sequences and webhooks.

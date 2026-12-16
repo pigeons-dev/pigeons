@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/pigeons-dev/pigeons/main/.github/assets/logo.png" alt="Pigeons" width="64">
+
 # @pigeons/core
 
 The [Pigeons](https://github.com/pigeons-dev/pigeons) server: open source, self-hosted email for developers and AI agents. It sends transactional email, receives mail into agent inboxes, and runs campaigns and sequences, on your own AWS account through Amazon SES.

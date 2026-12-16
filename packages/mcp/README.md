@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/pigeons-dev/pigeons/main/.github/assets/logo.png" alt="Pigeons" width="64">
+
 # @pigeons/mcp
 
 An MCP server for [Pigeons](https://github.com/pigeons-dev/pigeons), the open source, self-hosted email platform for developers and AI agents. It gives Claude and any other MCP client 29 tools to send email, work agent inboxes, reply in threads, and run contacts, campaigns and sequences on your own Pigeons server.

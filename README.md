@@ -1,4 +1,8 @@
-<h1 align="center">🐦 Pigeons</h1>
+<p align="center">
+  <img src=".github/assets/logo.png" alt="Pigeons" width="120">
+</p>
+
+<h1 align="center">Pigeons</h1>
 
 <p align="center">
   Open source, self-hosted email for developers and AI agents.<br>
