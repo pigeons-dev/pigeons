@@ -23,10 +23,17 @@ RUN pnpm install --frozen-lockfile --prod
 COPY --from=builder /app/packages/core/dist packages/core/dist/
 COPY --from=builder /app/packages/core/drizzle packages/core/drizzle/
 
-RUN mkdir -p /app/packages/core/data
+RUN apk add --no-cache su-exec \
+  && mkdir -p /app/packages/core/data \
+  && chown node:node /app/packages/core/data
+COPY docker/entrypoint.sh /usr/local/bin/pigeons-entrypoint
 
 EXPOSE 3891
 VOLUME ["/app/packages/core/data"]
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PIGEONS_PORT:-3891}/health" >/dev/null || exit 1
+
 WORKDIR /app/packages/core
+ENTRYPOINT ["pigeons-entrypoint"]
 CMD ["node", "dist/server.js"]

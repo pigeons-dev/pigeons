@@ -17,7 +17,7 @@ async function main() {
   const db = createDatabase(config)
   await migrate(db, config)
 
-  const apiKeyInfo = await ensureApiKey(db)
+  const apiKeyInfo = await ensureApiKey(db, config.apiKey)
   if (apiKeyInfo.created) {
     console.log('')
     console.log('='.repeat(60))

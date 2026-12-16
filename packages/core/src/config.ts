@@ -14,7 +14,10 @@ const configSchema = z.object({
       message: 'Set both PIGEONS_AWS_ACCESS_KEY_ID and PIGEONS_AWS_SECRET_ACCESS_KEY, or neither to use an IAM role',
     }),
   fromEmail: z.string().email('PIGEONS_FROM_EMAIL must be a valid email'),
-  apiKey: z.string().optional(),
+  apiKey: z
+    .string()
+    .regex(/^pgn_[A-Za-z0-9_-]{32,}$/, 'PIGEONS_API_KEY must be pgn_ followed by at least 32 letters, digits, - or _')
+    .optional(),
   webhookSecret: z.string().optional(),
   workerPollInterval: z.coerce.number().default(1000),
   configurationSet: z.string().optional(),
@@ -49,7 +52,7 @@ export function loadConfig(): Config {
       region: process.env.PIGEONS_AWS_REGION,
     },
     fromEmail: process.env.PIGEONS_FROM_EMAIL,
-    apiKey: process.env.PIGEONS_API_KEY,
+    apiKey: process.env.PIGEONS_API_KEY || undefined,
     webhookSecret: process.env.PIGEONS_WEBHOOK_SECRET,
     workerPollInterval: process.env.PIGEONS_WORKER_POLL_INTERVAL,
     configurationSet: process.env.PIGEONS_CONFIGURATION_SET,

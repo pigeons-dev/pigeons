@@ -5,7 +5,30 @@ import { generateId } from '../utils/id.js'
 import { NotFoundError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 
-export async function ensureApiKey(db: DB): Promise<{ key: string; created: boolean }> {
+/**
+ * Makes sure the server has an API key to start with. With PIGEONS_API_KEY, that key is registered and nothing
+ * is printed, so the key never appears in logs. Without it, a key is generated on the first start and returned
+ * once for the caller to show.
+ */
+export async function ensureApiKey(
+  db: DB,
+  presetKey?: string,
+): Promise<{ key: string; created: boolean }> {
+  if (presetKey) {
+    const hash = hashApiKey(presetKey)
+    const [known] = await db.select({ id: apiKeys.id }).from(apiKeys).where(eq(apiKeys.hash, hash)).limit(1)
+    if (!known) {
+      await db.insert(apiKeys).values({
+        id: generateId('apiKey'),
+        name: 'Environment API key',
+        prefix: presetKey.slice(0, 12),
+        hash,
+        scopes: null,
+      })
+    }
+    return { key: '', created: false }
+  }
+
   const existing = await db.select().from(apiKeys).limit(1)
   if (existing.length > 0) {
     return { key: '', created: false }
