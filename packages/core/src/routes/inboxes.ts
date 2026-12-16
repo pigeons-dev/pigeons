@@ -24,7 +24,7 @@ const createInboxSchema = z.object({
   emailAddress: z.string().email(),
   description: z.string().max(1000).optional(),
   webhookUrl: z.string().url().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   labels: z.array(z.string()).optional(),
 })
 
@@ -32,14 +32,14 @@ const updateInboxSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   description: z.string().max(1000).optional(),
   webhookUrl: z.string().url().nullable().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   labels: z.array(z.string()).optional(),
   autoReplyEnabled: z.boolean().optional(),
 })
 
 const updateThreadSchema = z.object({
   status: z.enum(['open', 'closed', 'snoozed']).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 })
 
 const sendMessageSchema = z.object({

@@ -11,14 +11,14 @@ const createContactSchema = z.object({
   firstName: z.string().max(255).optional(),
   lastName: z.string().max(255).optional(),
   tags: z.array(z.string()).optional(),
-  properties: z.record(z.unknown()).optional(),
+  properties: z.record(z.string(), z.unknown()).optional(),
 })
 
 const updateContactSchema = z.object({
   firstName: z.string().max(255).optional(),
   lastName: z.string().max(255).optional(),
   tags: z.array(z.string()).optional(),
-  properties: z.record(z.unknown()).optional(),
+  properties: z.record(z.string(), z.unknown()).optional(),
 })
 
 const batchCreateSchema = z.array(createContactSchema).min(1).max(1000)

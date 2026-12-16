@@ -18,9 +18,9 @@ const sendEmailSchema = z.object({
   html: z.string().optional(),
   text: z.string().optional(),
   templateId: z.string().optional(),
-  data: z.record(z.unknown()).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
   tags: z.array(z.string()).optional(),
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   scheduledAt: z.string().datetime().optional(),
   trackOpens: z.boolean().optional(),
 })

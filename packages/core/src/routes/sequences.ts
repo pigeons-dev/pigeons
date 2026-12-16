@@ -11,17 +11,17 @@ const stepSchema = z.object({
   type: z.enum(['email', 'delay', 'condition']),
   topicId: z.string().optional(),
   templateId: z.string().optional(),
-  templateData: z.record(z.unknown()).optional(),
+  templateData: z.record(z.string(), z.unknown()).optional(),
   subject: z.string().optional(),
   delayDuration: z.string().optional(),
-  condition: z.record(z.unknown()).optional(),
+  condition: z.record(z.string(), z.unknown()).optional(),
 })
 
 const createSequenceSchema = z.object({
   name: z.string().min(1),
   trigger: z.object({
     event: z.string(),
-    filter: z.record(z.unknown()).optional(),
+    filter: z.record(z.string(), z.unknown()).optional(),
   }).optional(),
   steps: z.array(stepSchema).optional(),
 })
@@ -30,7 +30,7 @@ const updateSequenceSchema = z.object({
   name: z.string().min(1).optional(),
   trigger: z.object({
     event: z.string(),
-    filter: z.record(z.unknown()).optional(),
+    filter: z.record(z.string(), z.unknown()).optional(),
   }).optional(),
   steps: z.array(stepSchema).optional(),
 })

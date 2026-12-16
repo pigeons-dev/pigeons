@@ -12,14 +12,14 @@ const createTemplateSchema = z.object({
   name: z.string().min(1).max(255),
   subject: z.string().min(1),
   body: z.string().min(1),
-  sampleData: z.record(z.unknown()).optional(),
+  sampleData: z.record(z.string(), z.unknown()).optional(),
 })
 
 const updateTemplateSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   subject: z.string().min(1).optional(),
   body: z.string().min(1).optional(),
-  sampleData: z.record(z.unknown()).optional(),
+  sampleData: z.record(z.string(), z.unknown()).optional(),
 })
 
 export function createTemplateRoutes(db: DB): Router {

@@ -99,7 +99,7 @@ server.tool(
     html: z.string().optional().describe('HTML body'),
     text: z.string().optional().describe('Plain-text body'),
     template: z.string().optional().describe('Template slug to render'),
-    data: z.record(z.unknown()).optional().describe('Template variables'),
+    data: z.record(z.string(), z.unknown()).optional().describe('Template variables'),
     tags: z.array(z.string()).optional().describe('Tags for filtering'),
     scheduledAt: z.string().optional().describe('ISO 8601 timestamp for scheduled send'),
   },
@@ -169,7 +169,7 @@ server.tool(
     emailAddress: z.string().optional().describe('Explicit email address (optional)'),
     description: z.string().optional().describe('Description of the inbox purpose'),
     webhookUrl: z.string().optional().describe('URL to receive inbound message webhooks'),
-    metadata: z.record(z.unknown()).optional().describe('Arbitrary key-value metadata'),
+    metadata: z.record(z.string(), z.unknown()).optional().describe('Arbitrary key-value metadata'),
   },
   async (params) => {
     const result = await api('/inboxes', { body: params })
@@ -265,7 +265,7 @@ server.tool(
     inboxId: z.string().describe('Inbox ID'),
     threadId: z.string().describe('Thread ID'),
     status: z.enum(['open', 'closed', 'snoozed']).describe('New thread status'),
-    metadata: z.record(z.unknown()).optional().describe('Optional metadata to set'),
+    metadata: z.record(z.string(), z.unknown()).optional().describe('Optional metadata to set'),
   },
   async (params) => {
     const body: Record<string, unknown> = { status: params.status }
@@ -290,7 +290,7 @@ server.tool(
     email: z.string().describe('Contact email address'),
     firstName: z.string().optional().describe('First name'),
     lastName: z.string().optional().describe('Last name'),
-    properties: z.record(z.unknown()).optional().describe('Custom properties'),
+    properties: z.record(z.string(), z.unknown()).optional().describe('Custom properties'),
     tags: z.array(z.string()).optional().describe('Tags for segmentation'),
   },
   async (params) => {
@@ -330,7 +330,7 @@ server.tool(
     contactId: z.string().describe('Contact ID or email address'),
     firstName: z.string().optional().describe('First name'),
     lastName: z.string().optional().describe('Last name'),
-    properties: z.record(z.unknown()).optional().describe('Custom properties to merge'),
+    properties: z.record(z.string(), z.unknown()).optional().describe('Custom properties to merge'),
     tags: z.array(z.string()).optional().describe('Tags (replaces existing)'),
   },
   async ({ contactId, ...body }) => {
@@ -369,7 +369,7 @@ server.tool(
   'Render an email template with sample data and return the HTML output.',
   {
     templateId: z.string().describe('Template ID or slug'),
-    data: z.record(z.unknown()).optional().describe('Template variables'),
+    data: z.record(z.string(), z.unknown()).optional().describe('Template variables'),
   },
   async ({ templateId, data }) => {
     const result = await api(`/templates/${templateId}/preview`, {
@@ -390,10 +390,10 @@ server.tool(
     name: z.string().describe('Campaign name'),
     subject: z.string().optional().describe('Email subject'),
     templateId: z.string().optional().describe('Template ID to use'),
-    templateData: z.record(z.unknown()).optional().describe('Template variables'),
+    templateData: z.record(z.string(), z.unknown()).optional().describe('Template variables'),
     fromEmail: z.string().optional().describe('From email address'),
     fromName: z.string().optional().describe('From display name'),
-    audienceFilter: z.record(z.unknown()).optional().describe('JSON filter for audience targeting'),
+    audienceFilter: z.record(z.string(), z.unknown()).optional().describe('JSON filter for audience targeting'),
   },
   async (params) => {
     const result = await api('/campaigns', { body: params })
@@ -471,14 +471,14 @@ server.tool(
     name: z.string().describe('Sequence name'),
     trigger: z.object({
       event: z.string(),
-      filter: z.record(z.unknown()).optional(),
+      filter: z.record(z.string(), z.unknown()).optional(),
     }).optional().describe('Trigger configuration'),
     steps: z.array(z.object({
       type: z.enum(['email', 'delay', 'condition']),
       templateId: z.string().optional(),
       subject: z.string().optional(),
       delayDuration: z.string().optional(),
-      condition: z.record(z.unknown()).optional(),
+      condition: z.record(z.string(), z.unknown()).optional(),
     })).optional().describe('Sequence steps'),
   },
   async (params) => {

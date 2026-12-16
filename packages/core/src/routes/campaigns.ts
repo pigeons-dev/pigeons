@@ -13,10 +13,10 @@ const createCampaignSchema = z.object({
   subject: z.string().optional(),
   topicId: z.string().optional(),
   templateId: z.string().optional(),
-  templateData: z.record(z.unknown()).optional(),
+  templateData: z.record(z.string(), z.unknown()).optional(),
   fromName: z.string().optional(),
   fromEmail: z.string().email().optional(),
-  audienceFilter: z.record(z.unknown()).optional(),
+  audienceFilter: z.record(z.string(), z.unknown()).optional(),
   scheduledAt: z.string().datetime().optional(),
 })
 
@@ -25,10 +25,10 @@ const updateCampaignSchema = z.object({
   subject: z.string().optional(),
   topicId: z.string().optional(),
   templateId: z.string().optional(),
-  templateData: z.record(z.unknown()).optional(),
+  templateData: z.record(z.string(), z.unknown()).optional(),
   fromName: z.string().optional(),
   fromEmail: z.string().email().optional(),
-  audienceFilter: z.record(z.unknown()).optional(),
+  audienceFilter: z.record(z.string(), z.unknown()).optional(),
   scheduledAt: z.string().datetime().optional(),
 })
 
