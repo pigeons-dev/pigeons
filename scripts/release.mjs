@@ -5,22 +5,21 @@
 //   pnpm release <patch|minor|major|x.y.z> [--dry-run]   check, bump, write CHANGELOG.md, commit, tag, push, follow CI
 //   pnpm release:status                                 versions locally, on GitHub, npm and PyPI, and any drift
 //   pnpm release:retry                                  re-run CI for the current version (never bumps)
-//   pnpm release:bootstrap                              one-time placeholder publish, so npm trusted publishing can be set up
+//   pnpm release:first                                  the very first release: publishes to npm from this machine once,
+//                                                       because npm can only link a package to GitHub after it exists
 //
-// Publishing only happens in CI (.github/workflows/release.yml, which calls `verify-tag`, `publish-npm` and `notes`),
-// through npm and PyPI trusted publishing. A version already on the registry is skipped, so a re-run is always safe.
+// After the first release, publishing only happens in CI (.github/workflows/release.yml, which calls `verify-tag`,
+// `publish-npm` and `notes`) through npm and PyPI trusted publishing. A version already on the registry is skipped,
+// so a re-run is always safe.
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 
 const config = readJson('package.json').releasePackages ?? {}
-const PLACEHOLDER = '0.0.1-bootstrap.0'
 const CHANGELOG_SECTIONS = [
   ['feat', 'Features'],
   ['fix', 'Fixes'],
@@ -270,9 +269,9 @@ async function watchRun(found) {
 
 // ─── Commands ────────────────────────────────────────────────────────────────
 
-async function release(args) {
+async function release(args, { first = false } = {}) {
   const dryRun = args.includes('--dry-run')
-  const bump = args.find((a) => !a.startsWith('--'))
+  const bump = first ? currentVersion() : args.find((a) => !a.startsWith('--'))
   if (!bump) fail('Usage: pnpm release <patch|minor|major|x.y.z> [--dry-run]')
 
   step('Checking the repository')
@@ -290,7 +289,9 @@ async function release(args) {
   if (localTagExists(tag) || remoteTagExists(tag)) {
     fail(`${tag} already exists. To finish a release that failed, run pnpm release:retry.`)
   }
+  // A first release that stopped halfway may already be on npm; running it again finishes it
   for (const pkg of packages()) {
+    if (first && pkg.registry === 'npm') continue
     if ((await registryInfo(pkg))?.has(version)) fail(`${pkg.name}@${version} is already on ${pkg.registry}.`)
   }
   console.log(`  ${current} → ${version} (${tag})`)
@@ -299,6 +300,25 @@ async function release(args) {
   for (const check of config.checks ?? []) {
     if (dryRun) console.log(`  Would run: ${check}`)
     else exec(check, [], { shell: true })
+  }
+
+  if (first) {
+    step('Publishing to npm from this machine (first release only)')
+    for (const pkg of packages().filter((p) => p.registry === 'npm')) {
+      if (dryRun) console.log(`  Would publish ${pkg.name}@${version}`)
+      else if ((await registryInfo(pkg))?.has(version)) console.log(`  ${pkg.name}@${version} is already on npm.`)
+      else exec('npm', ['publish', '--access', 'public'], { cwd: pkg.dir })
+    }
+    // npm takes a few minutes to show a new package. Wait for it, so CI sees the versions as published
+    if (!dryRun) {
+      console.log('  Waiting for npm to show the new versions...')
+      for (const pkg of packages().filter((p) => p.registry === 'npm')) {
+        for (let i = 0; !(await registryInfo(pkg))?.has(version); i++) {
+          if (i === 60) fail(`npm still doesn't show ${pkg.name}@${version} after 10 minutes. Run pnpm release:first again later.`)
+          await sleep(10_000)
+        }
+      }
+    }
   }
 
   step('Writing versions and CHANGELOG.md')
@@ -325,11 +345,28 @@ async function release(args) {
 
   if (!hasGh()) {
     console.log(`\nPushed. Follow the release at https://github.com/${repoSlug()}/actions (install gh to follow it here).`)
-    return
+  } else {
+    step('Following the release workflow')
+    await followRun(tag)
+    await printReleased(version)
   }
-  step('Following the release workflow')
-  await followRun(tag)
-  await printReleased(version)
+  if (first) printTrustedPublisherSteps()
+}
+
+function printTrustedPublisherSteps() {
+  const [owner, repo] = repoSlug().split('/')
+  const npmPackages = packages().filter((p) => p.registry === 'npm')
+  console.log(`
+Last step, once: link each npm package to GitHub so every later release publishes from CI.
+On npmjs.com open the package, then Settings → Trusted Publisher → GitHub Actions:
+  Organization or user  ${owner}
+  Repository            ${repo}
+  Workflow filename     release.yml
+  Environment name      npm
+  Allowed actions       tick "npm publish"
+${npmPackages.map((p) => `  https://www.npmjs.com/package/${p.name}/access`).join('\n')}
+
+From then on: pnpm release patch (or minor, major).`)
 }
 
 async function printReleased(version) {
@@ -354,8 +391,10 @@ async function status() {
 
   const rows = [['package', 'local', 'registry latest', tag ? `${tag} published` : 'published', 'provenance']]
   let publishedCount = 0
+  let newToNpm = false
   for (const pkg of list) {
     const info = await registryInfo(pkg)
+    if (pkg.registry === 'npm' && !info?.latest) newToNpm = true
     const has = Boolean(info?.has(pkg.version))
     if (has) publishedCount++
     const provenance = has ? info.provenance(pkg.version) : null
@@ -366,9 +405,6 @@ async function status() {
       has ? 'yes' : 'no',
       provenance === null ? '-' : provenance ? 'yes' : 'NO',
     ])
-    if (has && provenance === false && pkg.version !== PLACEHOLDER) {
-      problems.push(`${pkg.name}@${pkg.version} has no provenance, so it was published outside CI.`)
-    }
   }
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)))
   for (const row of rows) console.log(`  ${row.map((cell, i) => cell.padEnd(widths[i])).join('   ')}`)
@@ -389,7 +425,7 @@ async function status() {
     if (!remote && publishedCount > 0) {
       problems.push(`${version} is on a registry but ${tag} is not on GitHub, so it was published outside the release flow.`)
     }
-    if (!remote && publishedCount === 0) console.log(`\n  ${version} is not released yet. Release it with: pnpm release ${version}`)
+    if (!remote && publishedCount === 0) console.log(`\n  ${version} is not released yet. Release it with: ${newToNpm ? 'pnpm release:first' : `pnpm release ${version}`}`)
   }
 
   if (problems.length) {
@@ -424,68 +460,6 @@ async function retry() {
   await printReleased(version)
 }
 
-async function bootstrap() {
-  const npmPackages = packages().filter((p) => p.registry === 'npm')
-  const account = tryRun('npm', ['whoami'])
-  if (!account) fail('Log in to npm first with the dedicated Pigeons account: npm login')
-
-  const missing = []
-  for (const pkg of npmPackages) if (!(await registryInfo(pkg))) missing.push(pkg)
-
-  if (missing.length) {
-    console.log(`npm account: ${account}`)
-    console.log(`Not on npm yet: ${missing.map((p) => p.name).join(', ')}`)
-    const rl = createInterface({ input: process.stdin, output: process.stdout })
-    const answer = await rl.question(`Publish a ${PLACEHOLDER} placeholder for each of them as ${account}? [y/N] `)
-    rl.close()
-    if (!/^y(es)?$/i.test(answer.trim())) fail('Nothing was published.')
-
-    for (const pkg of missing) {
-      step(`Publishing the ${pkg.name} placeholder`)
-      // The placeholder is built in an empty temp directory, so nothing from the working tree can be published
-      const dir = mkdtempSync(join(tmpdir(), 'pigeons-bootstrap-'))
-      try {
-        const source = readJson(join(pkg.dir, 'package.json'))
-        writeJson(join(dir, 'package.json'), {
-          name: pkg.name,
-          version: PLACEHOLDER,
-          description: `Placeholder that reserves ${pkg.name}. Real releases are published from CI.`,
-          license: source.license,
-          repository: source.repository,
-        })
-        writeFileSync(join(dir, 'README.md'), `# ${pkg.name}\n\nPlaceholder. Install the latest version instead.\n`)
-        exec('npm', ['publish', '--access', 'public', '--tag', 'stage'], { cwd: dir })
-        exec('npm', ['deprecate', `${pkg.name}@${PLACEHOLDER}`, 'Placeholder, not a release. Install the latest version.'])
-      } finally {
-        rmSync(dir, { recursive: true, force: true })
-      }
-    }
-  } else {
-    console.log('Every npm package already exists, so nothing needs a placeholder.')
-  }
-
-  const [owner, repo] = repoSlug().split('/')
-  console.log(`
-Next, link each npm package to GitHub. On npmjs.com open the package, then Settings → Trusted Publisher → GitHub Actions:
-  Organization or user  ${owner}
-  Repository            ${repo}
-  Workflow filename     release.yml
-  Environment name      npm
-  Allowed actions       tick "npm publish"
-${npmPackages.map((p) => `  https://www.npmjs.com/package/${p.name}/access`).join('\n')}`)
-  if (config.python) {
-    console.log(`
-And add a pending publisher on PyPI (https://pypi.org/manage/account/publishing/ → GitHub):
-  PyPI project name     ${config.python.name}
-  Owner                 ${owner}
-  Repository name       ${repo}
-  Workflow name         release.yml
-  Environment name      pypi`)
-  }
-  console.log(`
-The npm links expire if unused, so cut the first release within 48 hours: pnpm release ${currentVersion()}`)
-}
-
 // CI: the pushed tag must match every package's version
 function verifyTag(tag) {
   const wanted = (tag ?? '').replace(/^v/, '')
@@ -512,7 +486,7 @@ const commands = {
   release: () => release(args),
   status,
   retry,
-  bootstrap,
+  first: () => release(args, { first: true }),
   'verify-tag': () => verifyTag(args[0]),
   'publish-npm': publishNpm,
   notes: () => console.log(changelogNotes(args[0]) || `Release ${args[0]}.`),

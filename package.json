@@ -13,7 +13,7 @@
     "release": "node scripts/release.mjs release",
     "release:status": "node scripts/release.mjs status",
     "release:retry": "node scripts/release.mjs retry",
-    "release:bootstrap": "node scripts/release.mjs bootstrap"
+    "release:first": "node scripts/release.mjs first"
   },
   "devDependencies": {
     "prettier": "^3.4.0",
