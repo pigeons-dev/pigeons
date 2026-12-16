@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.4 (2026-12-16)
+
+### Features
+
+- one-click unsubscribe links for campaigns and sequences (RFC 8058)
+
+### Security
+
+- mark inbound email as untrusted in the MCP server, add tool annotations and a read-only mode
+- run the Docker image as a non-root user with a health check, and accept a preset PIGEONS_API_KEY
+- give the server least-privilege AWS credentials and support IAM roles
+- sign webhooks with a timestamp (Standard Webhooks) and require https for new webhook URLs
+- enforce read and write scopes, add per-inbox keys and stop keys granting more than they have
+- bind idempotency keys to the request they were first used for
+- store SES sender verdicts with inbound mail and drop mail that fails a DMARC reject policy
+
+### Documentation
+
+- describe scopes, sender verification, one-click unsubscribe and the hardened Docker image
+
 ## 0.1.3 (2026-12-16)
 
 ### Security
