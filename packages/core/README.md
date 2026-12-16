@@ -84,6 +84,10 @@ Every request sends the API key in the `x-api-key` header. Keys can be limited t
 
 Use the API from the [TypeScript and Python SDKs](https://github.com/pigeons-dev/pigeons-sdks), the [CLI](https://www.npmjs.com/package/@pigeons/cli) or the [MCP server](https://www.npmjs.com/package/@pigeons/mcp). The full reference is in the [docs](https://pigeons.dev/docs).
 
+## Templates
+
+A template is JSX: a function named `Template` that receives the email's `data` and returns React Email components or HTML tags. Template code runs in a sandbox with no access to the server. It can use plain JavaScript, your own function components, and the components and themes of `@react-email/components`. React hooks, Node APIs, network calls and `Intl` are not available, and a template that runs for more than one second is stopped.
+
 ## License
 
 Apache 2.0
