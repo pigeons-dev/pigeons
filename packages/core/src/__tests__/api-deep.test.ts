@@ -808,6 +808,31 @@ describe('idempotency', () => {
     expect(first.data.id).not.toBe(second.data.id)
   })
 
+  it('refuses a key that was used for a different request', async () => {
+    const idempotencyKey = `idem-reuse-${Date.now()}`
+    const first = await post(
+      '/v1/contacts',
+      { email: `idem-reuse-${Date.now()}@example.com` },
+      { 'Idempotency-Key': idempotencyKey },
+    )
+    expect(first.status).toBe(201)
+
+    const otherBody = await post(
+      '/v1/contacts',
+      { email: `idem-other-${Date.now()}@example.com` },
+      { 'Idempotency-Key': idempotencyKey },
+    )
+    expect(otherBody.status).toBe(422)
+    expect(otherBody.data.error.code).toBe('idempotency_key_reused')
+
+    const otherEndpoint = await post(
+      '/v1/topics',
+      { name: `Idem topic ${Date.now()}` },
+      { 'Idempotency-Key': idempotencyKey },
+    )
+    expect(otherEndpoint.status).toBe(422)
+  })
+
   it('no idempotency key creates new resources each time', async () => {
     const first = await post('/v1/emails', {
       to: 'no-key@example.com',
