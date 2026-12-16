@@ -7,6 +7,7 @@ import {
   updateWebhook,
   deleteWebhook,
 } from '../services/webhook-service.js'
+import { ValidationError } from '../utils/errors.js'
 import { validateWebhookUrl } from '../utils/url-validation.js'
 import type { DB } from '../db/index.js'
 
@@ -44,12 +45,18 @@ const updateWebhookSchema = z.object({
   status: z.enum(['active', 'disabled']).optional(),
 })
 
+// Deliveries carry event data and signatures, so new webhook URLs must be encrypted in transit
+function requireHttps(url: string) {
+  if (!url.toLowerCase().startsWith('https://')) throw new ValidationError('Webhook URL must use https')
+}
+
 export function createWebhookRoutes(db: DB): Router {
   const router = Router()
 
   router.post('/', async (req, res, next) => {
     try {
       const body = createWebhookSchema.parse(req.body)
+      requireHttps(body.url)
       await validateWebhookUrl(body.url)
       const result = await createWebhook(db, body)
       res.status(201).json(result)
@@ -82,7 +89,10 @@ export function createWebhookRoutes(db: DB): Router {
   router.patch('/:id', async (req, res, next) => {
     try {
       const body = updateWebhookSchema.parse(req.body)
-      if (body.url) await validateWebhookUrl(body.url)
+      if (body.url) {
+        requireHttps(body.url)
+        await validateWebhookUrl(body.url)
+      }
       const result = await updateWebhook(db, req.params.id, body)
       res.json(result)
     } catch (err) {

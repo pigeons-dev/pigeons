@@ -37,7 +37,7 @@ export interface UpdateWebhookInput {
 
 export async function createWebhook(db: DB, input: CreateWebhookInput) {
   const id = generateId('webhook')
-  const secret = input.secret ?? `whsec_${randomBytes(24).toString('hex')}`
+  const secret = input.secret ?? `whsec_${randomBytes(32).toString('base64')}`
 
   await db.insert(webhooks).values({
     id,
@@ -110,8 +110,25 @@ export async function deleteWebhook(db: DB, id: string) {
   return { id, deleted: true }
 }
 
+/** Legacy signature (X-Pigeons-Signature): hex HMAC-SHA256 of the body. It has no timestamp, so it can be replayed. */
 export function signPayload(payload: string, secret: string): string {
   return createHmac('sha256', secret).update(payload).digest('hex')
+}
+
+/** The HMAC key for a secret, as Standard Webhooks defines it: the base64 part after `whsec_`. */
+function signingKey(secret: string): Buffer {
+  const encoded = secret.startsWith('whsec_') ? secret.slice('whsec_'.length) : secret
+  const isBase64 = encoded.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
+  return isBase64 ? Buffer.from(encoded, 'base64') : Buffer.from(encoded, 'utf8')
+}
+
+/**
+ * Standard Webhooks signature (webhook-signature header): base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`.
+ * Covering the id and the timestamp lets a receiver reject old or repeated deliveries.
+ */
+export function signStandardWebhook(id: string, timestamp: number, payload: string, secret: string): string {
+  const signature = createHmac('sha256', signingKey(secret)).update(`${id}.${timestamp}.${payload}`).digest('base64')
+  return `v1,${signature}`
 }
 
 export async function fireWebhooks(
@@ -178,14 +195,17 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
   }
 
   const body = JSON.stringify(delivery.payload)
-  const signature = signPayload(body, webhook.secret)
+  const timestamp = Math.floor(Date.now() / 1000)
 
   try {
     const response = await fetchWebhook(webhook.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Pigeons-Signature': signature,
+        'webhook-id': delivery.id,
+        'webhook-timestamp': String(timestamp),
+        'webhook-signature': signStandardWebhook(delivery.id, timestamp, body, webhook.secret),
+        'X-Pigeons-Signature': signPayload(body, webhook.secret),
         'X-Pigeons-Event': delivery.eventType,
         'X-Pigeons-Delivery': delivery.id,
       },

@@ -1,3 +1,6 @@
+import { createHmac } from 'node:crypto'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 
 vi.mock('../utils/url-validation.js', () => ({
@@ -12,6 +15,7 @@ import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import {
   signPayload,
+  signStandardWebhook,
   createWebhook,
   listWebhooks,
   getWebhook,
@@ -73,6 +77,59 @@ describe('signPayload', () => {
 })
 
 // --- Webhook CRUD service layer ---
+
+describe('signStandardWebhook', () => {
+  it('signs "{id}.{timestamp}.{body}" with the base64 part of the secret', () => {
+    const key = Buffer.from('c2VjcmV0LWtleS1mb3ItdGVzdHMtMTIzNDU2Nzg5MA==', 'base64')
+    const expected = createHmac('sha256', key).update('wdl_1.1700000000.{"a":1}').digest('base64')
+    expect(
+      signStandardWebhook('wdl_1', 1700000000, '{"a":1}', 'whsec_c2VjcmV0LWtleS1mb3ItdGVzdHMtMTIzNDU2Nzg5MA=='),
+    ).toBe(`v1,${expected}`)
+  })
+
+  it('changes with the id and the timestamp, so a delivery cannot be replayed as another', () => {
+    const secret = 'whsec_c2VjcmV0LWtleS1mb3ItdGVzdHMtMTIzNDU2Nzg5MA=='
+    const base = signStandardWebhook('wdl_1', 1700000000, '{}', secret)
+    expect(signStandardWebhook('wdl_2', 1700000000, '{}', secret)).not.toBe(base)
+    expect(signStandardWebhook('wdl_1', 1700000001, '{}', secret)).not.toBe(base)
+  })
+})
+
+describe('deliverWebhook headers', () => {
+  it('sends Standard Webhooks headers that verify, next to the legacy signature', async () => {
+    let received: http.IncomingHttpHeaders = {}
+    let receivedBody = ''
+    const server = http.createServer((req, res) => {
+      received = req.headers
+      req.on('data', (chunk) => (receivedBody += chunk))
+      req.on('end', () => res.end('ok'))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+
+    try {
+      const wh = await createWebhook(db, { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
+      expect(wh.secret).toMatch(/^whsec_[A-Za-z0-9+/]+=*$/)
+
+      const deliveryId = generateId('webhookDelivery')
+      await db.insert(schema.webhookDeliveries).values({
+        id: deliveryId,
+        webhookId: wh.id,
+        eventType: 'email.sent',
+        payload: { event: 'email.sent', data: { email_id: 'msg_1' } },
+      })
+      await deliverWebhook(db, deliveryId)
+
+      const timestamp = Number(received['webhook-timestamp'])
+      expect(received['webhook-id']).toBe(deliveryId)
+      expect(Math.abs(Date.now() / 1000 - timestamp)).toBeLessThan(60)
+      expect(received['webhook-signature']).toBe(signStandardWebhook(deliveryId, timestamp, receivedBody, wh.secret))
+      expect(received['x-pigeons-signature']).toBe(signPayload(receivedBody, wh.secret))
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+})
 
 describe('webhook service CRUD', () => {
   it('createWebhook generates whsec_ secret when not provided', async () => {

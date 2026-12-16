@@ -756,6 +756,17 @@ describe('contact edge cases', () => {
 // Idempotency deep tests
 // =========================================
 
+describe('webhook URLs', () => {
+  it('requires https for a new webhook', async () => {
+    const { status, data } = await post('/v1/webhooks', {
+      url: 'http://example.com/hook',
+      events: ['email.sent'],
+    })
+    expect(status).toBe(400)
+    expect(data.error.message).toMatch(/https/)
+  })
+})
+
 describe('idempotency', () => {
   it('returns cached response on replay', async () => {
     const idempotencyKey = `idem-${Date.now()}`
