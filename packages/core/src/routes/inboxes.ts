@@ -53,6 +53,12 @@ const sendMessageSchema = z.object({
   labels: z.array(z.string()).optional(),
 })
 
+/** Labels to filter by: `label=a` for one, `labels=a,b` for items that carry every listed label. */
+function labelFilter(query: Record<string, unknown>): string[] {
+  const values = [query.label, query.labels].filter((value): value is string => typeof value === 'string')
+  return values.flatMap((value) => value.split(',')).map((label) => label.trim()).filter(Boolean)
+}
+
 export function createInboxRoutes(db: DB, config: Config): Router {
   const router = Router()
 
@@ -88,7 +94,7 @@ export function createInboxRoutes(db: DB, config: Config): Router {
         limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
         cursor: req.query.cursor as string | undefined,
         status: req.query.status as string | undefined,
-        label: req.query.label as string | undefined,
+        labels: labelFilter(req.query),
         ids: (req as any).scopedInboxIds ? [...((req as any).scopedInboxIds as Set<string>)] : undefined,
       })
       res.json(result)
@@ -160,8 +166,8 @@ export function createInboxRoutes(db: DB, config: Config): Router {
         limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
         cursor: req.query.cursor as string | undefined,
         direction: req.query.direction as string | undefined,
-        threadId: req.query.thread_id as string | undefined,
-        label: req.query.label as string | undefined,
+        threadId: (req.query.thread_id ?? req.query.threadId) as string | undefined,
+        labels: labelFilter(req.query),
       })
       res.json(result)
     } catch (err) {

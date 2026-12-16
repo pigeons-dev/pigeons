@@ -346,6 +346,25 @@ describe('inbox list filtering', () => {
     expect(data.data.length).toBe(0)
   })
 
+  it('filters by several labels, matching inboxes that carry all of them', async () => {
+    await post('/v1/inboxes', {
+      name: 'two-labels',
+      emailAddress: 'two-labels@mail.example.com',
+      labels: ['team-a', 'priority'],
+    })
+    await post('/v1/inboxes', {
+      name: 'one-label',
+      emailAddress: 'one-label@mail.example.com',
+      labels: ['team-a'],
+    })
+
+    const both = await get('/v1/inboxes?labels=team-a,priority')
+    expect(both.data.data.map((inbox: any) => inbox.name)).toEqual(['two-labels'])
+
+    const one = await get('/v1/inboxes?labels=team-a')
+    expect(one.data.data.map((inbox: any) => inbox.name).sort()).toEqual(['one-label', 'two-labels'])
+  })
+
   it('filters by archived status', async () => {
     const { data } = await get('/v1/inboxes?status=archived')
     data.data.forEach((inbox: any) => {

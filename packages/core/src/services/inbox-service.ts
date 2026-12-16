@@ -54,7 +54,7 @@ export async function getInbox(db: DB, id: string) {
 
 export async function listInboxes(
   db: DB,
-  opts: { limit?: number; cursor?: string; status?: string; label?: string; ids?: string[] } = {},
+  opts: { limit?: number; cursor?: string; status?: string; labels?: string[]; ids?: string[] } = {},
 ) {
   const limit = Math.min(opts.limit ?? 25, 100)
   const conditions = []
@@ -72,8 +72,8 @@ export async function listInboxes(
     .orderBy(desc(inboxes.createdAt))
     .limit(limit + 1)
 
-  if (opts.label) {
-    data = data.filter((i) => i.labels?.includes(opts.label!))
+  if (opts.labels?.length) {
+    data = data.filter((i) => opts.labels!.every((label) => i.labels?.includes(label)))
   }
 
   const hasMore = data.length > limit
@@ -158,7 +158,7 @@ export async function setCatchAll(db: DB, id: string) {
 export async function listMessages(
   db: DB,
   inboxId: string,
-  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; label?: string } = {},
+  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[] } = {},
 ) {
   await getInbox(db, inboxId)
 
@@ -176,8 +176,8 @@ export async function listMessages(
     .orderBy(desc(inboxMessages.createdAt))
     .limit(limit + 1)
 
-  if (opts.label) {
-    data = data.filter((m) => m.labels?.includes(opts.label!))
+  if (opts.labels?.length) {
+    data = data.filter((m) => opts.labels!.every((label) => m.labels?.includes(label)))
   }
 
   const hasMore = data.length > limit
