@@ -1,3 +1,6 @@
+#!/usr/bin/env node
+
+import { existsSync } from 'node:fs'
 import { createApp } from './app.js'
 import { loadConfig } from './config.js'
 import { createDatabase } from './db/index.js'
@@ -6,6 +9,9 @@ import { ensureApiKey } from './services/api-key-service.js'
 import { createWorker } from './workers/queue.js'
 
 async function main() {
+  // `npx @pigeons/core` picks up a .env in the current directory; variables already set win
+  if (existsSync('.env')) process.loadEnvFile('.env')
+
   const config = loadConfig()
 
   const db = createDatabase(config)
