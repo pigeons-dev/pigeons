@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import express, { type Express } from 'express'
 import { createAuthMiddleware, requireScopes } from './middleware/auth.js'
 import { errorHandler } from './middleware/error-handler.js'
@@ -20,6 +21,8 @@ import { createStatsRoutes } from './routes/stats.js'
 import type { DB } from './db/index.js'
 import type { Config } from './config.js'
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+
 export function createApp(db: DB, config: Config): Express {
   const app = express()
 
@@ -33,7 +36,7 @@ export function createApp(db: DB, config: Config): Express {
   })
 
   app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', version: '0.1.0' })
+    res.json({ status: 'ok', version })
   })
 
   const auth = createAuthMiddleware(db)

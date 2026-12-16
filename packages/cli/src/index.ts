@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from 'node:fs'
 import { Command } from 'commander'
 import { resolveConfig, type ResolvedConfig } from './config.js'
 import { loginCommand } from './commands/login.js'
@@ -17,12 +18,14 @@ import { topicsCommand } from './commands/topics.js'
 import { statusCommand } from './commands/status.js'
 import { setupCommand } from './commands/setup.js'
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+
 const program = new Command()
 
 program
   .name('pigeons')
   .description('CLI for managing a Pigeons email infrastructure instance')
-  .version('0.1.0')
+  .version(version)
   .option('--url <url>', 'Pigeons instance URL')
   .option('--api-key <key>', 'API key')
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from 'node:fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
@@ -77,9 +78,11 @@ function textResult(data: unknown): { content: { type: 'text'; text: string }[] 
 // Server
 // ---------------------------------------------------------------------------
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+
 const server = new McpServer({
   name: 'pigeons',
-  version: '0.1.0',
+  version,
 })
 
 // ---------------------------------------------------------------------------
