@@ -52,7 +52,7 @@ Receiving  sender ──► SES receipt rule ──► S3 (raw message) ──�
 ```
 
 - **Sending.** Your code calls the API. The worker sends through SES, and SES reports what happened through SNS to `/v1/internal/ses/events`. Pigeons updates the email, suppresses bad addresses and fires your webhooks.
-- **Receiving.** SES accepts mail for your domain, writes the raw message to S3 and notifies Pigeons through SNS at `/v1/internal/ses/inbound`. Pigeons checks the SNS signature, fetches the message, threads it by its `In-Reply-To` and `References` headers, stores it in the matching inbox and fires `inbox.message.received`.
+- **Receiving.** SES accepts mail for your domain, writes the raw message to S3 and notifies Pigeons through SNS at `/v1/internal/ses/inbound`. Pigeons checks the SNS signature and that the topic is yours, fetches the message, threads it by its `In-Reply-To` and `References` headers, stores it in the matching inbox and fires `inbox.message.received`.
 - **Storage.** Everything lives in SQLite at `./data/pigeons.db`, or in any libSQL database such as Turso through `PIGEONS_DATABASE_URL`. Raw inbound messages stay in your S3 bucket.
 
 `pigeons setup aws` creates every AWS piece for you: the SES domain identity, the configuration set, the SNS topics, the S3 bucket and the receipt rule.
@@ -139,6 +139,7 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_CONFIGURATION_SET` | No | | SES configuration set for delivery, bounce, complaint and open events |
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
+| `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public URL of the server, used in open-tracking links |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 

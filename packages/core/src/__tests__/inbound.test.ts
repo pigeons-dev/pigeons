@@ -118,3 +118,31 @@ describe('processInboundEmail html handling', () => {
     expect(row.text).toContain('Hello in text')
   })
 })
+
+describe('processInboundEmail duplicates', () => {
+  it('stores a redelivered notification only once', async () => {
+    s3.raw = [
+      'From: Sender <sender@example.org>',
+      'To: support@mail.example.com',
+      'Subject: Delivered twice',
+      'Message-ID: <twice-1@example.org>',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Same message, two notifications.',
+      '',
+    ].join('\r\n')
+
+    const first = await processInboundEmail(db, config, notification('ses-twice-1'))
+    const second = await processInboundEmail(db, config, notification('ses-twice-1'))
+
+    expect(first!.duplicate).toBeUndefined()
+    expect(second!.duplicate).toBe(true)
+    expect(second!.messageId).toBe(first!.messageId)
+
+    const rows = await db
+      .select()
+      .from(schema.inboxMessages)
+      .where(eq(schema.inboxMessages.sesMessageId, 'ses-twice-1'))
+    expect(rows).toHaveLength(1)
+  })
+})

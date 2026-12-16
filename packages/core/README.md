@@ -50,6 +50,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_CONFIGURATION_SET` | No | | SES configuration set for delivery, bounce, complaint and open events |
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
+| `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public URL of the server, used in open-tracking links |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
@@ -63,7 +64,7 @@ SES reports deliveries, bounces, complaints and opens, and hands over inbound ma
 | Events (from the configuration set) | `POST https://<your-server>/v1/internal/ses/events` |
 | Inbound (from the receipt rule) | `POST https://<your-server>/v1/internal/ses/inbound` |
 
-The server confirms the subscriptions itself and checks the signature of every SNS message.
+The server confirms the subscriptions itself. It checks the signature of every SNS message and only accepts topics in your own AWS account, or only the topics listed in `PIGEONS_SNS_TOPIC_ARNS` when that is set.
 
 ## The API
 

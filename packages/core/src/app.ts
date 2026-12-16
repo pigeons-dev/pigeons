@@ -64,7 +64,7 @@ export function createApp(db: DB, config: Config): Express {
 
   // SNS sends notifications with Content-Type: text/plain containing JSON
   const snsTextParser = express.json({ type: 'text/plain' })
-  app.use('/v1/internal/ses', snsTextParser, createSesEventRoutes(db))
+  app.use('/v1/internal/ses', snsTextParser, createSesEventRoutes(db, config))
   app.use('/v1/internal/ses/inbound', snsTextParser, createSesInboundRoutes(db, config))
 
   app.use('/v1', api)

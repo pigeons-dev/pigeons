@@ -23,6 +23,8 @@ let server: Server
 let baseUrl: string
 let apiKey: string
 
+const TEST_TOPIC_ARN = 'arn:aws:sns:us-east-1:123456789012:pigeons-test'
+
 const config: Config = {
   aws: {
     accessKeyId: 'test',
@@ -34,6 +36,7 @@ const config: Config = {
   databaseUrl: ':memory:',
   workerPollInterval: 1000,
   openTracking: false,
+  snsTopicArns: [TEST_TOPIC_ARN],
 }
 
 beforeAll(async () => {
@@ -422,6 +425,7 @@ async function rawPost(path: string, body: unknown) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (body && typeof body === 'object' && 'Type' in body) {
     headers['x-amz-sns-message-type'] = (body as any).Type
+    body = { TopicArn: TEST_TOPIC_ARN, ...body }
   }
   const res = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
@@ -524,6 +528,25 @@ describe('SES events (no auth)', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+
+  it('rejects events from a topic that is not allowed, even with a valid signature', async () => {
+    const { status, data } = await rawPost('/v1/internal/ses/events', {
+      ...snsNotification({ eventType: 'Complaint', complaint: { complainedRecipients: [{ emailAddress: 'victim@example.com' }] } }),
+      TopicArn: 'arn:aws:sns:us-east-1:999999999999:someone-elses-topic',
+    })
+    expect(status).toBe(403)
+    expect(data.error).toBe('SNS topic is not allowed')
+  })
+
+  it('reads the message type from the signed body, not the header', async () => {
+    const res = await fetch(`${baseUrl}/v1/internal/ses/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-amz-sns-message-type': 'SubscriptionConfirmation' },
+      body: JSON.stringify({ TopicArn: TEST_TOPIC_ARN, ...snsNotification({ eventType: 'Delivery', mail: {} }) }),
+    })
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as any).processed).toBe('Delivery')
   })
 
   it('rejects subscription confirmation with non-SNS URL', async () => {

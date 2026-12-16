@@ -15,6 +15,7 @@ const configSchema = z.object({
   configurationSet: z.string().optional(),
   inboundS3Bucket: z.string().optional(),
   inboundS3KeyPrefix: z.string().optional(),
+  snsTopicArns: z.array(z.string()).optional(),
   openTracking: z.coerce.boolean().default(false),
   baseUrl: z.string().optional(),
   rateLimits: z.object({
@@ -49,6 +50,7 @@ export function loadConfig(): Config {
     configurationSet: process.env.PIGEONS_CONFIGURATION_SET,
     inboundS3Bucket: process.env.PIGEONS_INBOUND_S3_BUCKET,
     inboundS3KeyPrefix: process.env.PIGEONS_INBOUND_S3_KEY_PREFIX,
+    snsTopicArns: process.env.PIGEONS_SNS_TOPIC_ARNS?.split(',').map((arn) => arn.trim()).filter(Boolean),
     openTracking: process.env.PIGEONS_OPEN_TRACKING,
     baseUrl: process.env.PIGEONS_BASE_URL,
   })

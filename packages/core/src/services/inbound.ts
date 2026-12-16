@@ -1,6 +1,6 @@
 import { simpleParser, type ParsedMail } from 'mailparser'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { inboxes, inboxMessages } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
@@ -54,7 +54,7 @@ export async function processInboundEmail(
   db: DB,
   config: Config,
   notification: SesNotification,
-): Promise<{ messageId: string; inboxId: string; threadId: string } | null> {
+): Promise<{ messageId: string; inboxId: string; threadId: string; duplicate?: boolean } | null> {
   const { mail, receipt } = notification
 
   if (receipt.spamVerdict?.status === 'FAIL') return null
@@ -104,6 +104,22 @@ export async function processInboundEmail(
   if (!inbox) return null
 
   if (inbox.status === 'paused') return null
+
+  // SNS delivers at least once, and an old notification can be replayed. Store each message only once.
+  const [existing] = await db
+    .select({ id: inboxMessages.id, threadId: inboxMessages.threadId })
+    .from(inboxMessages)
+    .where(
+      and(
+        eq(inboxMessages.inboxId, inbox.id),
+        eq(inboxMessages.direction, 'inbound'),
+        eq(inboxMessages.sesMessageId, mail.messageId),
+      ),
+    )
+    .limit(1)
+  if (existing?.threadId) {
+    return { messageId: existing.id, inboxId: inbox.id, threadId: existing.threadId, duplicate: true }
+  }
 
   // Resolve or create thread
   const inReplyTo = parsed.inReplyTo

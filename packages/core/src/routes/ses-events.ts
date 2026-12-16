@@ -1,52 +1,34 @@
 import { Router } from 'express'
-import MessageValidator from 'sns-validator'
 import { eq } from 'drizzle-orm'
 import { emails, contacts } from '../db/schema.js'
+import { createSnsVerifier, SnsRejectedError, type SnsMessage } from '../services/sns.js'
 import type { DB } from '../db/index.js'
+import type { Config } from '../config.js'
 
-const validator = new MessageValidator()
-
-function validateSnsMessage(body: Record<string, unknown>): Promise<void> {
-  return new Promise((resolve, reject) => {
-    validator.validate(body, (err: Error | null) => {
-      if (err) reject(err)
-      else resolve()
-    })
-  })
-}
-
-const SNS_URL_PATTERN = /^https:\/\/sns\.[a-z0-9-]+\.amazonaws\.com\//
-
-export function createSesEventRoutes(db: DB): Router {
+export function createSesEventRoutes(db: DB, config: Config): Router {
   const router = Router()
+  const sns = createSnsVerifier(config)
 
   router.post('/events', async (req, res, next) => {
     try {
-      const body = req.body
-      const messageType = req.headers['x-amz-sns-message-type'] as string | undefined
-
+      let message: SnsMessage
       try {
-        await validateSnsMessage(body)
-      } catch {
-        res.status(403).json({ error: 'Invalid SNS signature' })
+        message = await sns.verify(req.body)
+        if (message.Type === 'SubscriptionConfirmation') {
+          await sns.confirmSubscription(message)
+          return res.json({ confirmed: true })
+        }
+      } catch (err) {
+        if (!(err instanceof SnsRejectedError)) throw err
+        res.status(403).json({ error: err.message })
         return
       }
 
-      if (messageType === 'SubscriptionConfirmation') {
-        const subscribeUrl = body.SubscribeURL as string
-        if (!subscribeUrl || !SNS_URL_PATTERN.test(subscribeUrl)) {
-          res.status(403).json({ error: 'Invalid SubscribeURL' })
-          return
-        }
-        await fetch(subscribeUrl)
-        return res.json({ confirmed: true })
-      }
-
-      if (messageType !== 'Notification') {
+      if (message.Type !== 'Notification') {
         return res.json({ skipped: true })
       }
 
-      const payload = JSON.parse(body.Message as string)
+      const payload = JSON.parse(message.Message as string)
       const eventType = payload.eventType ?? payload.notificationType
 
       switch (eventType) {

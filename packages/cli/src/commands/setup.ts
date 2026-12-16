@@ -340,6 +340,10 @@ setupCommand
         console.log(`  PIGEONS_INBOUND_S3_BUCKET=${bucketName}`)
         console.log(`  PIGEONS_INBOUND_S3_KEY_PREFIX=inbound/`)
       }
+      const topicArns = [eventsTopicArn, inboundTopicArn].filter(Boolean)
+      if (topicArns.length > 0) {
+        console.log(`  PIGEONS_SNS_TOPIC_ARNS=${topicArns.join(',')}`)
+      }
       console.log()
 
       // 15. Print SNS topic ARNs for subscription

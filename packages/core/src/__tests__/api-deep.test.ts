@@ -26,6 +26,8 @@ let baseUrl: string
 let apiKey: string
 let db: DB
 
+const TEST_TOPIC_ARN = 'arn:aws:sns:us-east-1:123456789012:pigeons-test'
+
 const config: Config = {
   aws: {
     accessKeyId: 'test',
@@ -37,6 +39,7 @@ const config: Config = {
   databaseUrl: ':memory:',
   workerPollInterval: 1000,
   openTracking: false,
+  snsTopicArns: [TEST_TOPIC_ARN],
   rateLimits: {
     emails: 10000,
     domains: 10000,
@@ -125,6 +128,7 @@ async function rawPost(path: string, body: unknown) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (body && typeof body === 'object' && 'Type' in body) {
     headers['x-amz-sns-message-type'] = (body as any).Type
+    body = { TopicArn: TEST_TOPIC_ARN, ...body }
   }
   const res = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
