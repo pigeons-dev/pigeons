@@ -1,0 +1,58 @@
+# @pigeons/mcp
+
+An MCP server for [Pigeons](https://github.com/pigeons-dev/pigeons), the open source, self-hosted email platform for developers and AI agents. It gives Claude and any other MCP client 29 tools to send email, work agent inboxes, reply in threads, and run contacts, campaigns and sequences on your own Pigeons server.
+
+You need a running Pigeons server and an API key. See [Quick start](https://github.com/pigeons-dev/pigeons#quick-start).
+
+## Set it up
+
+The server runs over stdio. It reads the server URL and API key from `PIGEONS_URL` and `PIGEONS_API_KEY`, or from the `--url` and `--api-key` flags.
+
+**Claude Code**
+
+```bash
+claude mcp add pigeons --env PIGEONS_URL=http://localhost:3891 --env PIGEONS_API_KEY=pgn_... -- npx -y @pigeons/mcp
+```
+
+**Claude Desktop**, and other clients configured with JSON (in Claude Desktop: Settings, Developer, Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "pigeons": {
+      "command": "npx",
+      "args": ["-y", "@pigeons/mcp"],
+      "env": {
+        "PIGEONS_URL": "http://localhost:3891",
+        "PIGEONS_API_KEY": "pgn_..."
+      }
+    }
+  }
+}
+```
+
+Give the agent a key with only the scopes it needs. A key limited to `inboxes` can read and answer its inbox and nothing else.
+
+## Tools
+
+| Area | Tools |
+|---|---|
+| Email | `send_email`, `get_email`, `list_emails` |
+| Inboxes | `create_inbox`, `list_inboxes`, `get_inbox_messages`, `get_thread`, `reply_to_message`, `update_thread_status` |
+| Contacts | `create_contact`, `search_contacts`, `update_contact` |
+| Templates | `list_templates`, `preview_template` |
+| Campaigns | `create_campaign`, `list_campaigns`, `get_campaign`, `send_campaign`, `cancel_campaign` |
+| Sequences | `create_sequence`, `list_sequences`, `get_sequence`, `activate_sequence`, `pause_sequence`, `enroll_in_sequence` |
+| Topics | `create_topic`, `list_topics`, `get_topic`, `delete_topic` |
+
+## What to ask
+
+- "Create an inbox for research@example.com and email the three vendors on this list from it."
+- "Read the open threads in the support inbox, reply to the ones you can answer, and close them."
+- "Make a campaign from the welcome template for every contact tagged beta, and send it."
+
+[mcp-claude-agent](https://github.com/pigeons-dev/pigeons/tree/main/examples/mcp-claude-agent) has more workflows.
+
+## License
+
+MIT
