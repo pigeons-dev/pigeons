@@ -232,3 +232,38 @@ describe('handleSendCampaign', () => {
     expect(sent[0].from).toBe('custom@example.com')
   })
 })
+
+describe('handleSendCampaign unsubscribe links', () => {
+  it('sends a one-click unsubscribe header and fills {{unsubscribeUrl}} for each contact', async () => {
+    const { sendEmail } = await import('../services/email-sender.js')
+    const sent = vi.mocked(sendEmail)
+    sent.mockClear()
+
+    const templateId = generateId('template')
+    await db.insert(schema.templates).values({
+      id: templateId,
+      slug: `unsub-${templateId}`,
+      name: 'Newsletter',
+      subject: 'News',
+      body: '<p>Hello</p><a href="{{unsubscribeUrl}}">Unsubscribe</a>',
+    })
+    const contactId = await createContact()
+    const campaignId = await createCampaign({ templateId })
+
+    await handleSendCampaign(db, { ...config, baseUrl: 'https://pigeons.example.com' }, {
+      campaignId,
+      contactIds: [contactId],
+    })
+
+    const [contact] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contactId))
+    const link = `https://pigeons.example.com/v1/u/${contact.unsubscribeToken}`
+    expect(contact.unsubscribeToken).toBeTruthy()
+
+    const call = sent.mock.calls.at(-1)![1]
+    expect(call.headers).toEqual({
+      'List-Unsubscribe': `<${link}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    })
+    expect(call.html).toContain(`<a href="${link}">Unsubscribe</a>`)
+  })
+})

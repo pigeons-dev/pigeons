@@ -41,7 +41,6 @@ export async function handleSendEmail(
   const headers: Record<string, string> = {
     ...((email.headers as Record<string, string>) ?? {}),
     'List-Unsubscribe': `<mailto:unsubscribe@${email.from.split('@')[1]}?subject=unsubscribe>`,
-    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
   }
 
   let html = email.html ?? undefined

@@ -17,6 +17,7 @@ import { createCampaignRoutes } from './routes/campaigns.js'
 import { createSequenceRoutes } from './routes/sequences.js'
 import { createTopicRoutes } from './routes/topics.js'
 import { createTrackingRoutes } from './routes/tracking.js'
+import { createUnsubscribeRoutes } from './routes/unsubscribe.js'
 import { createStatsRoutes } from './routes/stats.js'
 import type { DB } from './db/index.js'
 import type { Config } from './config.js'
@@ -61,6 +62,7 @@ export function createApp(db: DB, config: Config): Express {
   api.use('/stats', rateLimit({ max: rl.domains }), requireScopes('stats'), createStatsRoutes(db))
 
   app.use('/v1/t', createTrackingRoutes(db, config))
+  app.use('/v1/u', rateLimit({ windowMs: 60_000, max: 60 }), createUnsubscribeRoutes(db))
 
   // SNS sends notifications with Content-Type: text/plain containing JSON
   const snsTextParser = express.json({ type: 'text/plain' })

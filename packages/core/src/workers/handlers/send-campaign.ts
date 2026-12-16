@@ -4,6 +4,7 @@ import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import type { DB } from '../../db/index.js'
+import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
 const BATCH_SIZE = 10
@@ -72,6 +73,10 @@ export async function handleSendCampaign(
         }
       }
 
+      // Each contact gets their own unsubscribe link, for the header and for {{unsubscribeUrl}} in the template
+      const unsubscribeLink = await unsubscribeUrl(db, config, contact, campaign.topicId)
+      html = html.split('{{unsubscribeUrl}}').join(unsubscribeLink ?? '')
+
       try {
         const trackOpens = config.openTracking
         let htmlToSend = html
@@ -95,12 +100,7 @@ export async function handleSendCampaign(
           to: [contact.email],
           subject: subjectLine,
           html: htmlToSend,
-          headers: {
-            'List-Unsubscribe': campaign.topicId
-              ? `<mailto:unsubscribe+${campaign.topicId}@${fromEmail.split('@')[1]}?subject=unsubscribe>`
-              : `<mailto:unsubscribe@${fromEmail.split('@')[1]}?subject=unsubscribe>`,
-            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-          },
+          headers: unsubscribeHeaders(unsubscribeLink, fromEmail, campaign.topicId),
         })
 
         await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(eq(emails.id, emailId))

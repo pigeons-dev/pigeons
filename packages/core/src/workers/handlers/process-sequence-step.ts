@@ -12,6 +12,7 @@ import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import type { DB } from '../../db/index.js'
+import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
 function parseDuration(duration: string): number {
@@ -110,6 +111,10 @@ export async function handleProcessSequenceStep(
       }
     }
 
+    // The contact's own unsubscribe link, for the header and for {{unsubscribeUrl}} in the template
+    const unsubscribeLink = await unsubscribeUrl(db, config, contact, step.topicId)
+    html = html.split('{{unsubscribeUrl}}').join(unsubscribeLink ?? '')
+
     const emailId = generateId('email')
     const trackOpens = config.openTracking
     let htmlToSend = html
@@ -134,12 +139,7 @@ export async function handleProcessSequenceStep(
         to: [contact.email],
         subject,
         html: htmlToSend,
-        headers: {
-          'List-Unsubscribe': step.topicId
-            ? `<mailto:unsubscribe+${step.topicId}@${config.fromEmail.split('@')[1]}?subject=unsubscribe>`
-            : `<mailto:unsubscribe@${config.fromEmail.split('@')[1]}?subject=unsubscribe>`,
-          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-        },
+        headers: unsubscribeHeaders(unsubscribeLink, config.fromEmail, step.topicId),
       })
       await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(eq(emails.id, emailId))
 
