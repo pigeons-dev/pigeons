@@ -10,14 +10,37 @@ const PIXEL = Buffer.from(
   'base64',
 )
 
+const FLOOD_WINDOW_MS = 1000
+const FLOOD_MAX = 100
+
 export function createTrackingRoutes(db: DB, config: Config): Router {
   const router = Router()
+
+  const hits = new Map<string, { count: number; resetAt: number }>()
+  setInterval(() => {
+    const now = Date.now()
+    for (const [address, entry] of hits) if (entry.resetAt <= now) hits.delete(address)
+  }, 60_000).unref()
+
+  function isFlooding(address: string): boolean {
+    const now = Date.now()
+    let entry = hits.get(address)
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + FLOOD_WINDOW_MS }
+      hits.set(address, entry)
+    }
+    return ++entry.count > FLOOD_MAX
+  }
 
   router.get('/:emailId', async (req, res) => {
     res.setHeader('Content-Type', 'image/gif')
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private')
     res.setHeader('Pragma', 'no-cache')
     res.end(PIXEL)
+
+    // The pixel is always served. A caller far above normal use is just not counted, so it cannot inflate
+    // open counts or keep the database busy.
+    if (isFlooding(req.ip ?? 'unknown')) return
 
     try {
       const { emailId } = req.params

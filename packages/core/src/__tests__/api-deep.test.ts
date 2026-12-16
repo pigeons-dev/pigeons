@@ -756,6 +756,45 @@ describe('contact edge cases', () => {
 // Idempotency deep tests
 // =========================================
 
+describe('request handling', () => {
+  it('answers malformed JSON with 400, not a server error', async () => {
+    const res = await fetch(`${baseUrl}/v1/contacts`, {
+      method: 'POST',
+      headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: '{not json',
+    })
+    expect(res.status).toBe(400)
+    expect(((await res.json()) as any).error.code).toBe('invalid_json')
+  })
+
+  it('answers an oversized body with 413', async () => {
+    const res = await fetch(`${baseUrl}/v1/contacts`, {
+      method: 'POST',
+      headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'big@example.com', properties: { blob: 'x'.repeat(1_100_000) } }),
+    })
+    expect(res.status).toBe(413)
+  })
+
+  it('does not advertise the web framework', async () => {
+    const res = await fetch(`${baseUrl}/health`)
+    expect(res.headers.get('x-powered-by')).toBeNull()
+  })
+
+  it('limits a flood on the SNS endpoints by caller address', async () => {
+    const send = () =>
+      fetch(`${baseUrl}/v1/internal/ses/inbound`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ Type: 'Notification', TopicArn: 'arn:aws:sns:us-east-1:999999999999:other', Message: '{}' }),
+      }).then((res) => res.status)
+    const statuses = await Promise.all(Array.from({ length: 260 }, send))
+    expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(0)
+    expect(statuses.filter((status) => status === 403).length).toBeGreaterThan(0)
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+  })
+})
+
 describe('webhook URLs', () => {
   it('requires https for a new webhook', async () => {
     const { status, data } = await post('/v1/webhooks', {

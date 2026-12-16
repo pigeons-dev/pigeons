@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -25,8 +25,10 @@ function loadStoredConfig(): StoredConfig {
 }
 
 export function saveConfig(config: StoredConfig): void {
-  mkdirSync(CONFIG_DIR, { recursive: true })
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + '\n')
+  // The file holds an API key, so only the current user may read it
+  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 })
+  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
+  chmodSync(CONFIG_FILE, 0o600)
 }
 
 export function resolveConfig(opts?: { url?: string; apiKey?: string }): ResolvedConfig {

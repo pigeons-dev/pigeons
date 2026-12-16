@@ -65,12 +65,14 @@ export function createApp(db: DB, config: Config): Express {
   api.use('/topics', rateLimit({ max: rl.topics }), requireScopes('topics'), createTopicRoutes(db))
   api.use('/stats', rateLimit({ max: rl.domains }), requireScopes('stats'), createStatsRoutes(db))
 
+  // Public endpoints take no API key, so they are limited by caller address. The limits are far above normal
+  // use (mail proxies fetch many pixels, SNS sends bursts) and only stop a flood.
   app.use('/v1/t', createTrackingRoutes(db, config))
   app.use('/v1/u', rateLimit({ windowMs: 60_000, max: 60 }), createUnsubscribeRoutes(db))
 
   // SNS sends notifications with Content-Type: text/plain containing JSON
   const snsTextParser = express.json({ type: 'text/plain' })
-  app.use('/v1/internal/ses', snsTextParser, createSesEventRoutes(db, config))
+  app.use('/v1/internal/ses', rateLimit({ windowMs: 1000, max: 200 }), snsTextParser, createSesEventRoutes(db, config))
   app.use('/v1/internal/ses/inbound', snsTextParser, createSesInboundRoutes(db, config))
 
   app.use('/v1', api)

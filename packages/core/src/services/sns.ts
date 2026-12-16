@@ -73,12 +73,8 @@ export function createSnsVerifier(config: Config) {
       if (typeof body !== 'object' || body === null) throw new SnsRejectedError('Invalid SNS signature')
       const message = body as Record<string, unknown>
 
-      try {
-        await validateSignature(message)
-      } catch {
-        throw new SnsRejectedError('Invalid SNS signature')
-      }
-
+      // The topic is checked first: it is cheap, and a message for someone else's topic then never makes the
+      // server download a signing certificate. The signature check below is what proves the topic is real.
       const topicArn = typeof message.TopicArn === 'string' ? message.TopicArn : ''
       if (!(await isAllowedTopic(topicArn))) {
         if (warned.size < 50 && !warned.has(topicArn)) {
@@ -86,6 +82,12 @@ export function createSnsVerifier(config: Config) {
           console.warn(`Rejected an SNS message from topic '${topicArn}', which is not one of this server's topics.`)
         }
         throw new SnsRejectedError('SNS topic is not allowed')
+      }
+
+      try {
+        await validateSignature(message)
+      } catch {
+        throw new SnsRejectedError('Invalid SNS signature')
       }
 
       // Type and TopicArn are covered by the signature. The x-amz-sns-message-type header is not.
