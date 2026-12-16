@@ -1,4 +1,4 @@
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
@@ -11,7 +11,7 @@ RUN pnpm install --frozen-lockfile
 COPY packages/core/ packages/core/
 RUN pnpm --filter @pigeons/core build
 
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
