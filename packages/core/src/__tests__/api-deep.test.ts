@@ -237,10 +237,10 @@ describe('API keys edge cases', () => {
   it('creates key with scopes', async () => {
     const { status, data } = await post('/v1/api-keys', {
       name: 'Scoped Key',
-      scopes: ['send', 'contacts.read'],
+      scopes: ['emails:send', 'contacts.read'],
     })
     expect(status).toBe(201)
-    expect(data.scopes).toEqual(['send', 'contacts.read'])
+    expect(data.scopes).toEqual(['emails:send', 'contacts:read'])
   })
 
   it('creates key with expiration', async () => {

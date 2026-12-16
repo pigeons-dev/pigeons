@@ -2,7 +2,8 @@ import type { Request, Response, NextFunction } from 'express'
 import { eq } from 'drizzle-orm'
 import { apiKeys } from '../db/schema.js'
 import { hashApiKey } from '../utils/crypto.js'
-import { AuthError } from '../utils/errors.js'
+import { AuthError, ForbiddenError } from '../utils/errors.js'
+import { grants, scopedInboxIds, type ScopeResource } from '../utils/scopes.js'
 import type { DB } from '../db/index.js'
 
 export function createAuthMiddleware(db: DB) {
@@ -37,23 +38,27 @@ export function createAuthMiddleware(db: DB) {
   }
 }
 
-export function requireScopes(...resources: string[]) {
+/**
+ * Allows the request when the key's scopes cover the resource: reading for GET and HEAD, writing for anything
+ * else. A key limited to single inboxes is let through to the inbox routes, which enforce the inbox ids.
+ */
+export function requireScopes(resource: ScopeResource) {
   return (req: Request, _res: Response, next: NextFunction) => {
     const key = (req as any).apiKey
     if (!key) return next(new AuthError())
 
-    const keyScopes = key.scopes as string[] | null
-    if (!keyScopes || keyScopes.length === 0) return next()
-    if (keyScopes.includes('*')) return next()
+    const scopes = (key.scopes as string[] | null) ?? null
+    const action = req.method === 'GET' || req.method === 'HEAD' ? 'read' : 'write'
+    if (grants(scopes, resource, action)) return next()
 
-    const hasAccess = resources.some((resource) =>
-      keyScopes.some((s) => s === resource || s.startsWith(`${resource}.`)),
-    )
-
-    if (!hasAccess) {
-      return next(new AuthError(`Insufficient scope: requires access to '${resources.join("' or '")}'`))
+    if (resource === 'inboxes') {
+      const inboxIds = scopedInboxIds(scopes)
+      if (inboxIds.size > 0) {
+        ;(req as any).scopedInboxIds = inboxIds
+        return next()
+      }
     }
 
-    next()
+    next(new ForbiddenError(`This API key needs the '${resource}:${action}' scope`))
   }
 }

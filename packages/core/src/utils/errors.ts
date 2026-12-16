@@ -22,6 +22,12 @@ export class AuthError extends AppError {
   }
 }
 
+export class ForbiddenError extends AppError {
+  constructor(message: string = 'This API key is not allowed to do that') {
+    super('permission_error', message, 'forbidden', 403)
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(resource: string, id: string) {
     super('not_found', `${resource} '${id}' not found`, 'not_found', 404)

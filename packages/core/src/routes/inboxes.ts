@@ -16,6 +16,7 @@ import {
   updateThread,
 } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
+import { ForbiddenError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -55,6 +56,22 @@ const sendMessageSchema = z.object({
 export function createInboxRoutes(db: DB, config: Config): Router {
   const router = Router()
 
+  // A key limited to single inboxes (inbox:<id> scopes) may read those inboxes, and read and send their messages
+  // and threads. It cannot create, change or delete inboxes, or reach any other inbox.
+  router.use((req, _res, next) => {
+    const allowed = (req as any).scopedInboxIds as Set<string> | undefined
+    if (!allowed) return next()
+
+    const [, inboxId, section] = req.path.split('/')
+    if (!inboxId) {
+      return req.method === 'GET' ? next() : next(new ForbiddenError())
+    }
+    if (!allowed.has(inboxId)) return next(new ForbiddenError('This API key cannot access that inbox'))
+    if (section === 'messages' || section === 'threads') return next()
+    if (!section && req.method === 'GET') return next()
+    next(new ForbiddenError())
+  })
+
   router.post('/', async (req, res, next) => {
     try {
       const body = createInboxSchema.parse(req.body)
@@ -72,6 +89,7 @@ export function createInboxRoutes(db: DB, config: Config): Router {
         cursor: req.query.cursor as string | undefined,
         status: req.query.status as string | undefined,
         label: req.query.label as string | undefined,
+        ids: (req as any).scopedInboxIds ? [...((req as any).scopedInboxIds as Set<string>)] : undefined,
       })
       res.json(result)
     } catch (err) {

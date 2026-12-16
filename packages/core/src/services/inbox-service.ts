@@ -1,4 +1,4 @@
-import { eq, and, desc, lt } from 'drizzle-orm'
+import { eq, and, desc, lt, inArray } from 'drizzle-orm'
 import { inboxes, inboxMessages, threads } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
@@ -54,10 +54,12 @@ export async function getInbox(db: DB, id: string) {
 
 export async function listInboxes(
   db: DB,
-  opts: { limit?: number; cursor?: string; status?: string; label?: string } = {},
+  opts: { limit?: number; cursor?: string; status?: string; label?: string; ids?: string[] } = {},
 ) {
   const limit = Math.min(opts.limit ?? 25, 100)
   const conditions = []
+
+  if (opts.ids) conditions.push(inArray(inboxes.id, opts.ids))
 
   if (opts.cursor) conditions.push(lt(inboxes.createdAt, opts.cursor))
   if (opts.status) conditions.push(eq(inboxes.status, opts.status as 'active' | 'paused' | 'archived'))
