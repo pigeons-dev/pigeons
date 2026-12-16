@@ -3,6 +3,7 @@ import { eq, and, desc, lt } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError } from '../utils/errors.js'
+import { decryptSecret, encryptSecret } from '../utils/secret-box.js'
 import { validateWebhookUrl, fetchWebhook } from '../utils/url-validation.js'
 import type { DB } from '../db/index.js'
 
@@ -35,6 +36,34 @@ export interface UpdateWebhookInput {
   status?: 'active' | 'disabled'
 }
 
+function secretContext(webhookId: string): string {
+  return `webhook:${webhookId}`
+}
+
+/**
+ * Stores every webhook secret under the current encryption key: secrets still in plain text, and secrets
+ * encrypted with a previous key. Run at startup, so turning encryption on or replacing the key needs no
+ * other step. Does nothing without a key.
+ */
+export async function encryptStoredWebhookSecrets(db: DB): Promise<{ updated: number; unreadable: number }> {
+  const result = { updated: 0, unreadable: 0 }
+  const rows = await db.select({ id: webhooks.id, secret: webhooks.secret }).from(webhooks)
+  for (const row of rows) {
+    try {
+      const { value, stale } = decryptSecret(row.secret, secretContext(row.id))
+      if (!stale) continue
+      await db
+        .update(webhooks)
+        .set({ secret: encryptSecret(value, secretContext(row.id)) })
+        .where(eq(webhooks.id, row.id))
+      result.updated++
+    } catch {
+      result.unreadable++
+    }
+  }
+  return result
+}
+
 export async function createWebhook(db: DB, input: CreateWebhookInput) {
   const id = generateId('webhook')
   const secret = input.secret ?? `whsec_${randomBytes(32).toString('base64')}`
@@ -43,7 +72,7 @@ export async function createWebhook(db: DB, input: CreateWebhookInput) {
     id,
     url: input.url,
     events: input.events,
-    secret,
+    secret: encryptSecret(secret, secretContext(id)),
   })
 
   const [created] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
@@ -194,6 +223,21 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
     return
   }
 
+  let secret: string
+  try {
+    secret = decryptSecret(webhook.secret, secretContext(webhook.id)).value
+  } catch (err) {
+    await db
+      .update(webhookDeliveries)
+      .set({
+        responseBody: err instanceof Error ? err.message : 'Webhook secret could not be decrypted',
+        attempts: delivery.attempts + 1,
+      })
+      .where(eq(webhookDeliveries.id, deliveryId))
+    await handleDeliveryFailure(db, webhook.id, deliveryId, delivery.attempts + 1)
+    return
+  }
+
   const body = JSON.stringify(delivery.payload)
   const timestamp = Math.floor(Date.now() / 1000)
 
@@ -204,8 +248,8 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         'Content-Type': 'application/json',
         'webhook-id': delivery.id,
         'webhook-timestamp': String(timestamp),
-        'webhook-signature': signStandardWebhook(delivery.id, timestamp, body, webhook.secret),
-        'X-Pigeons-Signature': signPayload(body, webhook.secret),
+        'webhook-signature': signStandardWebhook(delivery.id, timestamp, body, secret),
+        'X-Pigeons-Signature': signPayload(body, secret),
         'X-Pigeons-Event': delivery.eventType,
         'X-Pigeons-Delivery': delivery.id,
       },

@@ -5,6 +5,7 @@ import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
 import { handleSendCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
 import type { DB } from '../db/index.js'
+import { configureEncryption } from '../utils/secret-box.js'
 import type { Config } from '../config.js'
 
 type JobHandler = (db: DB, config: Config, payload: Record<string, unknown>) => Promise<void>
@@ -17,6 +18,8 @@ const handlers: Record<string, JobHandler> = {
 }
 
 export function createWorker(db: DB, config: Config) {
+  configureEncryption(config)
+
   let running = false
   let timer: ReturnType<typeof setTimeout> | null = null
 

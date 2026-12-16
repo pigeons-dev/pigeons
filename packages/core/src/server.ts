@@ -6,6 +6,8 @@ import { loadConfig } from './config.js'
 import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
 import { ensureApiKey } from './services/api-key-service.js'
+import { encryptStoredWebhookSecrets } from './services/webhook-service.js'
+import { configureEncryption } from './utils/secret-box.js'
 import { createWorker } from './workers/queue.js'
 
 async function main() {
@@ -16,6 +18,16 @@ async function main() {
 
   const db = createDatabase(config)
   await migrate(db, config)
+
+  configureEncryption(config)
+  const secrets = await encryptStoredWebhookSecrets(db)
+  if (secrets.updated > 0) console.log(`Encrypted ${secrets.updated} stored webhook secret(s) with the current key`)
+  if (secrets.unreadable > 0) {
+    console.warn(
+      `${secrets.unreadable} webhook secret(s) cannot be decrypted, so those webhooks will not be delivered. ` +
+        'Set PIGEONS_ENCRYPTION_KEY to the key they were encrypted with, or list it in PIGEONS_PREVIOUS_ENCRYPTION_KEYS.',
+    )
+  }
 
   const apiKeyInfo = await ensureApiKey(db, config.apiKey)
   if (apiKeyInfo.created) {

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseEncryptionKey } from './utils/secret-box.js'
 
 const configSchema = z.object({
   port: z.coerce.number().default(3891),
@@ -19,6 +20,19 @@ const configSchema = z.object({
     .regex(/^pgn_[A-Za-z0-9_-]{32,}$/, 'PIGEONS_API_KEY must be pgn_ followed by at least 32 letters, digits, - or _')
     .optional(),
   webhookSecret: z.string().optional(),
+  encryptionKey: z
+    .string()
+    .refine((value) => parseEncryptionKey(value) !== null, {
+      message: 'PIGEONS_ENCRYPTION_KEY must be 32 random bytes as base64. Create one with: openssl rand -base64 32',
+    })
+    .optional(),
+  previousEncryptionKeys: z
+    .array(
+      z.string().refine((value) => parseEncryptionKey(value) !== null, {
+        message: 'PIGEONS_PREVIOUS_ENCRYPTION_KEYS must be a comma-separated list of base64 keys of 32 bytes',
+      }),
+    )
+    .optional(),
   workerPollInterval: z.coerce.number().default(1000),
   configurationSet: z.string().optional(),
   inboundS3Bucket: z.string().optional(),
@@ -54,6 +68,10 @@ export function loadConfig(): Config {
     fromEmail: process.env.PIGEONS_FROM_EMAIL,
     apiKey: process.env.PIGEONS_API_KEY || undefined,
     webhookSecret: process.env.PIGEONS_WEBHOOK_SECRET,
+    encryptionKey: process.env.PIGEONS_ENCRYPTION_KEY || undefined,
+    previousEncryptionKeys: process.env.PIGEONS_PREVIOUS_ENCRYPTION_KEYS?.split(',')
+      .map((key) => key.trim())
+      .filter(Boolean),
     workerPollInterval: process.env.PIGEONS_WORKER_POLL_INTERVAL,
     configurationSet: process.env.PIGEONS_CONFIGURATION_SET,
     inboundS3Bucket: process.env.PIGEONS_INBOUND_S3_BUCKET,

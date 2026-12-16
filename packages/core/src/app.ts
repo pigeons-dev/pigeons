@@ -19,13 +19,17 @@ import { createTopicRoutes } from './routes/topics.js'
 import { createTrackingRoutes } from './routes/tracking.js'
 import { createUnsubscribeRoutes } from './routes/unsubscribe.js'
 import { createStatsRoutes } from './routes/stats.js'
+import { configureEncryption } from './utils/secret-box.js'
 import type { DB } from './db/index.js'
 import type { Config } from './config.js'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
 export function createApp(db: DB, config: Config): Express {
+  configureEncryption(config)
+
   const app = express()
+  app.disable('x-powered-by')
 
   app.use(express.json({ limit: '1mb' }))
 

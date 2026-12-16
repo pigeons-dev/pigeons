@@ -24,6 +24,7 @@ import {
   fireWebhooks,
   deliverWebhook,
 } from '../services/webhook-service.js'
+import { configureEncryption } from '../utils/secret-box.js'
 import type { DB } from '../db/index.js'
 
 let db: DB
@@ -126,6 +127,55 @@ describe('deliverWebhook headers', () => {
       expect(received['webhook-signature']).toBe(signStandardWebhook(deliveryId, timestamp, receivedBody, wh.secret))
       expect(received['x-pigeons-signature']).toBe(signPayload(receivedBody, wh.secret))
     } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+})
+
+describe('deliverWebhook with encrypted secrets', () => {
+  const key = Buffer.alloc(32, 7).toString('base64')
+
+  async function deliverTo(webhookId: string) {
+    const deliveryId = generateId('webhookDelivery')
+    await db.insert(schema.webhookDeliveries).values({
+      id: deliveryId,
+      webhookId,
+      eventType: 'email.sent',
+      payload: { event: 'email.sent', data: {} },
+    })
+    await deliverWebhook(db, deliveryId)
+    const [delivery] = await db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.id, deliveryId))
+    return delivery
+  }
+
+  it('signs with the decrypted secret, and does not send when the secret cannot be read', async () => {
+    let requests = 0
+    let signature: string | undefined
+    let body = ''
+    const server = http.createServer((req, res) => {
+      requests++
+      signature = req.headers['x-pigeons-signature'] as string
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => res.end('ok'))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+
+    try {
+      configureEncryption({ encryptionKey: key })
+      const wh = await createWebhook(db, { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
+
+      await deliverTo(wh.id)
+      expect(requests).toBe(1)
+      expect(signature).toBe(signPayload(body, wh.secret))
+
+      configureEncryption({ encryptionKey: Buffer.alloc(32, 9).toString('base64') })
+      const failed = await deliverTo(wh.id)
+      expect(requests).toBe(1)
+      expect(failed.responseBody).toMatch(/could not be decrypted/)
+      expect(failed.attempts).toBe(1)
+    } finally {
+      configureEncryption({})
       await new Promise((resolve) => server.close(resolve))
     }
   })
