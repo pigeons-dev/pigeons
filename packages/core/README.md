@@ -55,6 +55,8 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
+| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
+| `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
 
@@ -108,7 +110,7 @@ A template body is one of two kinds, and both work for single emails, campaigns 
 
 JSX template code runs in a sandbox with no access to the server. It can use plain JavaScript, your own function components, and the components and themes of `@react-email/components`. React hooks, Node APIs, network calls and `Intl` are not available, and a template that runs for more than one second is stopped.
 
-In campaigns and sequences, each contact's own unsubscribe link is available as `{{unsubscribeUrl}}` in an HTML template and as the `unsubscribeUrl` value in a JSX one. Set `PIGEONS_BASE_URL` to the server's public https URL for the link and the one-click unsubscribe header to be added.
+In campaigns and sequences a template also gets the contact it is sent to: `email`, `firstName`, `lastName`, the contact's custom properties, and `unsubscribeUrl`, the contact's own unsubscribe link. Use them as `{{firstName}}` in an HTML template and as values in a JSX one. The campaign's own data works as a default, for example `firstName: "there"` for contacts without a first name. Contact values are escaped, so a contact cannot put markup into your email. Set `PIGEONS_BASE_URL` to the server's public https URL for the link and the one-click unsubscribe header to be added.
 
 ## License
 

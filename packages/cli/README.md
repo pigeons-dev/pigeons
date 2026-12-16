@@ -22,6 +22,8 @@ pigeons setup aws --domain example.com
 
 It asks for anything you don't pass (`--region`, `--access-key-id`, `--secret-access-key`), then prints the DNS records to add, the environment variables for the server, and the commands that connect the SNS topics to it. `--skip-inbound` leaves out the receiving side.
 
+The printed variables include a new `PIGEONS_ENCRYPTION_KEY`, which makes the server encrypt webhook secrets in its database. If your server already has one, keep the old key.
+
 The wizard also creates an IAM user named `pigeons-server-<domain>` that can only send email and read inbound mail, and prints its access key for the server. Your setup keys can create buckets and topics; the server never needs that. With `--no-iam-user`, or when your keys cannot create IAM users, it prints the policy instead, for you to attach to a user or an IAM role. Running it again skips what already exists, so it is safe to re-run after fixing a permission.
 
 ## Connect to a server
@@ -32,7 +34,7 @@ pigeons whoami
 pigeons status
 ```
 
-`login` saves the URL and key to `~/.config/pigeons/config.json`, and asks for whichever you leave out. `PIGEONS_URL` and `PIGEONS_API_KEY` in the environment take precedence over the saved file.
+`login` saves the URL and key to `~/.config/pigeons/config.json`, readable only by you, and asks for whichever you leave out. `PIGEONS_URL` and `PIGEONS_API_KEY` in the environment take precedence over the saved file, and `--url` and `--api-key` on any command take precedence over both.
 
 ## Commands
 
