@@ -20,7 +20,9 @@ Or run any command without installing, with `npx @pigeons/cli <command>`. It nee
 pigeons setup aws --domain example.com
 ```
 
-It asks for anything you don't pass (`--region`, `--access-key-id`, `--secret-access-key`), then prints the DNS records to add, the environment variables for the server, and the commands that connect the SNS topics to it. `--skip-inbound` leaves out the receiving side. Running it again skips what already exists, so it is safe to re-run after fixing a permission.
+It asks for anything you don't pass (`--region`, `--access-key-id`, `--secret-access-key`), then prints the DNS records to add, the environment variables for the server, and the commands that connect the SNS topics to it. `--skip-inbound` leaves out the receiving side.
+
+The wizard also creates an IAM user named `pigeons-server-<domain>` that can only send email and read inbound mail, and prints its access key for the server. Your setup keys can create buckets and topics; the server never needs that. With `--no-iam-user`, or when your keys cannot create IAM users, it prints the policy instead, for you to attach to a user or an IAM role. Running it again skips what already exists, so it is safe to re-run after fixing a permission.
 
 ## Connect to a server
 

@@ -31,11 +31,12 @@ We wanted one system we own. Send and receive on our own domain, at Amazon SES p
 ## What you get
 
 - **Transactional email.** Send from the API, the SDKs or the CLI, with templates (React Email), scheduled sends and idempotency keys. Delivery, bounce, complaint and open events are tracked, and addresses that bounce or complain are suppressed automatically.
-- **Agent inboxes.** Give each agent a real address. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
-- **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes.
-- **Webhooks.** Signed events for sends, deliveries, bounces, complaints, opens, inbound messages, contacts, campaigns and sequences.
+- **Agent inboxes.** Give each agent a real address. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Each message records whether SES could verify its sender (SPF, DKIM, DMARC), and mail that fails a sender's DMARC reject policy is dropped. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
+- **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes. Every marketing email carries a one-click unsubscribe link (RFC 8058).
+- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, contacts, campaigns and sequences.
 - **Domains.** Add and verify sending domains (DKIM, SPF, DMARC) and watch deliverability stats, with warmup guidance for new domains.
-- **MCP server.** 29 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns.
+- **MCP server.** 29 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
+- **Scoped API keys.** Limit a key to reading or writing one resource, or to a single inbox, so each agent only reaches its own mail.
 
 ## How it works
 
@@ -67,7 +68,7 @@ You need Node.js 22 or later (or Docker) and an AWS account.
 npx @pigeons/cli setup aws --domain example.com
 ```
 
-It asks for a region and AWS keys, then prints the DNS records to add at your DNS provider and the environment variables for the server. Running it again skips what already exists.
+It asks for a region and AWS keys, then prints the DNS records to add at your DNS provider and the environment variables for the server. It also creates a separate IAM user for the server that can only send email and read inbound mail, so the server never runs with your setup keys. Running it again skips what already exists.
 
 **2. Start the server.** Put the printed variables in a `.env` file and run:
 
@@ -83,7 +84,7 @@ docker run -d --env-file .env -p 3891:3891 \
   ghcr.io/pigeons-dev/pigeons:latest
 ```
 
-On first start Pigeons prints an API key (`pgn_...`). Save it, it is shown only once.
+On first start Pigeons prints an API key (`pgn_...`). Save it, it is shown only once. To keep the key out of the logs, set your own in `PIGEONS_API_KEY` instead.
 
 **3. Connect SNS.** Subscribe the two SNS topics to your server so it hears about deliveries and inbound mail; `pigeons setup aws` prints the exact commands. The server must be reachable over HTTPS for this. During local development a tunnel such as ngrok or Cloudflare Tunnel works.
 
@@ -111,7 +112,7 @@ const webhook = await pigeons.webhooks.create({
   url: 'https://agent.example.com/hooks/pigeons',
   events: ['inbox.message.received'],
 })
-// Keep webhook.secret: every delivery is signed with it in the X-Pigeons-Signature header (HMAC-SHA256)
+// Keep webhook.secret: every delivery is signed with it (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature)
 
 // In the webhook handler. The body is { event, data: { inbox_id, message_id, thread_id } }
 const { data } = body
@@ -130,8 +131,8 @@ The server reads environment variables, from the environment or from a `.env` fi
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `PIGEONS_AWS_ACCESS_KEY_ID` | Yes | | AWS access key |
-| `PIGEONS_AWS_SECRET_ACCESS_KEY` | Yes | | AWS secret key |
+| `PIGEONS_AWS_ACCESS_KEY_ID` | No | IAM role | AWS access key. Leave both key variables out to use an IAM role or the AWS default credentials |
+| `PIGEONS_AWS_SECRET_ACCESS_KEY` | No | IAM role | AWS secret key |
 | `PIGEONS_AWS_REGION` | Yes | | AWS region, such as `us-east-1` |
 | `PIGEONS_FROM_EMAIL` | Yes | | Default sender address |
 | `PIGEONS_PORT` | No | `3891` | Port the server listens on |
@@ -140,7 +141,8 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public URL of the server, used in open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
+| `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 
 More in the [self-hosting docs](https://pigeons.dev/docs/self-hosting).

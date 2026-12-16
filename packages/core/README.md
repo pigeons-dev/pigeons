@@ -35,14 +35,16 @@ docker run -d --env-file .env -p 3891:3891 \
   ghcr.io/pigeons-dev/pigeons:latest
 ```
 
+The server in the container runs as the unprivileged `node` user, and the image has a health check on `/health`.
+
 ## Configuration
 
 Variables come from the environment or from a `.env` file in the directory the server starts in. Variables already set in the environment win.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `PIGEONS_AWS_ACCESS_KEY_ID` | Yes | | AWS access key |
-| `PIGEONS_AWS_SECRET_ACCESS_KEY` | Yes | | AWS secret key |
+| `PIGEONS_AWS_ACCESS_KEY_ID` | No | IAM role | AWS access key. Leave both key variables out to use an IAM role or the AWS default credentials |
+| `PIGEONS_AWS_SECRET_ACCESS_KEY` | No | IAM role | AWS secret key |
 | `PIGEONS_AWS_REGION` | Yes | | AWS region, such as `us-east-1` |
 | `PIGEONS_FROM_EMAIL` | Yes | | Default sender address |
 | `PIGEONS_PORT` | No | `3891` | Port the server listens on |
@@ -51,7 +53,8 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public URL of the server, used in open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
+| `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
 
@@ -68,7 +71,18 @@ The server confirms the subscriptions itself. It checks the signature of every S
 
 ## The API
 
-Every request sends the API key in the `x-api-key` header. Keys can be limited to scopes.
+Every request sends the API key in the `x-api-key` header.
+
+A key created without scopes has full access. Scopes limit it:
+
+| Scope | Allows |
+|---|---|
+| `contacts` | Reading and writing one resource: `emails`, `inboxes`, `contacts`, `templates`, `campaigns`, `sequences`, `topics`, `webhooks`, `domains`, `api_keys` or `stats` |
+| `contacts:read` | Only `GET` requests on that resource |
+| `contacts:write` | Only `POST`, `PATCH`, `PUT` and `DELETE` requests on that resource. `emails:send` is the same as `emails:write` |
+| `inbox:inb_...` | One inbox: read it, read and send its messages, read and update its threads. Made for one agent per inbox |
+
+A key cannot create a key with more access than it has. A request outside a key's scopes gets `403`.
 
 | Path | What it does |
 |---|---|
@@ -78,7 +92,8 @@ Every request sends the API key in the `x-api-key` header. Keys can be limited t
 | `/v1/templates` | Templates, with previews |
 | `/v1/contacts` | Contacts, tags, properties and unsubscribes |
 | `/v1/campaigns`, `/v1/sequences`, `/v1/topics` | Campaigns, multi-step sequences and subscription topics |
-| `/v1/webhooks` | Signed webhooks for email, inbox, contact, campaign and sequence events |
+| `/v1/webhooks` | Webhooks for email, inbox, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks). URLs must use https |
+| `/v1/u/:token` | The public unsubscribe link in marketing email. No key needed |
 | `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
 | `/health` | Health check with the server version, no key needed |
 
@@ -87,6 +102,8 @@ Use the API from the [TypeScript and Python SDKs](https://github.com/pigeons-dev
 ## Templates
 
 A template is JSX: a function named `Template` that receives the email's `data` and returns React Email components or HTML tags. Template code runs in a sandbox with no access to the server. It can use plain JavaScript, your own function components, and the components and themes of `@react-email/components`. React hooks, Node APIs, network calls and `Intl` are not available, and a template that runs for more than one second is stopped.
+
+In campaigns and sequences, `{{unsubscribeUrl}}` in a template is replaced with the contact's own unsubscribe link. Set `PIGEONS_BASE_URL` to the server's public https URL for the link and the one-click unsubscribe header to be added.
 
 ## License
 
