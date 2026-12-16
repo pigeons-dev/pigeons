@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "description": "CLI for managing a Pigeons email infrastructure instance",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pigeons-dev/pigeons.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://pigeons.dev",
   "type": "module",
   "bin": {
     "pigeons": "dist/index.js"
@@ -28,5 +34,12 @@
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
+  },
+  "files": [
+    "dist",
+    "!dist/**/__tests__"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }
