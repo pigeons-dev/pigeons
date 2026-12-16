@@ -107,6 +107,65 @@ export function fillPlaceholders(text: string, data: Record<string, unknown>): s
   return filled
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+interface TemplateContact {
+  email: string
+  firstName: string | null
+  lastName: string | null
+  properties: Record<string, unknown> | null
+}
+
+/** A contact's own values for a template: custom properties, then email, firstName and lastName. */
+function contactFields(contact: TemplateContact): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(contact.properties ?? {})) {
+    if (value != null) fields[key] = value
+  }
+  fields.email = contact.email
+  if (contact.firstName != null) fields.firstName = contact.firstName
+  if (contact.lastName != null) fields.lastName = contact.lastName
+  return fields
+}
+
+/**
+ * Renders a campaign or sequence email for one contact. The template gets the sender's data, the contact's own
+ * fields (which win, so the sender's data works as a default such as firstName: "there") and unsubscribeUrl.
+ *
+ * Contact fields are written by other people, for example in a signup form. In a JSX template React escapes
+ * them. In an HTML template they are escaped here, so a contact cannot put markup into the email.
+ */
+export async function renderForContact(
+  template: { subject: string; body: string | null },
+  data: Record<string, unknown>,
+  contact: TemplateContact,
+  unsubscribeLink: string | null,
+): Promise<{ subject: string; html: string }> {
+  const fields = contactFields(contact)
+  const unsubscribeUrl = unsubscribeLink ?? ''
+
+  // A subject is one line of plain text: nothing to escape, but no line breaks from contact data either
+  const subject = fillPlaceholders(template.subject, { ...data, ...fields }).replace(/[\r\n]+/g, ' ')
+
+  if (!template.body) return { subject, html: '' }
+
+  if (isJsxTemplate(template.body)) {
+    const { html } = await renderTemplate(template.body, { ...data, ...fields, unsubscribeUrl })
+    return { subject, html }
+  }
+
+  const escaped = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, escapeHtml(value)]))
+  const { html } = await renderTemplate(template.body, { ...data, ...escaped, unsubscribeUrl })
+  return { subject, html }
+}
+
 /** Renders a template of either kind to the HTML and plain-text bodies of an email. */
 export async function renderTemplate(
   source: string,

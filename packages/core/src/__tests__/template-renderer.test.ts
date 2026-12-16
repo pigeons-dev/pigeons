@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { renderTemplate } from '../services/template-renderer.js'
+import { renderForContact, renderTemplate } from '../services/template-renderer.js'
 
 describe('renderTemplate', () => {
   it('renders JSX with React Email components and data', async () => {
@@ -108,5 +108,58 @@ describe('renderTemplate', () => {
   it('refuses code that does not define Template instead of sending it as HTML', async () => {
     const source = `import { Html } from '@react-email/components'\nexport default function Welcome() { return <Html /> }`
     await expect(renderTemplate(source)).rejects.toThrow(/Template function/)
+  })
+})
+
+describe('renderForContact', () => {
+  const contact = { email: 'ada@example.com', firstName: 'Ada', lastName: null, properties: { plan: 'Pro', empty: null } }
+
+  it('fills an HTML template with the contact fields, properties and unsubscribe link', async () => {
+    const { subject, html } = await renderForContact(
+      { subject: 'Hi {{firstName}}', body: '<p>{{firstName}} on {{plan}} ({{email}})</p><a href="{{unsubscribeUrl}}">x</a>' },
+      {},
+      contact,
+      'https://pigeons.example.com/v1/u/tok',
+    )
+    expect(subject).toBe('Hi Ada')
+    expect(html).toBe('<p>Ada on Pro (ada@example.com)</p><a href="https://pigeons.example.com/v1/u/tok">x</a>')
+  })
+
+  it('uses the sender data as a default when the contact has no value', async () => {
+    const { html } = await renderForContact(
+      { subject: 's', body: 'Hello {{firstName}} {{lastName}}' },
+      { firstName: 'there', lastName: 'friend' },
+      contact,
+      null,
+    )
+    expect(html).toBe('Hello Ada friend')
+  })
+
+  it('escapes contact fields in an HTML template, but not the sender data', async () => {
+    const { subject, html } = await renderForContact(
+      { subject: 'Hi {{firstName}}', body: '<p>{{firstName}}</p>{{banner}}' },
+      { banner: '<b>Sale</b>' },
+      { ...contact, firstName: '<img src=x onerror=alert(1)>\r\nBcc: evil@example.net' },
+      null,
+    )
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(html).not.toContain('<img')
+    expect(html).toContain('<b>Sale</b>')
+    expect(subject).not.toMatch(/[\r\n]/)
+  })
+
+  it('passes the same values to a JSX template, where React escapes them', async () => {
+    const { html } = await renderForContact(
+      {
+        subject: 's',
+        body: `function Template({ firstName, plan, unsubscribeUrl }) { return <div><p>{firstName} / {plan}</p><a href={unsubscribeUrl}>x</a></div> }`,
+      },
+      {},
+      { ...contact, firstName: '<Ada>' },
+      'https://pigeons.example.com/v1/u/tok',
+    )
+    expect(html).toContain('&lt;Ada&gt;')
+    expect(html).toContain('Pro')
+    expect(html).toContain('href="https://pigeons.example.com/v1/u/tok"')
   })
 })
