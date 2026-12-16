@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 (2026-12-16)
+
+### Fixes
+
+- filter inbox lists by several labels and accept threadId as a query parameter
+- render JSX templates in campaigns and sequences, and HTML templates in single emails
+
 ## 0.1.4 (2026-12-16)
 
 ### Features
