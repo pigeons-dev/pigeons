@@ -4,6 +4,17 @@ import {
   integer,
 } from 'drizzle-orm/sqlite-core'
 
+/** What SES found when it checked an inbound message. Values are SES verdicts such as PASS, FAIL and GRAY. */
+export interface MessageAuthentication {
+  spf?: string
+  dkim?: string
+  dmarc?: string
+  /** The sender domain's DMARC policy, when DMARC failed: none, quarantine or reject */
+  dmarcPolicy?: string
+  spam?: string
+  virus?: string
+}
+
 function timestamps() {
   return {
     createdAt: text('created_at')
@@ -131,6 +142,7 @@ export const contacts = sqliteTable('contacts', {
   bouncedAt: text('bounced_at'),
   complained: integer('complained', { mode: 'boolean' }).notNull().default(false),
   complainedAt: text('complained_at'),
+  unsubscribeToken: text('unsubscribe_token').unique(),
   ...timestamps(),
 })
 
@@ -203,6 +215,7 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   rawMimePath: text('raw_mime_path'),
   labels: text('labels', { mode: 'json' }).$type<string[]>(),
   headers: text('headers', { mode: 'json' }).$type<Record<string, string>>(),
+  authentication: text('authentication', { mode: 'json' }).$type<MessageAuthentication>(),
   ...timestamps(),
 })
 
@@ -323,6 +336,7 @@ export const sequenceEnrollments = sqliteTable('sequence_enrollments', {
 export const idempotencyKeys = sqliteTable('idempotency_keys', {
   key: text('key').primaryKey(),
   response: text('response', { mode: 'json' }).notNull().$type<unknown>(),
+  requestHash: text('request_hash'),
   statusCode: integer('status_code').notNull(),
   createdAt: text('created_at')
     .notNull()

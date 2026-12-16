@@ -146,3 +146,43 @@ describe('processInboundEmail duplicates', () => {
     expect(rows).toHaveLength(1)
   })
 })
+
+describe('processInboundEmail sender authentication', () => {
+  const raw = (id: string) =>
+    [
+      'From: CEO <ceo@example.org>',
+      'To: support@mail.example.com',
+      `Subject: Authentication ${id}`,
+      `Message-ID: <${id}@example.org>`,
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Please wire the money today.',
+      '',
+    ].join('\r\n')
+
+  it('stores the SES verdicts with the message', async () => {
+    s3.raw = raw('auth-1')
+    const result = await processInboundEmail(db, config, notification('ses-auth-1'))
+    const row = await storedMessage(result!.messageId)
+    expect(row.authentication).toEqual({ spf: 'PASS', dkim: 'PASS', dmarc: 'PASS', spam: 'PASS', virus: 'PASS' })
+  })
+
+  it('keeps a message that fails DMARC when the sender policy is not reject, and records it', async () => {
+    s3.raw = raw('auth-2')
+    const event = notification('ses-auth-2')
+    event.receipt.spfVerdict.status = 'FAIL'
+    event.receipt.dmarcVerdict.status = 'FAIL'
+    ;(event.receipt as { dmarcPolicy?: unknown }).dmarcPolicy = { status: 'QUARANTINE' }
+    const result = await processInboundEmail(db, config, event)
+    const row = await storedMessage(result!.messageId)
+    expect(row.authentication).toMatchObject({ spf: 'FAIL', dmarc: 'FAIL', dmarcPolicy: 'quarantine' })
+  })
+
+  it('drops a message that fails DMARC when the sender policy is reject', async () => {
+    s3.raw = raw('auth-3')
+    const event = notification('ses-auth-3')
+    event.receipt.dmarcVerdict.status = 'FAIL'
+    ;(event.receipt as { dmarcPolicy?: unknown }).dmarcPolicy = 'reject'
+    expect(await processInboundEmail(db, config, event)).toBeNull()
+  })
+})

@@ -1,7 +1,7 @@
 import { simpleParser, type ParsedMail } from 'mailparser'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { and, eq } from 'drizzle-orm'
-import { inboxes, inboxMessages } from '../db/schema.js'
+import { inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
@@ -31,6 +31,8 @@ export interface SesNotification {
     spfVerdict: { status: string }
     dkimVerdict: { status: string }
     dmarcVerdict: { status: string }
+    /** Only present when DMARC failed. SES sends it as a string or as { status } */
+    dmarcPolicy?: string | { status: string }
     processingTimeMillis: number
   }
 }
@@ -59,6 +61,20 @@ export async function processInboundEmail(
 
   if (receipt.spamVerdict?.status === 'FAIL') return null
   if (receipt.virusVerdict?.status === 'FAIL') return null
+
+  // The sender's domain asks receivers to reject mail that fails DMARC, which is how spoofed senders are caught
+  const dmarcPolicy =
+    typeof receipt.dmarcPolicy === 'string' ? receipt.dmarcPolicy : receipt.dmarcPolicy?.status
+  if (receipt.dmarcVerdict?.status === 'FAIL' && dmarcPolicy?.toLowerCase() === 'reject') return null
+
+  const authentication: MessageAuthentication = {
+    spf: receipt.spfVerdict?.status,
+    dkim: receipt.dkimVerdict?.status,
+    dmarc: receipt.dmarcVerdict?.status,
+    dmarcPolicy: dmarcPolicy?.toLowerCase(),
+    spam: receipt.spamVerdict?.status,
+    virus: receipt.virusVerdict?.status,
+  }
 
   const s3 = getS3Client(config)
 
@@ -180,6 +196,7 @@ export async function processInboundEmail(
     attachments: attachments.length > 0 ? attachments : null,
     rawMimePath: `${bucket}/${key}`,
     headers: headersToRecord(parsed.headers),
+    authentication,
   })
 
   await incrementThreadCount(db, threadId, fromEmail)
