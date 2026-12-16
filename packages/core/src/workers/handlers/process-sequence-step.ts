@@ -12,6 +12,7 @@ import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import type { DB } from '../../db/index.js'
+import { fillPlaceholders, renderTemplate } from '../../services/template-renderer.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
@@ -94,26 +95,19 @@ export async function handleProcessSequenceStep(
   if (step.type === 'email') {
     let html = ''
     let subject = step.subject ?? ''
+    const data = (step.templateData as Record<string, unknown> | null) ?? {}
+
+    // The contact's own unsubscribe link, for the header and for unsubscribeUrl in the template
+    const unsubscribeLink = await unsubscribeUrl(db, config, contact, step.topicId)
 
     if (step.templateId) {
       const [tpl] = await db.select().from(templates).where(eq(templates.id, step.templateId)).limit(1)
       if (tpl) {
-        html = tpl.body
+        html = (await renderTemplate(tpl.body, { ...data, unsubscribeUrl: unsubscribeLink ?? '' })).html
         if (!step.subject) subject = tpl.subject
       }
     }
-
-    const data = step.templateData as Record<string, string> | null
-    if (data) {
-      for (const [key, value] of Object.entries(data)) {
-        html = html.split(`{{${key}}}`).join(String(value))
-        subject = subject.split(`{{${key}}}`).join(String(value))
-      }
-    }
-
-    // The contact's own unsubscribe link, for the header and for {{unsubscribeUrl}} in the template
-    const unsubscribeLink = await unsubscribeUrl(db, config, contact, step.topicId)
-    html = html.split('{{unsubscribeUrl}}').join(unsubscribeLink ?? '')
+    subject = fillPlaceholders(subject, data)
 
     const emailId = generateId('email')
     const trackOpens = config.openTracking

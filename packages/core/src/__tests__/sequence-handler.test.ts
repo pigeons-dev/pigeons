@@ -413,3 +413,31 @@ describe('handleProcessSequenceStep', () => {
     })
   })
 })
+
+describe('handleProcessSequenceStep templates', () => {
+  it('renders a JSX template for the step instead of sending its source', async () => {
+    const { sendEmail } = await import('../services/email-sender.js')
+    const sent = vi.mocked(sendEmail)
+    sent.mockClear()
+
+    const templateId = generateId('template')
+    await db.insert(schema.templates).values({
+      id: templateId,
+      slug: `seq-jsx-${templateId}`,
+      name: 'Onboarding',
+      subject: 'Welcome to {{product}}',
+      body: `function Template({ product }) { return <Html><Body><Text>Getting started with {product}</Text></Body></Html> }`,
+    })
+    const sequenceId = await createSequence()
+    const stepId = await createStep(sequenceId, 0, { templateId, subject: null, templateData: { product: 'Pigeons' } })
+    const contactId = await createContact()
+    const enrollmentId = await createEnrollment(sequenceId, contactId, stepId)
+
+    await handleProcessSequenceStep(db, config, { enrollmentId, stepId })
+
+    const call = sent.mock.calls.at(-1)![1]
+    expect(call.subject).toBe('Welcome to Pigeons')
+    expect(call.html).toMatch(/Getting started with\s*(<!-- -->)?Pigeons/)
+    expect(call.html).not.toContain('function Template')
+  })
+})

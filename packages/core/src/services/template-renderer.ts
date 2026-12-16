@@ -1,4 +1,4 @@
-import { render } from '@react-email/render'
+import { render, toPlainText } from '@react-email/render'
 import { transform } from 'sucrase'
 import {
   newQuickJSWASMModuleFromVariant,
@@ -86,10 +86,41 @@ function loadQuickJs(): Promise<QuickJSWASMModule> {
   return quickJsPromise
 }
 
+const DEFINES_TEMPLATE = /\bfunction\s+Template\b|\b(?:const|let|var)\s+Template\s*=/
+const STARTS_LIKE_CODE = /^\s*(?:import|export|function|const|let|var)\s/
+
+/**
+ * A template body is one of two kinds. JSX defines a function named Template and is rendered as React Email.
+ * Anything else is plain HTML (or text) with {{name}} placeholders.
+ */
+export function isJsxTemplate(source: string): boolean {
+  return DEFINES_TEMPLATE.test(source)
+}
+
+/** Replaces {{name}} with the matching value from data. Placeholders without a value are left as they are. */
+export function fillPlaceholders(text: string, data: Record<string, unknown>): string {
+  let filled = text
+  for (const [key, value] of Object.entries(data)) {
+    if (value == null) continue
+    filled = filled.split(`{{${key}}}`).join(String(value))
+  }
+  return filled
+}
+
+/** Renders a template of either kind to the HTML and plain-text bodies of an email. */
 export async function renderTemplate(
   source: string,
   data: Record<string, unknown> = {},
 ): Promise<{ html: string; text: string }> {
+  if (!isJsxTemplate(source)) {
+    // Code without a Template function is a mistake in a JSX template. Sending it as HTML would mail the source.
+    if (STARTS_LIKE_CODE.test(source)) {
+      throw new ValidationError('Template failed to render: Template must export a Template function', 'template_error')
+    }
+    const html = fillPlaceholders(source, data)
+    return { html, text: toPlainText(html) }
+  }
+
   const element = await buildElement(source, data)
   const html = await render(element, { pretty: true })
   const text = await render(element, { plainText: true })

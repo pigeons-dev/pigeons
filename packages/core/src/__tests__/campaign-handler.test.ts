@@ -266,4 +266,45 @@ describe('handleSendCampaign unsubscribe links', () => {
     })
     expect(call.html).toContain(`<a href="${link}">Unsubscribe</a>`)
   })
+
+  it('renders a JSX template instead of sending its source', async () => {
+    const { sendEmail } = await import('../services/email-sender.js')
+    const sent = vi.mocked(sendEmail)
+    sent.mockClear()
+
+    const templateId = generateId('template')
+    await db.insert(schema.templates).values({
+      id: templateId,
+      slug: `jsx-${templateId}`,
+      name: 'JSX newsletter',
+      subject: 'Hello {{product}}',
+      body: `
+        import { Html, Body, Text, Link } from '@react-email/components'
+        function Template({ product, unsubscribeUrl }) {
+          return <Html><Body><Text>News about {product}</Text><Link href={unsubscribeUrl}>Unsubscribe</Link></Body></Html>
+        }
+      `,
+    })
+    const first = await createContact()
+    const second = await createContact()
+    const campaignId = await createCampaign({ templateId, subject: null, templateData: { product: 'Pigeons' } })
+
+    await handleSendCampaign(db, { ...config, baseUrl: 'https://pigeons.example.com' }, {
+      campaignId,
+      contactIds: [first, second],
+    })
+
+    const calls = sent.mock.calls.slice(-2).map((call) => call[1])
+    const contacts = await db.select().from(schema.contacts)
+    const token = (id: string) => contacts.find((contact) => contact.id === id)!.unsubscribeToken
+
+    for (const [call, contactId] of [[calls[0], first], [calls[1], second]] as const) {
+      expect(call.subject).toBe('Hello Pigeons')
+      expect(call.html).toMatch(/News about\s*(<!-- -->)?Pigeons/)
+      expect(call.html).not.toContain('function Template')
+      expect(call.html).not.toContain('{{unsubscribeUrl}}')
+      expect(call.html).toContain(`href="https://pigeons.example.com/v1/u/${token(contactId)}"`)
+    }
+    expect(token(first)).not.toBe(token(second))
+  })
 })

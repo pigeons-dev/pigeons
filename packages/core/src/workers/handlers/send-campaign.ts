@@ -4,6 +4,7 @@ import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import type { DB } from '../../db/index.js'
+import { fillPlaceholders, renderTemplate } from '../../services/template-renderer.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
@@ -29,6 +30,13 @@ export async function handleSendCampaign(
     if (!tpl) throw new Error(`Template ${campaign.templateId} not found`)
     template = tpl
   }
+
+  // The body is rendered once for the campaign. Each contact's unsubscribe link is filled in afterwards, so it
+  // stays as a placeholder here.
+  const data = (campaign.templateData as Record<string, unknown> | null) ?? {}
+  const body = template
+    ? (await renderTemplate(template.body, { ...data, unsubscribeUrl: '{{unsubscribeUrl}}' })).html
+    : ''
 
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
   const fromEmail = campaign.fromEmail ?? config.fromEmail
@@ -62,16 +70,8 @@ export async function handleSendCampaign(
       }
 
       const emailId = generateId('email')
-      let html = template?.body ?? ''
-      let subjectLine = subject
-
-      const data = campaign.templateData as Record<string, string> | null
-      if (data) {
-        for (const [key, value] of Object.entries(data)) {
-          html = html.split(`{{${key}}}`).join(String(value))
-          subjectLine = subjectLine.split(`{{${key}}}`).join(String(value))
-        }
-      }
+      let html = body
+      const subjectLine = fillPlaceholders(subject, data)
 
       // Each contact gets their own unsubscribe link, for the header and for {{unsubscribeUrl}} in the template
       const unsubscribeLink = await unsubscribeUrl(db, config, contact, campaign.topicId)

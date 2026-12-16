@@ -101,9 +101,14 @@ Use the API from the [TypeScript and Python SDKs](https://github.com/pigeons-dev
 
 ## Templates
 
-A template is JSX: a function named `Template` that receives the email's `data` and returns React Email components or HTML tags. Template code runs in a sandbox with no access to the server. It can use plain JavaScript, your own function components, and the components and themes of `@react-email/components`. React hooks, Node APIs, network calls and `Intl` are not available, and a template that runs for more than one second is stopped.
+A template body is one of two kinds, and both work for single emails, campaigns and sequences:
 
-In campaigns and sequences, `{{unsubscribeUrl}}` in a template is replaced with the contact's own unsubscribe link. Set `PIGEONS_BASE_URL` to the server's public https URL for the link and the one-click unsubscribe header to be added.
+- **HTML** with `{{name}}` placeholders, filled from the email's `data`.
+- **JSX**: a function named `Template` that receives `data` and returns React Email components or HTML tags.
+
+JSX template code runs in a sandbox with no access to the server. It can use plain JavaScript, your own function components, and the components and themes of `@react-email/components`. React hooks, Node APIs, network calls and `Intl` are not available, and a template that runs for more than one second is stopped.
+
+In campaigns and sequences, each contact's own unsubscribe link is available as `{{unsubscribeUrl}}` in an HTML template and as the `unsubscribeUrl` value in a JSX one. Set `PIGEONS_BASE_URL` to the server's public https URL for the link and the one-click unsubscribe header to be added.
 
 ## License
 

@@ -93,4 +93,20 @@ describe('renderTemplate', () => {
     )
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
+
+  it('fills {{placeholders}} in a plain HTML template', async () => {
+    const { html, text } = await renderTemplate('<h1>Hello {{name}}</h1><p>{{missing}} stays</p>', { name: 'Ada' })
+    expect(html).toBe('<h1>Hello Ada</h1><p>{{missing}} stays</p>')
+    expect(text).toContain('HELLO ADA')
+  })
+
+  it('treats a template without code as text, not JSX', async () => {
+    const { html } = await renderTemplate('Hi {{name}}, your code is {{code}}.', { name: 'Ada', code: 123 })
+    expect(html).toBe('Hi Ada, your code is 123.')
+  })
+
+  it('refuses code that does not define Template instead of sending it as HTML', async () => {
+    const source = `import { Html } from '@react-email/components'\nexport default function Welcome() { return <Html /> }`
+    await expect(renderTemplate(source)).rejects.toThrow(/Template function/)
+  })
 })
