@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 
 vi.mock('../utils/url-validation.js', () => ({
   validateWebhookUrl: vi.fn().mockResolvedValue(undefined),
+  fetchWebhook: (url: string, init?: RequestInit) => fetch(url, init),
 }))
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'

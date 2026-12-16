@@ -3,7 +3,7 @@ import { eq, and, desc, lt } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError } from '../utils/errors.js'
-import { validateWebhookUrl } from '../utils/url-validation.js'
+import { validateWebhookUrl, fetchWebhook } from '../utils/url-validation.js'
 import type { DB } from '../db/index.js'
 
 const VALID_EVENTS = [
@@ -162,7 +162,7 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
 
   if (!webhook || webhook.status !== 'active') return
 
-  // Validate URL before each delivery to prevent DNS rebinding attacks
+  // Check the URL before each delivery, so a blocked target is recorded with a clear reason
   try {
     await validateWebhookUrl(webhook.url)
   } catch {
@@ -181,7 +181,7 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
   const signature = signPayload(body, webhook.secret)
 
   try {
-    const response = await fetch(webhook.url, {
+    const response = await fetchWebhook(webhook.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
