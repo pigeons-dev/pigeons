@@ -90,6 +90,8 @@ export async function resolveThread(
     subject?: string
     from: string
     to: string[]
+    /** 'outbound' when the inbox is the sender. Defaults to 'inbound' */
+    direction?: 'inbound' | 'outbound'
   },
 ): Promise<{ threadId: string; isNew: boolean }> {
   // Strategy 1: Match by In-Reply-To or References against known message IDs
@@ -131,17 +133,24 @@ export async function resolveThread(
     }
   }
 
-  // Strategy 2: Subject-based fallback (stripped of Re:/Fwd:)
+  // Strategy 2: Subject-based fallback (stripped of Re:/Fwd:). A subject alone is not enough: two people can write
+  // "Help", and merging them would show one person's conversation to the other. The outside party (the sender of
+  // an inbound message, the recipients of an outbound one) must already be part of the thread.
   if (opts.subject) {
     const normalized = stripSubjectPrefix(opts.subject)
-    if (normalized.length > 0) {
+    const outsideParties = (opts.direction === 'outbound' ? opts.to : [opts.from]).map((email) =>
+      email.toLowerCase(),
+    )
+    if (normalized.length > 0 && outsideParties.length > 0) {
       const allThreads = await db
         .select()
         .from(threads)
         .where(eq(threads.inboxId, inboxId))
 
       for (const t of allThreads) {
-        if (t.subject && stripSubjectPrefix(t.subject) === normalized) {
+        if (!t.subject || stripSubjectPrefix(t.subject) !== normalized) continue
+        const participants = (t.participants ?? []).map((p) => p.email.toLowerCase())
+        if (outsideParties.some((email) => participants.includes(email))) {
           return { threadId: t.id, isNew: false }
         }
       }

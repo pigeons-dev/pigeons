@@ -75,6 +75,7 @@ export async function sendInboxMessage(
       subject: subject || undefined,
       from: inbox.emailAddress,
       to: toArray,
+      direction: 'outbound',
     })
     threadId = resolved.threadId
   }

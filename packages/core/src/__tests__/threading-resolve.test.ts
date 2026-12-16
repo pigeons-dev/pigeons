@@ -139,7 +139,7 @@ describe('resolveThread', () => {
 
     const result = await resolveThread(db, inboxId, {
       subject: 'Re: Invoice question',
-      from: 'customer@example.com',
+      from: 'Test@Example.com',
       to: ['resolve-test@mail.example.com'],
     })
 
@@ -147,12 +147,46 @@ describe('resolveThread', () => {
     expect(result.isNew).toBe(false)
   })
 
+  it('does not merge a different sender into a thread with the same subject', async () => {
+    const threadId = await insertThread(inboxId, { subject: 'Help' })
+
+    const result = await resolveThread(db, inboxId, {
+      subject: 'Re: Help',
+      from: 'someone-else@example.com',
+      to: ['resolve-test@mail.example.com'],
+    })
+
+    expect(result.threadId).not.toBe(threadId)
+    expect(result.isNew).toBe(true)
+  })
+
+  it('matches an outbound message by subject only when a recipient is in the thread', async () => {
+    const threadId = await insertThread(inboxId, { subject: 'Quarterly report' })
+
+    const toParticipant = await resolveThread(db, inboxId, {
+      subject: 'Quarterly report',
+      from: 'resolve-test@mail.example.com',
+      to: ['test@example.com'],
+      direction: 'outbound',
+    })
+    expect(toParticipant.threadId).toBe(threadId)
+
+    const toStranger = await resolveThread(db, inboxId, {
+      subject: 'Quarterly report',
+      from: 'resolve-test@mail.example.com',
+      to: ['stranger@example.com'],
+      direction: 'outbound',
+    })
+    expect(toStranger.threadId).not.toBe(threadId)
+    expect(toStranger.isNew).toBe(true)
+  })
+
   it('subject matching strips international prefixes', async () => {
     const threadId = await insertThread(inboxId, { subject: 'Termin morgen' })
 
     const result = await resolveThread(db, inboxId, {
       subject: 'AW: Termin morgen',
-      from: 'german@example.com',
+      from: 'test@example.com',
       to: ['resolve-test@mail.example.com'],
     })
 
