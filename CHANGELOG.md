@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.6 (2026-12-16)
+
+### Features
+
+- print a new PIGEONS_ENCRYPTION_KEY from the setup wizard
+- give campaign and sequence templates the contact's fields, escaped in HTML templates
+
+### Fixes
+
+- make the --url and --api-key flags work on every CLI command, including login
+
+### Security
+
+- answer bad JSON with 400, limit floods on public endpoints and keep the CLI config file private
+- encrypt webhook secrets at rest when PIGEONS_ENCRYPTION_KEY is set
+
+### Documentation
+
+- describe secret encryption, contact fields in templates and CLI flags
+
 ## 0.1.5 (2026-12-16)
 
 ### Fixes
