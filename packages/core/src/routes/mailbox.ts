@@ -2,6 +2,7 @@ import { pageSize } from '../utils/cursor.js'
 import { z } from 'zod'
 import type { Request, Router } from 'express'
 import { actorOf, callingAgent, organizationOf, requireAdmin } from '../middleware/context.js'
+import { deleteMessage, deleteThread } from '../services/retention.js'
 import { dropMessage, releaseMessage } from '../services/screening.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { ValidationError } from '../utils/errors.js'
@@ -90,6 +91,25 @@ export function addMailboxRoutes(
       }
     })
   }
+
+  // Deleting is for an operator: an agent that was talked into it could remove what it was told
+  router.delete(`${base}/messages/:messageId`, async (req, res, next) => {
+    try {
+      requireAdmin(req)
+      res.json(await deleteMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string, actorOf(req)))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.delete(`${base}/threads/:threadId`, async (req, res, next) => {
+    try {
+      requireAdmin(req)
+      res.json(await deleteThread(db, organizationOf(req), await mailbox(req), req.params.threadId as string, actorOf(req)))
+    } catch (err) {
+      next(err)
+    }
+  })
 
   router.post(`${base}/messages`, async (req, res, next) => {
     try {

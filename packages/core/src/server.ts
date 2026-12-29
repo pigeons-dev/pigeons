@@ -6,6 +6,8 @@ import { loadConfig } from './config.js'
 import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
 import { pruneAudit } from './services/audit.js'
+import { pruneMessages, pruneRecords } from './services/retention.js'
+import { logError } from './utils/log.js'
 import { ensureApiKey } from './services/api-key-service.js'
 import { encryptStoredOutsideKeys } from './services/a2a/contacts.js'
 import { warnWithoutAccountSuppression } from './services/ses-account.js'
@@ -66,7 +68,10 @@ async function main() {
   const slack = createSlackConnections(db, config)
   slack.start()
 
-  const prune = () => pruneAudit(db, config.auditDays ?? 90).catch((err) => console.error('Could not clear old audit entries:', err))
+  const prune = () =>
+    Promise.all([pruneAudit(db, config.auditDays ?? 90), pruneRecords(db, config.retentionDays ?? 30), pruneMessages(db)]).catch((err) =>
+      logError('Could not clear old records', err),
+    )
   void prune()
   setInterval(prune, 24 * 60 * 60 * 1000).unref()
 

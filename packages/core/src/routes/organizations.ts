@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { callingAgent, actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
 import { createApiKeyRecord } from '../services/api-key-service.js'
@@ -18,6 +18,8 @@ import { ruleSchema } from './agents.js'
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { isMultiTenant } from '../services/domain-policy.js'
 import { pauseSending, resumeSending, sendingOf } from '../services/sending.js'
+import { erasePerson, exportOrganization } from '../services/retention.js'
+import { oneAtATime } from '../utils/one-at-a-time.js'
 import { grants } from '../utils/scopes.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -46,7 +48,22 @@ const settingsSchema = z.object({
   fromEmail: z.string().email().nullable().optional(),
   approverEmail: z.string().email().nullable().optional(),
   aiNotice: z.string().min(1).max(500).nullable().optional(),
+  /** Days after which mail, Slack messages and finished tasks are deleted. `null` keeps them for ever */
+  messageRetentionDays: z.number().int().min(1).max(36_500).nullable().optional(),
 })
+
+const eraseSchema = z.object({
+  address: z.string().email(),
+  /** Leave the address off the suppression list, so that it can be written to again */
+  keepContactable: z.boolean().optional(),
+})
+
+/** Everything in the organization, or everything about a person: only a key that may do anything */
+function requireFullAccess(req: Request) {
+  requireAdmin(req)
+  const { scopes } = apiKeyOf(req)
+  if (scopes && !scopes.includes('*')) throw new ForbiddenError('This needs an API key without scopes', 'full_access_required')
+}
 
 /** `/v1/organizations`: the platform key manages every organization on the server. */
 export function createOrganizationRoutes(db: DB, config: Config): Router {
@@ -183,6 +200,38 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
     }
   })
 
+  // One organization's export at a time: it reads every row there is
+  router.get('/export', async (req, res, next) => {
+    try {
+      requireFullAccess(req)
+      const organizationId = organizationOf(req)
+      await oneAtATime(`export:${organizationId}`, async () => {
+        res.setHeader('Content-Type', 'application/json')
+        res.setHeader('Content-Disposition', 'attachment; filename="pigeons-export.json"')
+        res.setHeader('Cache-Control', 'no-store')
+        await exportOrganization(db, organizationId, async (text) => {
+          if (res.destroyed) throw new Error('The caller hung up')
+          if (!res.write(text)) await new Promise((resolve) => res.once('drain', resolve))
+        })
+        res.end()
+      })
+      await audit(db, organizationId, { actor: actorOf(req), action: 'organization.exported' })
+    } catch (err) {
+      if (res.headersSent) res.destroy()
+      else next(err)
+    }
+  })
+
+  router.post('/erase', async (req, res, next) => {
+    try {
+      requireFullAccess(req)
+      const { address, ...opts } = eraseSchema.parse(req.body)
+      res.json(await erasePerson(db, organizationOf(req), address, opts, actorOf(req)))
+    } catch (err) {
+      next(err)
+    }
+  })
+
   router.patch('/', async (req, res, next) => {
     try {
       requireAdmin(req)
@@ -195,6 +244,8 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
       if (body.defaultDomain !== undefined || body.fromEmail !== undefined) needs('domains')
       // Whoever sets the approver decides who can release held messages
       if (body.approverEmail !== undefined || body.aiNotice !== undefined) needs('agents')
+      // Shortening it deletes mail
+      if (body.messageRetentionDays !== undefined) requireFullAccess(req)
       const organization = await updateOrganizationSettings(db, config, key.organizationId, body)
       await audit(db, key.organizationId, { actor: actorOf(req), action: 'organization.updated', detail: body })
       res.json(organization)

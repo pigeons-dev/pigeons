@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
 import { domains, organizations, sendingCounters, suppressions } from '../db/schema.js'
@@ -47,11 +48,21 @@ async function organization(db: DB, id: string): Promise<Organization> {
 // The suppression list
 // ---------------------------------------------------------------------------
 
+/**
+ * How the address of a person who asked to be forgotten stays on the list: as a hash, which still says "do not write
+ * here" when the address is asked about, without the list holding the address.
+ */
+export const hashedAddress = (organizationId: string, address: string) =>
+  `sha256:${createHash('sha256').update(`${organizationId}:${clean(address)}`).digest('hex')}`
+
 /** Which of these addresses the organization does not write to any more. */
 export async function suppressedAmong(db: DB, organizationId: string, addresses: string[]): Promise<Suppression[]> {
   const wanted = [...new Set(addresses.map(clean))]
   if (wanted.length === 0) return []
-  return db.select().from(suppressions).where(inOrganization(suppressions, organizationId, inArray(suppressions.address, wanted)))
+  const byHash = new Map(wanted.map((address) => [hashedAddress(organizationId, address), address]))
+  const found = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, inArray(suppressions.address, [...wanted, ...byHash.keys()])))
+  // The caller asked about the address, so naming it in the answer tells them nothing new
+  return found.map((entry) => ({ ...entry, address: byHash.get(entry.address) ?? entry.address }))
 }
 
 /** Adds addresses to the list. One that is on it keeps its first reason. Returns the entries that are new. */
@@ -66,6 +77,7 @@ export async function suppress(
   const added: Suppression[] = []
   for (const address of new Set(addresses.map(clean))) {
     if (!address.includes('@')) continue
+    if ((await suppressedAmong(db, organizationId, [address])).length > 0) continue
     const [row] = await db
       .insert(suppressions)
       .values({ id: generateId('suppression'), organizationId, address, reason, detail: detail?.slice(0, 500) ?? null })

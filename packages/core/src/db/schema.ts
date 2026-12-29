@@ -73,6 +73,8 @@ export const organizations = sqliteTable('organizations', {
   sendingWarnedAt: text('sending_warned_at'),
   /** Recipients outside its own domains that it may write to in a day. Null is no limit */
   dailyRecipientLimit: integer('daily_recipient_limit'),
+  /** Days after which mail, Slack messages and finished tasks are deleted. Null keeps them for ever */
+  messageRetentionDays: integer('message_retention_days'),
   metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
   ...timestamps(),
 })

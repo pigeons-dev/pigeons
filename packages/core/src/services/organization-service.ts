@@ -147,7 +147,7 @@ export async function updateOrganizationSettings(
   db: DB,
   config: Config,
   id: string,
-  input: { defaultDomain?: string | null; fromEmail?: string | null; approverEmail?: string | null; aiNotice?: string | null },
+  input: { defaultDomain?: string | null; fromEmail?: string | null; approverEmail?: string | null; aiNotice?: string | null; messageRetentionDays?: number | null },
 ) {
   const settings = { ...input, defaultDomain: input.defaultDomain?.toLowerCase() ?? input.defaultDomain }
   if (settings.defaultDomain && !(await hasDomain(db, id, settings.defaultDomain))) {

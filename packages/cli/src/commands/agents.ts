@@ -161,6 +161,18 @@ for (const [verb, done] of [['release', 'was given to the agent'], ['drop', 'sta
     )
 }
 
+for (const [what, path] of [['message', 'messages'], ['thread', 'threads']] as const) {
+  agentCommand
+    .command(`delete-${what} <agent> <${what}Id>`)
+    .description(what === 'message' ? "Delete one message from an agent's mailbox, for good" : 'Delete a conversation and every message in it, for good')
+    .action(
+      run(async (agent: string, id: string) => {
+        const gone = await api().delete<{ id: string; messages?: number }>(`${at(agent)}/${path}/${encodeURIComponent(id)}`)
+        console.log(`✓ Deleted ${what} ${gone.id}${gone.messages === undefined ? '' : ` with ${gone.messages} message(s)`}`)
+      }),
+    )
+}
+
 agentCommand
   .command('send <agent>')
   .description('Send an email as an agent. With an agent key, use me')

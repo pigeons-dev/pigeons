@@ -1,0 +1,283 @@
+import { and, eq, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
+import {
+  agents, apiKeys, approvalLinks, approvals, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
+  inboxMessages, inboxes, jobs, organizations, outsideAgents, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
+  slackApps, slackMessages, subscriptionTopics, suppressions, taskMessages, tasks, templates, threads, webhookDeliveries, webhooks,
+} from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { audit } from './audit.js'
+import { hashedAddress, PROTECTION } from './sending.js'
+import { FINISHED } from './tasks.js'
+import { NotFoundError } from '../utils/errors.js'
+import { generateId } from '../utils/id.js'
+import type { DB } from '../db/index.js'
+
+// What Pigeons keeps, for how long, and how it is taken out again: old working records go by themselves, an
+// organization can set how long its messages are kept, and a single message, a conversation or everything about one
+// person can be deleted on request. The raw mail in S3 is the operator's: the server may only read that bucket, so
+// its lifetime is set there, with a lifecycle rule.
+
+const DAY = 24 * 60 * 60 * 1000
+const before = (days: number) => new Date(Date.now() - days * DAY).toISOString()
+
+/** Records the server only needs for a while: finished jobs, what was sent to webhooks, counts of past days, used links. */
+export async function pruneRecords(db: DB, days: number): Promise<void> {
+  const cutoff = before(days)
+  const now = new Date().toISOString()
+  // cross-organization: the operator sets one time for the whole server
+  await db.delete(jobs).where(and(inArray(jobs.status, ['completed', 'dead']), lt(jobs.completedAt, cutoff)))
+  // cross-organization: the same
+  await db.delete(webhookDeliveries).where(lt(webhookDeliveries.createdAt, cutoff))
+  // cross-organization: the same. The pause for bounces counts over the last days, so those are never cleared
+  await db.delete(sendingCounters).where(lt(sendingCounters.day, before(Math.max(days, PROTECTION.days + 1)).slice(0, 10)))
+  // cross-organization: a link that has run out opens nothing
+  await db.delete(approvalLinks).where(lt(approvalLinks.expiresAt, now))
+  // cross-organization: a stored answer that has run out is never given again
+  await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now))
+}
+
+/** Sets the count of a conversation to what is left of it, and removes those nothing is left of. */
+async function tidyThreads(db: DB, organizationId: string, threadIds?: string[]): Promise<void> {
+  if (threadIds && threadIds.length === 0) return
+  const which = threadIds ? inArray(threads.id, threadIds) : undefined
+  const remaining = sql`(select count(*) from ${inboxMessages} where ${inboxMessages.threadId} = ${threads.id})`
+  await db.delete(threads).where(inOrganization(threads, organizationId, which, sql`${remaining} = 0`))
+  await db.update(threads).set({ messageCount: remaining }).where(inOrganization(threads, organizationId, which))
+}
+
+/** Deletes messages that are older than their organization wants to keep them. */
+export async function pruneMessages(db: DB): Promise<void> {
+  const settings = await db
+    .select({ id: organizations.id, days: organizations.messageRetentionDays })
+    .from(organizations)
+    .where(isNotNull(organizations.messageRetentionDays))
+  for (const { id, days } of settings) {
+    const cutoff = before(days!)
+    await db.delete(inboxMessages).where(inOrganization(inboxMessages, id, lt(inboxMessages.createdAt, cutoff)))
+    await tidyThreads(db, id)
+    await db.delete(emails).where(inOrganization(emails, id, lt(emails.createdAt, cutoff)))
+    await db.delete(slackMessages).where(inOrganization(slackMessages, id, lt(slackMessages.createdAt, cutoff)))
+    await db.delete(approvals).where(inOrganization(approvals, id, ne(approvals.status, 'pending'), lt(approvals.createdAt, cutoff)))
+    const done = db.select({ id: tasks.id }).from(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
+    await db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, done)))
+    await db.delete(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
+  }
+}
+
+async function messageOf(db: DB, organizationId: string, inboxId: string, messageId: string) {
+  const [message] = await db
+    .select({ id: inboxMessages.id, threadId: inboxMessages.threadId })
+    .from(inboxMessages)
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, messageId)))
+    .limit(1)
+  if (!message) throw new NotFoundError('Message', messageId)
+  return message
+}
+
+/** Deletes one message. What it said is gone from the database; the log only keeps that it was deleted, and by whom. */
+export async function deleteMessage(db: DB, organizationId: string, inboxId: string, messageId: string, actor: string) {
+  const message = await messageOf(db, organizationId, inboxId, messageId)
+  await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, message.id)))
+  if (message.threadId) await tidyThreads(db, organizationId, [message.threadId])
+  await audit(db, organizationId, { actor, action: 'message.deleted', target: message.id })
+  return { id: message.id, deleted: true }
+}
+
+/** Deletes a conversation and every message in it. */
+export async function deleteThread(db: DB, organizationId: string, inboxId: string, threadId: string, actor: string) {
+  const [thread] = await db.select({ id: threads.id }).from(threads).where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId))).limit(1)
+  if (!thread) throw new NotFoundError('Thread', threadId)
+  const removed = await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.threadId, threadId))).returning({ id: inboxMessages.id })
+  await db.delete(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
+  await audit(db, organizationId, { actor, action: 'thread.deleted', target: threadId, detail: { messages: removed.length } })
+  return { id: threadId, deleted: true, messages: removed.length }
+}
+
+const asText = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value ?? ''))
+
+function inHundreds<T>(all: T[]): T[][] {
+  const parts: T[][] = []
+  for (let at = 0; at < all.length; at += 100) parts.push(all.slice(at, at + 100))
+  return parts
+}
+
+/** True for a row whose text holds the address somewhere. Not LIKE: an underscore in an address would match any letter. */
+const holds = (column: Column, address: string): SQL => sql`instr(lower(${column}), ${address}) > 0`
+
+/** True for a row whose list of addresses, stored as JSON, names this one. */
+const lists = (column: Column, address: string): SQL => sql`(${column} is not null and exists (select 1 from json_each(${column}) where lower(value) = ${address}))`
+
+/** The same for a list kept inside a JSON object, such as the recipients of a held message. */
+const listsIn = (column: Column, path: string, address: string): SQL => sql`exists (select 1 from json_each(${column}, ${path}) where lower(value) = ${address})`
+
+/** The text with this very address struck out. A longer address that ends or begins with it is left alone. */
+export function struck(text: string, address: string): string {
+  const lower = text.toLowerCase()
+  let out = ''
+  let from = 0
+  for (let at = lower.indexOf(address); at !== -1; at = lower.indexOf(address, at + address.length)) {
+    const before = lower[at - 1] ?? ' '
+    const after = lower.slice(at + address.length, at + address.length + 2)
+    if (/[a-z0-9._%+-]/.test(before) || /^([a-z0-9-]|\.[a-z0-9])/.test(after)) continue
+    out += `${text.slice(from, at)}[erased]`
+    from = at + address.length
+  }
+  return out + text.slice(from)
+}
+
+const names = (text: string | null, address: string): boolean => text !== null && struck(text, address) !== text
+
+/**
+ * Removes everything the organization holds about one address: the contact, the mail to and from it, held messages
+ * and rules that name it. The address stays suppressed, as a hash, unless `keepContactable` is set: someone who asks
+ * to be forgotten does not want the next campaign either.
+ */
+export async function erasePerson(db: DB, organizationId: string, input: string, opts: { keepContactable?: boolean }, actor: string) {
+  const address = input.trim().toLowerCase()
+  const counts = { contacts: 0, messages: 0, emails: 0, approvals: 0, rules: 0, rawMessagesLeftInStorage: 0 }
+
+  const known = await db.select({ id: contacts.id }).from(contacts).where(inOrganization(contacts, organizationId, sql`lower(${contacts.email}) = ${address}`))
+  if (known.length > 0) {
+    const ids = known.map((contact) => contact.id)
+    await db.delete(sequenceEnrollments).where(inOrganization(sequenceEnrollments, organizationId, inArray(sequenceEnrollments.contactId, ids)))
+    await db.delete(contacts).where(inOrganization(contacts, organizationId, inArray(contacts.id, ids)))
+    counts.contacts = ids.length
+  }
+
+  const mail = await db
+    .delete(inboxMessages)
+    .where(inOrganization(inboxMessages, organizationId, or(sql`lower(${inboxMessages.from}) = ${address}`, lists(inboxMessages.to, address), lists(inboxMessages.cc, address))))
+    .returning({ threadId: inboxMessages.threadId, raw: inboxMessages.rawMimePath })
+  counts.messages = mail.length
+  counts.rawMessagesLeftInStorage = mail.filter((message) => message.raw).length
+  await tidyThreads(db, organizationId, [...new Set(mail.map((message) => message.threadId).filter((id): id is string => id !== null))])
+  // Conversations that go on without this person no longer name them
+  const named = await db.select({ id: threads.id, participants: threads.participants }).from(threads).where(inOrganization(threads, organizationId, holds(threads.participants, address)))
+  for (const thread of named) {
+    const participants = (thread.participants ?? []).filter((participant) => participant.email.toLowerCase() !== address)
+    await db.update(threads).set({ participants }).where(inOrganization(threads, organizationId, eq(threads.id, thread.id)))
+  }
+
+  counts.emails = (
+    await db
+      .delete(emails)
+      .where(inOrganization(emails, organizationId, or(lists(emails.to, address), lists(emails.cc, address), lists(emails.bcc, address))))
+      .returning({ id: emails.id })
+  ).length
+  counts.approvals = (
+    await db
+      .delete(approvals)
+      .where(inOrganization(approvals, organizationId, or(lists(approvals.recipients, address), listsIn(approvals.message, '$.to', address), listsIn(approvals.message, '$.cc', address))))
+      .returning({ id: approvals.id })
+  ).length
+  counts.rules = (
+    await db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.matchType, 'address'), eq(contactRules.match, address))).returning({ id: contactRules.id })
+  ).length
+
+  // Records that name the address in passing: what was sent to webhooks, stored answers, and the log
+  const sent = await db.select({ id: webhookDeliveries.id, text: webhookDeliveries.payload }).from(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, holds(webhookDeliveries.payload, address)))
+  for (const ids of inHundreds(sent.filter((row) => names(asText(row.text), address)).map((row) => row.id))) {
+    await db.delete(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, inArray(webhookDeliveries.id, ids)))
+  }
+  const answered = await db.select({ key: idempotencyKeys.key, text: idempotencyKeys.response }).from(idempotencyKeys).where(inOrganization(idempotencyKeys, organizationId, holds(idempotencyKeys.response, address)))
+  for (const keys of inHundreds(answered.filter((row) => names(asText(row.text), address)).map((row) => row.key))) {
+    await db.delete(idempotencyKeys).where(inOrganization(idempotencyKeys, organizationId, inArray(idempotencyKeys.key, keys)))
+  }
+  const logged = await db
+    .select({ id: auditLog.id, actor: auditLog.actor, target: auditLog.target, detail: auditLog.detail })
+    .from(auditLog)
+    .where(inOrganization(auditLog, organizationId, or(holds(auditLog.actor, address), holds(auditLog.target, address), holds(auditLog.detail, address))))
+  for (const entry of logged) {
+    const detail = entry.detail === null ? null : (JSON.parse(struck(JSON.stringify(entry.detail), address)) as Record<string, unknown>)
+    const cleaned = { actor: struck(entry.actor, address), target: entry.target === null ? null : struck(entry.target, address), detail }
+    await db.update(auditLog).set(cleaned).where(inOrganization(auditLog, organizationId, eq(auditLog.id, entry.id)))
+  }
+
+  const hash = hashedAddress(organizationId, address)
+  const [suppressed] = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, inArray(suppressions.address, [address, hash]))).limit(1)
+  if (suppressed && suppressed.address !== hash) {
+    await db.update(suppressions).set({ address: hash, detail: null }).where(inOrganization(suppressions, organizationId, eq(suppressions.id, suppressed.id)))
+  } else if (!suppressed && !opts.keepContactable) {
+    await db.insert(suppressions).values({ id: generateId('suppression'), organizationId, address: hash, reason: 'manual', detail: 'erased' }).onConflictDoNothing()
+  }
+
+  await audit(db, organizationId, { actor, action: 'person.erased', target: hash.slice(0, 23), detail: counts })
+  return { erased: true, suppressed: Boolean(suppressed) || !opts.keepContactable, ...counts }
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+/** Everything an organization can take with it. Credentials are left out: they are not its data, and a copy of them is a risk. */
+const EXPORTED: Array<[string, SQLiteTable & { organizationId: Column }, string[]]> = [
+  ['agents', agents, []],
+  ['inboxes', inboxes, []],
+  ['threads', threads, []],
+  ['messages', inboxMessages, ['rawMimePath', 'reviewNotifiedAt']],
+  ['emails', emails, []],
+  ['contacts', contacts, ['unsubscribeToken']],
+  ['suppressions', suppressions, []],
+  ['templates', templates, []],
+  ['campaigns', campaigns, []],
+  ['sequences', sequences, []],
+  ['sequenceSteps', sequenceSteps, []],
+  ['sequenceEnrollments', sequenceEnrollments, []],
+  ['topics', subscriptionTopics, []],
+  ['rules', contactRules, []],
+  ['approvals', approvals, []],
+  ['tasks', tasks, []],
+  ['taskMessages', taskMessages, []],
+  ['slackApps', slackApps, ['clientSecret', 'signingSecret', 'appToken', 'botToken', 'stateHash', 'stateExpiresAt']],
+  ['slackMessages', slackMessages, []],
+  ['outsideAgents', outsideAgents, ['keyHash', 'credential']],
+  ['webhooks', webhooks, ['secret', 'previousSecret']],
+  ['apiKeys', apiKeys, ['hash']],
+  ['domains', domains, []],
+  ['sendingCounters', sendingCounters, []],
+  ['audit', auditLog, []],
+]
+
+/** Said in the export itself, so that nobody takes it for a complete backup. */
+const LEFT_OUT = [
+  'API keys, webhook secrets, Slack tokens and the keys of outside agents: create new ones where the data goes',
+  'the original files of received mail and their attachments, which are in your S3 bucket',
+  'work in progress: queued jobs, webhook deliveries, approval links and stored answers to repeated requests',
+]
+
+const PAGE = 500
+
+/**
+ * Writes an organization's data as one JSON document, a page of rows at a time, so that a large organization does
+ * not have to fit in memory. `write` may wait for the reader to keep up.
+ */
+export async function exportOrganization(db: DB, organizationId: string, write: (text: string) => void | Promise<void>): Promise<void> {
+  const [organization] = await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1)
+  if (!organization) throw new NotFoundError('Organization', organizationId)
+  await write(`{"exportedAt":${JSON.stringify(new Date().toISOString())},"organization":${JSON.stringify(organization)},"notIncluded":${JSON.stringify(LEFT_OUT)}`)
+  for (const [name, table, hidden] of EXPORTED) {
+    await write(`,${JSON.stringify(name)}:[`)
+    let first = true
+    for (let offset = 0; ; offset += PAGE) {
+      const rows = (await db.select().from(table).where(inOrganization(table, organizationId)).orderBy(sql`rowid`).limit(PAGE).offset(offset)) as Array<Record<string, unknown>>
+      for (const row of rows) {
+        for (const column of ['organizationId', ...hidden]) delete row[column]
+        await write(`${first ? '' : ','}${JSON.stringify(row)}`)
+        first = false
+      }
+      if (rows.length < PAGE) break
+    }
+    await write(']')
+  }
+  await write('}')
+}
+
+/** The tables an export leaves out on purpose, with the reason. The test checks that every other table is exported. */
+export const NOT_EXPORTED = new Map<SQLiteTable, string>([
+  [jobs, 'work in progress'],
+  [idempotencyKeys, 'stored answers that run out in a day'],
+  [approvalLinks, 'hashes of links'],
+  [webhookDeliveries, 'copies of events that are in the other tables'],
+])
+export const EXPORTED_TABLES = EXPORTED.map(([, table]) => table as SQLiteTable)

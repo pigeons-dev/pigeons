@@ -55,6 +55,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links, and for calls from Slack and other servers |
 | `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
+| `PIGEONS_RETENTION_DAYS` | No | `30` | Days to keep finished jobs, what was sent to webhooks, and daily sending counts |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
@@ -277,6 +278,17 @@ Every organization on a server sends through one SES account, and AWS pauses tha
 - **Pause.** An organization is paused when 5% of the recipients outside its own domains in its last 7 days bounced or 0.1% complained, once it wrote to 100 of them. Everything it sends is then refused with `sending_paused` until an operator resumes it: `pigeons sending resume`, or `pigeons org resume-sending <id>` with the platform key. `PIGEONS_SENDING_PROTECTION=false` turns the pause off.
 - **Daily limit.** With the platform key you set how many recipients outside its own domains an organization may write to in a day: `pigeons org limit <id> 5000`. A new organization on a server with several starts at 200.
 - **Delivery status.** A message from a mailbox carries `deliveryStatus` and `failedRecipients`, so an agent learns that an address is gone.
+
+## Data: keeping, deleting, exporting
+
+Everything is in your database and your S3 bucket. The database file is created readable by the server's user only.
+
+- **Kept for a set time.** Messages are kept for ever unless an organization sets `messageRetentionDays`: `pigeons settings set --keep-messages 90`. Finished jobs and webhook deliveries go after `PIGEONS_RETENTION_DAYS` (30), the audit log after `PIGEONS_AUDIT_DAYS` (90).
+- **Delete.** `DELETE /v1/agents/:agent/messages/:id` and `/threads/:id`, with an admin key only: an agent cannot remove what it received or sent.
+- **Delete a person.** `POST /v1/organization/erase` with an address removes the contact, mail to and from it, held messages and rules, and keeps the address suppressed as a hash: `pigeons data erase person@example.com --yes`. The original files of received mail stay in your S3 bucket, so set a lifecycle rule there.
+- **Export.** `GET /v1/organization/export` gives everything an organization holds as one JSON file, without keys, secrets and tokens: `pigeons data export`.
+
+Deleting a person, exporting and shortening the time need an admin key without scopes. The log names the domain an error is about and not the address.
 
 ## Templates
 

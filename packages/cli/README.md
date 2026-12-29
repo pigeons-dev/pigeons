@@ -44,13 +44,14 @@ pigeons status
 |---|---|
 | `pigeons send` | Send an email: `--to`, `--subject`, `--html` or `--text`, optional `--from` |
 | `pigeons emails` | `list`, `get` |
-| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send`, and `rules` with `list`, `add`, `remove` |
+| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send`, `held`, `release`, `drop`, `delete-message`, `delete-thread`, and `rules` with `list`, `add`, `remove` |
 | `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
 | `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
 | `pigeons slack` | `connect`, `install`, `status`, `notify`, `send`, `messages`, `disconnect` |
 | `pigeons a2a` | `status`, `enable`, `disable`, `invite`, `add`, `new-key`, `remove`: agents on other servers |
 | `pigeons listen` | Start a program for each task or Slack message an agent gets |
-| `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender |
+| `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender, how long messages are kept |
+| `pigeons data` | `export` everything the organization holds to a file, `erase` everything about one address |
 | `pigeons audit` | Who did what, and why messages were stopped |
 | `pigeons key` | `create` (with `--agent` for an agent key), `list`, `revoke` |
 | `pigeons org` | `create`, `list`, `get`, `suspend`, `resume`, `delete`, `create-key`. For servers with several organizations, needs `PIGEONS_PLATFORM_KEY` |

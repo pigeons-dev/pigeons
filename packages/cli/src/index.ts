@@ -27,6 +27,7 @@ import { topicsCommand } from './commands/topics.js'
 import { statusCommand } from './commands/status.js'
 import { settingsCommand } from './commands/settings.js'
 import { sendingCommand, suppressionsCommand } from './commands/sending.js'
+import { dataCommand } from './commands/data.js'
 import { protectTerminal } from './terminal.js'
 import { setupCommand } from './commands/setup.js'
 
@@ -75,6 +76,7 @@ program.addCommand(keyCommand)
 program.addCommand(orgCommand)
 program.addCommand(settingsCommand)
 program.addCommand(auditCommand)
+program.addCommand(dataCommand)
 program.addCommand(setupCommand)
 
 program.parse()

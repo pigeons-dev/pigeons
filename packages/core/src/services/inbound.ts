@@ -13,6 +13,7 @@ import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
 import type { DB } from '../db/index.js'
 import { awsClientConfig } from '../utils/aws.js'
+import { withoutAddresses } from '../utils/log.js'
 import type { Config } from '../config.js'
 
 export interface SesNotification {
@@ -171,7 +172,7 @@ export async function processInboundEmail(
       skipImageLinks: true,
     })
   } catch (err) {
-    console.warn(`Dropped an inbound email that cannot be read: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown reason'}`)
+    console.warn(`Dropped an inbound email that cannot be read: ${err instanceof Error ? withoutAddresses(err.message.slice(0, 200)) : 'unknown reason'}`)
     return null
   }
 

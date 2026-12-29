@@ -32,6 +32,8 @@ const configSchema = z.object({
     .optional(),
   /** Days to keep the audit log. 90 when not set */
   auditDays: z.coerce.number().int().positive().optional(),
+  /** Days to keep finished jobs, webhook deliveries and daily counts. 30 when not set */
+  retentionDays: z.coerce.number().int().positive().optional(),
   encryptionKey: z
     .string()
     .refine((value) => parseEncryptionKey(value) !== null, {
@@ -91,6 +93,7 @@ export function loadConfig(): Config {
     apiKey: process.env.PIGEONS_API_KEY || undefined,
     platformKey: process.env.PIGEONS_PLATFORM_KEY || undefined,
     auditDays: process.env.PIGEONS_AUDIT_DAYS || undefined,
+    retentionDays: process.env.PIGEONS_RETENTION_DAYS || undefined,
     encryptionKey: process.env.PIGEONS_ENCRYPTION_KEY || undefined,
     previousEncryptionKeys: process.env.PIGEONS_PREVIOUS_ENCRYPTION_KEYS?.split(',')
       .map((key) => key.trim())

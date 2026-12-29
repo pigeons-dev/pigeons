@@ -106,6 +106,13 @@
       "when": 1798559715963,
       "tag": "0014_screening_and_read_only_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798561989816,
+      "tag": "0015_message_retention",
+      "breakpoints": true
     }
   ]
 }
