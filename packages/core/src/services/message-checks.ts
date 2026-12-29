@@ -66,6 +66,8 @@ const LOOKALIKES: Record<string, string> = {
 
 /** Text as a reader takes it in: one case, look-alike letters as the letters they pass for, nothing invisible. */
 export function fold(text: string): string {
+  // Most mail is plain letters, and has nothing to fold but its capitals. Looking for that first saves most of the time
+  if (!/[^\x00-\x7f]/.test(text)) return text.toLowerCase()
   return text
     .normalize('NFKC')
     .toLowerCase()

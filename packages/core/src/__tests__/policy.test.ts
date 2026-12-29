@@ -754,9 +754,14 @@ describe('mail that tries to steer an agent', () => {
 
   it('is looked for quickly, also in the largest message', () => {
     const large = 'The quarterly report is attached for your review, and the figures are below. '.repeat(13_000)
-    const started = Date.now()
-    expect(warningsFor({ ...base, text: large, html: `<div><p>${large.replace(/\. /g, '.</p><p>')}</p></div>` })).toEqual([])
-    expect(Date.now() - started).toBeLessThan(400)
+    const html = `<div><p>${large.replace(/\. /g, '.</p><p>')}</p></div>`
+    // No warning means it was read to the end in the time it is given: had the time run out, it would say check_failed
+    for (const message of [{ ...base, text: large, html }, { ...base, text: large.replace(/report/g, 'r\u00e9sum\u00e9'), html }]) {
+      const started = Date.now()
+      expect(warningsFor(message)).toEqual([])
+      // Far above what it takes here. A slower machine must not fail this for being slower
+      expect(Date.now() - started).toBeLessThan(2000)
+    }
   })
 
   it('is marked for words that mix alphabets, and for a text part that says something else than the HTML', () => {

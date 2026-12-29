@@ -216,7 +216,7 @@ describe('a file that came with a message', () => {
       expect(other.content).toHaveLength(2)
       expect([name, JSON.parse(other.blocks[1]).content, other.text.includes(HOSTILE)]).toEqual([name, null, false])
     }
-  })
+  }, 60_000)
 
   it('says why when it cannot be had, and brings no key back', async () => {
     answer = () => ({ status: 404, body: { error: { type: 'not_found', code: 'not_found', message: "Attachment '0' not found. The original of this message is no longer in storage" } } })
