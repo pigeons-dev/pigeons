@@ -1,13 +1,13 @@
-import { DIR, HERE, pair, open, agent, scenario, equal, sleep } from './lib.mjs'
+import { DIR, HERE, PLACE, pair, open, agent, scenario, equal, sleep } from './lib.mjs'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 const run = (cmd, args, env = {}, input = '') => new Promise((resolve) => { const c = spawn(cmd, args, { env: { ...process.env, ...env } }); c.stdin.end(input); let out = ''; c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (out += d)); const t = setTimeout(() => c.kill(), 150_000); c.on('close', () => { clearTimeout(t); resolve(out.trim()) }) })
 /** The buyer: Claude Code, told what its user wants */
-const buy = (key, wish) => run(`${HERE}/agent.sh`, ['buyer'], { REAL_HOME: process.env.HOME, PATH: `${DIR}/one/node_modules/.bin:${process.env.PATH}`, PIGEONS_URL: 'http://127.0.0.1:3992', PIGEONS_API_KEY: key }, wish)
+const buy = (key, wish) => run(`${HERE}/agent.sh`, ['buyer'], { REAL_HOME: process.env.HOME, PATH: `${DIR}/cli/node_modules/.bin:${process.env.PATH}`, PIGEONS_URL: PLACE.s1.api, PIGEONS_API_KEY: key }, wish)
 /** The seller: `pigeons listen` with Claude Code behind it, for outside tasks */
 function listen(b) {
-  const home = mkdtempSync(`${DIR}/two/home-`)
-  const c = spawn('node', [`${DIR}/two/node_modules/@pigeons/cli/dist/index.js`, 'listen', '--on', 'external', '--run', `${HERE}/agent.sh seller`], { env: { USER: process.env.USER, LOGNAME: process.env.LOGNAME, REAL_HOME: process.env.HOME, PATH: `${DIR}/two/node_modules/.bin:${process.env.PATH}`, HOME: home, PIGEONS_URL: 'http://127.0.0.1:3993', PIGEONS_API_KEY: b.key } })
+  const home = mkdtempSync(`${DIR}/home-`)
+  const c = spawn('node', [`${DIR}/cli/node_modules/@pigeons/cli/dist/index.js`, 'listen', '--on', 'external', '--run', `${HERE}/agent.sh seller`], { env: { USER: process.env.USER, LOGNAME: process.env.LOGNAME, REAL_HOME: process.env.HOME, PATH: `${DIR}/cli/node_modules/.bin:${process.env.PATH}`, HOME: home, PIGEONS_URL: PLACE.s2.api, PIGEONS_API_KEY: b.key } })
   let log = ''; c.stdout.on('data', (d) => (log += d)); c.stderr.on('data', (d) => (log += d)); return { stop: () => c.kill('SIGINT'), log: () => log }
 }
 const talk = async (x, id) => (await x.see(id)).messages.filter((m) => m.text).map((m) => `   ${m.role === 'sender' ? 'BUYER ' : 'SELLER'} ${m.text.replace(/\s+/g, ' ').slice(0, 420)}`).join('\n')

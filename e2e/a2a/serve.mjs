@@ -14,3 +14,5 @@ export async function serve(name) {
   for (let i = 0; i < 100; i++) { if (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)) return; await new Promise((r) => setTimeout(r, 200)) }
   throw new Error(`Server ${name} did not start. See ${at}/server.log`)
 }
+
+if (process.argv[1].endsWith('serve.mjs')) await serve(process.argv[2])

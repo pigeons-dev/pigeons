@@ -53,6 +53,14 @@ const e2eConfig: Config = {
 }
 
 export async function startAll() {
+  // A server that is installed somewhere already, with its own topics and bucket. Nothing is started then
+  if (process.env.E2E_SERVER_URL) {
+    ctx.baseUrl = ctx.publicUrl = process.env.E2E_SERVER_URL.replace(/\/+$/, '')
+    ctx.apiKey = process.env.E2E_SERVER_KEY!
+    const res = await fetch(`${ctx.baseUrl}/health`)
+    if (!res.ok) throw new Error(`${ctx.baseUrl} does not answer`)
+    return
+  }
   if (!process.env.PIGEONS_AWS_ACCESS_KEY_ID) {
     throw new Error('E2E requires AWS credentials. Copy .env.example to .env and fill in values.')
   }
@@ -124,6 +132,7 @@ export async function startAll() {
 }
 
 export async function stopAll() {
+  if (process.env.E2E_SERVER_URL) return
   const sns = makeSnsClient()
 
   if (inboundSubArn && inboundSubArn !== 'PendingConfirmation') {

@@ -4,7 +4,7 @@ await Promise.all([
   scenario('The card can be read from the internet, and a call without a key says nothing', async () => {
     const b = await agent('s2', 'door'); const door = await open(b)
     const card = await (await fetch(door.card)).json()
-    equal([card.name !== undefined, card.supportedInterfaces.every((i) => i.url.startsWith(HOST))], [true, true])
+    equal([card.name !== undefined, card.supportedInterfaces.every((i) => i.url === door.url)], [true, true])
     const msg = { jsonrpc: '2.0', id: 1, method: 'ListTasks', params: {} }
     const answers = await Promise.all([[door.url, null], [door.url, 'pgn_a2a_wrong'], [door.url.replace(/.$/, (c) => (c === '0' ? '1' : '0')), null]].map(async ([u, k]) => { const r = await post(u, k, msg); return [r.status, (await r.text()).replace(/"timestamp":"[^"]*"/g, '')] }))
     equal(answers.map((x) => x[0]), [401, 401, 401]); equal(answers[0][1], answers[2][1], 'an agent that is there and one that is not')

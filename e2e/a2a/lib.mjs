@@ -2,18 +2,19 @@ import { readFileSync } from 'node:fs'
 /** Where run.mjs put this run: the two servers, their keys and their logs */
 export const DIR = process.env.LIVE_DIR
 export const HERE = new URL('./', import.meta.url).pathname
-export const HOST = `https://${readFileSync(`${DIR}/host`, 'utf8').trim()}`
-const ports = { s1: 3992, s2: 3993 }, names = { s1: 'one', s2: 'two' }
-export const adminKey = (s) => readFileSync(`${DIR}/${names[s]}/key`, 'utf8').trim()
+/** The servers of this run, as run.mjs or the person who started it describes them. See README.md */
+export const PLACE = JSON.parse(readFileSync(`${DIR}/place.json`, 'utf8'))
+/** Where the Python agents are */
+export const HOST = PLACE.agents
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export async function api(s, key, method, path, body) {
-  const res = await fetch(`http://127.0.0.1:${ports[s]}/v1${path}`, { method, headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const res = await fetch(`${PLACE[s].api}/v1${path}`, { method, headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
   const data = await res.json().catch(() => null)
   return { status: res.status, data }
 }
 /** As an operator, who waits when told that it is too fast, and hears of anything that did not work */
 export async function admin(s, ...rest) {
-  for (let i = 0; ; i++) { const r = await api(s, adminKey(s), ...rest); if (r.status !== 429 || i > 40) return r; await sleep(300 + Math.random() * 700) }
+  for (let i = 0; ; i++) { const r = await api(s, PLACE[s].key, ...rest); if (r.status !== 429 || i > 40) return r; await sleep(300 + Math.random() * 700) }
 }
 let n = 0
 export async function agent(s, name, more = {}) {
