@@ -16,7 +16,7 @@ export function createClient(config: ResolvedConfig) {
 
     if (!res.ok) {
       const msg = data?.error?.message ?? `HTTP ${res.status}`
-      throw new Error(msg)
+      throw Object.assign(new Error(msg), { status: res.status, code: data?.error?.code as string | undefined })
     }
 
     return data as T

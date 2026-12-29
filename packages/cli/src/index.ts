@@ -12,6 +12,8 @@ import { templatesCommand } from './commands/templates.js'
 import { contactsCommand } from './commands/contacts.js'
 import { agentCommand } from './commands/agents.js'
 import { approvalsCommand } from './commands/approvals.js'
+import { listenCommand } from './commands/listen.js'
+import { taskCommand } from './commands/tasks.js'
 import { auditCommand } from './commands/audit.js'
 import { inboxesCommand } from './commands/inboxes.js'
 import { keyCommand } from './commands/keys.js'
@@ -51,6 +53,8 @@ program.addCommand(templatesCommand)
 program.addCommand(contactsCommand)
 program.addCommand(agentCommand)
 program.addCommand(approvalsCommand)
+program.addCommand(taskCommand)
+program.addCommand(listenCommand)
 program.addCommand(inboxesCommand)
 program.addCommand(webhooksCommand)
 program.addCommand(campaignsCommand)

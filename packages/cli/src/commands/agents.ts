@@ -172,8 +172,8 @@ rulesCommand
 rulesCommand
   .command('add <agent>')
   .description('Add a rule. Use all as the agent for a rule that applies to every agent')
-  .option('--allow <match>', 'Address or domain to allow')
-  .option('--block <match>', 'Address or domain to block')
+  .option('--allow <match>', 'Address, domain or agent to allow')
+  .option('--block <match>', 'Address, domain or agent to block')
   .option('--direction <direction>', 'inbound, outbound or both', 'both')
   .action(
     run(async (agent: string, opts) => {
