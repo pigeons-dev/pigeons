@@ -2,7 +2,7 @@ import { Command } from 'commander'
 import { randomBytes } from 'node:crypto'
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts'
 import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand, GetConfigurationSetEventDestinationsCommand, PutAccountSuppressionAttributesCommand } from '@aws-sdk/client-sesv2'
-import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand } from '@aws-sdk/client-ses'
+import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand, DescribeReceiptRuleCommand, UpdateReceiptRuleCommand, type ReceiptRule } from '@aws-sdk/client-ses'
 import { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand, type BucketLocationConstraint } from '@aws-sdk/client-s3'
 import { SNSClient, CreateTopicCommand } from '@aws-sdk/client-sns'
 import { IAMClient } from '@aws-sdk/client-iam'
@@ -280,35 +280,26 @@ setupCommand
         }
 
         if (bucketName && inboundTopicArn) {
+          // S3 tells the topic that a message is there. An action of its own for SNS would carry the whole message,
+          // and SES bounces every message that is too large for that: 150 KB
+          const rule: ReceiptRule = {
+            Name: `pigeons-${slug}`,
+            Enabled: true,
+            Recipients: [domain],
+            Actions: [{ S3Action: { BucketName: bucketName, ObjectKeyPrefix: 'inbound/', TopicArn: inboundTopicArn } }],
+            ScanEnabled: true,
+          }
           step('Creating receipt rule')
           try {
-            await ses.send(new CreateReceiptRuleCommand({
-              RuleSetName: ruleSetName,
-              Rule: {
-                Name: `pigeons-${slug}`,
-                Enabled: true,
-                Recipients: [domain],
-                Actions: [
-                  {
-                    S3Action: {
-                      BucketName: bucketName,
-                      ObjectKeyPrefix: 'inbound/',
-                    },
-                  },
-                  {
-                    SNSAction: {
-                      TopicArn: inboundTopicArn,
-                      Encoding: 'UTF-8',
-                    },
-                  },
-                ],
-                ScanEnabled: true,
-              },
-            }))
+            await ses.send(new CreateReceiptRuleCommand({ RuleSetName: ruleSetName, Rule: rule }))
             ok(`Created receipt rule: pigeons-${slug}`)
           } catch (err: any) {
             if (err.name === 'AlreadyExistsException') {
               ok(`Receipt rule pigeons-${slug} already exists`)
+              await mendRule(ses, ruleSetName, rule.Name!).catch((mendErr: any) => {
+                fail(`Receipt rule: ${mendErr.message}`)
+                failures.push('SES receipt rule: mail over 150 KB bounces  - requires ses:DescribeReceiptRule and ses:UpdateReceiptRule permission')
+              })
             } else {
               fail(`Receipt rule: ${err.message}`)
               failures.push('SES receipt rule  - requires ses:CreateReceiptRule permission')
@@ -448,6 +439,21 @@ setupCommand
       process.exit(1)
     }
   })
+
+/**
+ * Earlier versions made a rule whose SNS action carries the whole message, and SES bounces what is over 150 KB. The
+ * addresses of the rule and all else in it stay as they are.
+ */
+async function mendRule(ses: SESClient, ruleSet: string, name: string): Promise<void> {
+  const { Rule: rule } = await ses.send(new DescribeReceiptRuleCommand({ RuleSetName: ruleSet, RuleName: name }))
+  const notify = rule?.Actions?.find((action) => action.SNSAction)?.SNSAction?.TopicArn
+  const store = rule?.Actions?.find((action) => action.S3Action)?.S3Action
+  if (!rule || !notify || !store || store.TopicArn) return
+  step('Changing the receipt rule, so that mail over 150 KB is no longer bounced')
+  const Actions = rule.Actions!.filter((action) => action.SNSAction?.TopicArn !== notify).map((action) => (action.S3Action === store ? { S3Action: { ...store, TopicArn: notify } } : action))
+  await ses.send(new UpdateReceiptRuleCommand({ RuleSetName: ruleSet, Rule: { ...rule, Actions } }))
+  ok('Receipt rule changed: large mail is received now')
+}
 
 async function stateOf(s3: S3Client, bucket: string, accountId: string): Promise<'ours' | 'of somebody else' | 'free'> {
   try {

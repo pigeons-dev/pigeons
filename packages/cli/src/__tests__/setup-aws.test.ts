@@ -129,6 +129,9 @@ describe('pigeons setup aws', () => {
     const rule = request('CreateReceiptRule')!.params
     expect(Object.values(rule)).toEqual(expect.arrayContaining(['example.com', 'pigeons-inbound-example-com', 'inbound/', topic('pigeons-inbound-example-com')]))
     expect(rule['Rule.ScanEnabled']).toBe('true')
+    // S3 says that a message is there. An action of its own for SNS carries the message, and SES bounces what is over 150 KB
+    expect(rule['Rule.Actions.member.1.S3Action.TopicArn']).toBe(topic('pigeons-inbound-example-com'))
+    expect(Object.keys(rule).filter((name) => name.includes('SNSAction') || name.includes('member.2'))).toEqual([])
     const server = JSON.stringify(JSON.parse(request('PutUserPolicy')!.params.PolicyDocument))
     expect(server).toContain('arn:aws:s3:::pigeons-inbound-example-com/inbound/*')
     expect(server).not.toMatch(/"(s3|ses|sns|iam):\*"/)
@@ -175,6 +178,24 @@ describe('pigeons setup aws', () => {
     expect(asked.map(({ what }) => what)).not.toContain('SetActiveReceiptRuleSet')
     expect(asked.map(({ what }) => what)).not.toContain('PUT /pigeons-inbound-example-com')
     expect(settings(out).PIGEONS_AWS_ACCESS_KEY_ID).toBe('<access key ID of pigeons-server-example-com>')
+  })
+
+  it('mends a rule of an earlier version, which bounces mail over 150 KB, and leaves the rest of it alone', async () => {
+    refuse.CreateReceiptRule = { status: 400, code: 'AlreadyExists' }
+    const store = '<member><S3Action><BucketName>old-bucket</BucketName><ObjectKeyPrefix>inbound/</ObjectKeyPrefix></S3Action></member>'
+    const old = (actions: string) => `<Rule><Name>pigeons-example-com</Name><Enabled>true</Enabled><ScanEnabled>true</ScanEnabled><Recipients><member>example.com</member><member>support@example.net</member></Recipients><Actions>${actions}</Actions></Rule>`
+    special.DescribeReceiptRule = old(`${store}<member><SNSAction><TopicArn>${topic('old-topic')}</TopicArn><Encoding>UTF-8</Encoding></SNSAction></member>`)
+    const { out } = await setup(DOMAIN)
+    expect(out).toContain('large mail is received now')
+    const rule = request('UpdateReceiptRule')!.params
+    expect(rule).toMatchObject({ 'Rule.Recipients.member.1': 'example.com', 'Rule.Recipients.member.2': 'support@example.net', 'Rule.Actions.member.1.S3Action.BucketName': 'old-bucket', 'Rule.Actions.member.1.S3Action.TopicArn': topic('old-topic') })
+    expect(Object.keys(rule).filter((name) => name.includes('SNSAction'))).toEqual([])
+
+    // One that is right already is not touched
+    asked.length = 0
+    special.DescribeReceiptRule = old(store.replace('</ObjectKeyPrefix>', `</ObjectKeyPrefix><TopicArn>${topic('old-topic')}</TopicArn>`))
+    expect((await setup(DOMAIN)).out).toContain('Setup complete')
+    expect(request('UpdateReceiptRule')).toBeUndefined()
   })
 
   it('names the topic that bounces really go to when the account already sends them somewhere', async () => {
