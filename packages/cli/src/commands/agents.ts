@@ -11,7 +11,7 @@ interface Agent {
   description: string | null
   labels: string[]
   status: 'active' | 'paused'
-  policy: { inbound: string; outbound: string }
+  policy: { inbound: string; outbound: string; screening?: string }
   email: { address: string; inboxId: string } | null
 }
 
@@ -29,6 +29,7 @@ function show(agent: Agent) {
   console.log(`Status:      ${agent.status}`)
   console.log(`Hears from:  ${agent.policy.inbound}`)
   console.log(`Writes to:   ${agent.policy.outbound}`)
+  console.log(`Screening:   ${agent.policy.screening === 'hold' ? 'hold suspicious mail' : 'label suspicious mail'}`)
   console.log(`Labels:      ${agent.labels.join(', ') || '-'}`)
   console.log(`Description: ${agent.description ?? '-'}`)
 }
@@ -92,11 +93,12 @@ agentCommand
   .option('--labels <labels>', 'Comma-separated labels, replacing the current ones', list)
   .option('--status <status>', 'active or paused')
   .option('--email <address>', 'Email address, for an agent without a mailbox')
-  .option('--inbound <policy>', 'Who may write to it: allow or rules_only')
+  .option('--inbound <policy>', 'Who may write to it: allow, verified_only (only senders that were confirmed) or rules_only')
   .option('--outbound <policy>', 'Who it may write to: allow, approve_new or rules_only')
+  .option('--screening <mode>', 'Mail that looks like an attempt to steer the agent: label (mark it) or hold (keep it until you release it)')
   .action(
-    run(async (agent: string, { inbound, outbound, ...opts }) => {
-      const body = { ...opts, ...(inbound || outbound ? { policy: { inbound, outbound } } : {}) }
+    run(async (agent: string, { inbound, outbound, screening, ...opts }) => {
+      const body = { ...opts, ...(inbound || outbound || screening ? { policy: { inbound, outbound, screening } } : {}) }
       if (Object.keys(body).length === 0) throw new Error('Nothing to change. See pigeons agent update --help')
       show(await api().patch<Agent>(at(agent), body))
     }),
@@ -129,6 +131,35 @@ agentCommand
       if (result.has_more) console.log('\n  ... more results available')
     }),
   )
+
+agentCommand
+  .command('held <agent>')
+  .description('List mail that screening kept from an agent, waiting for you')
+  .option('--limit <n>', 'Max results', '25')
+  .action(
+    run(async (agent: string, opts) => {
+      const result = await api().get(`${at(agent)}/messages?held=true&limit=${encodeURIComponent(opts.limit)}`)
+      if (result.data.length === 0) console.log('No mail is held')
+      for (const message of result.data) {
+        console.log(`${message.id}  ${message.from.padEnd(30)} ${message.subject ?? ''}`)
+        console.log(`  held because: ${(message.warnings ?? []).join(', ')}${message.trust === 'unverified' ? '; sender not confirmed' : ''}`)
+        console.log(`  ${(message.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}`)
+      }
+      if (result.data.length > 0) console.log(`\nGive one to the agent with: pigeons agent release ${agent} <id>   or keep it away for good with: pigeons agent drop ${agent} <id>`)
+    }),
+  )
+
+for (const [verb, done] of [['release', 'was given to the agent'], ['drop', 'stays away from the agent']] as const) {
+  agentCommand
+    .command(`${verb} <agent> <messageId>`)
+    .description(verb === 'release' ? 'Give held mail to the agent, as if it had just arrived' : 'Decide that the agent never sees a held message')
+    .action(
+      run(async (agent: string, messageId: string) => {
+        const message = await api().post(`${at(agent)}/messages/${encodeURIComponent(messageId)}/${verb}`, {})
+        console.log(`✓ ${message.id} ${done}`)
+      }),
+    )
+}
 
 agentCommand
   .command('send <agent>')

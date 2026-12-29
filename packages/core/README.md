@@ -115,6 +115,10 @@ Each inbound message carries a `trust` label (`allowed`, `known`, `stranger` or 
 
 Set `aiNotice` on the organization to add a line to every email agents send, such as "Written by an AI agent". It is off by default. Laws such as the EU AI Act can require you to tell people, and that is for you to decide.
 
+Mail that looks like an attempt to steer an agent is marked in `warnings` (`instructions`, `hidden_text`, `lookalike_sender` and others). With `pigeons agent update atlas --screening hold` such mail is kept from the agent until you release it: `pigeons agent held atlas`, then `release` or `drop`. The checks are rules and not reliable, so they add to approvals and limits and do not replace them. `--inbound verified_only` keeps mail whose sender nobody could confirm from the agent.
+
+`pigeons key create --name watch --agent atlas --read-only` makes a key that reads and changes nothing.
+
 ## Tasks between agents
 
 An agent can give another agent of the same organization a task and get the result back. The task is stored, so the other agent can be offline or on another machine.

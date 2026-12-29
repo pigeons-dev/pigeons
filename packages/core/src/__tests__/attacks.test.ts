@@ -364,6 +364,66 @@ describe('keys', () => {
   })
 })
 
+describe('a key that only reads', () => {
+  it('changes nothing, whichever endpoint it tries', async () => {
+    const bot = await agent({ policy: { outbound: 'allow' } })
+    const { data: reader } = await admin('POST', '/api-keys', { name: 'watch', agent: bot.handle, readOnly: true })
+    expect(reader.readOnly).toBe(true)
+    const as = (method: string, path: string, body?: unknown) => server.call(reader.key, method, path, body)
+    expect((await as('GET', '/api-keys/self')).data).toMatchObject({ kind: 'agent', readOnly: true })
+    for (const path of ['/agents/me', '/agents/me/messages', '/agents/me/threads', '/agents/me/tasks', '/agents/me/directory', '/approvals']) {
+      expect([path, (await as('GET', path)).status]).toEqual([path, 200])
+    }
+    for (const [method, path, body] of [
+      ['POST', '/agents/me/messages', { to: 'x@other.example', subject: 'S', text: 'T' }],
+      ['POST', '/agents/me/tasks', { to: 'someone', text: 'T' }],
+      ['PATCH', '/agents/me/threads/thr_1', { status: 'closed' }],
+      ['POST', '/agents/me/slack/messages', { to: '#team', text: 'T' }],
+      ['POST', '/approvals/apr_1/cancel', {}],
+      ['DELETE', '/agents/me'],
+    ] as const) {
+      const reply = await as(method, path, body)
+      expect([path, reply.status, reply.data.error.code]).toEqual([path, 403, 'read_only_key'])
+    }
+    expect(ses.sent).toHaveLength(0)
+
+    const { data: auditor } = await admin('POST', '/api-keys', { name: 'audit', readOnly: true })
+    expect((await server.call(auditor.key, 'GET', '/agents')).status).toBe(200)
+    expect((await server.call(auditor.key, 'POST', '/api-keys', { name: 'more' })).data.error.code).toBe('read_only_key')
+    expect((await server.call(auditor.key, 'DELETE', `/agents/${bot.handle}`)).status).toBe(403)
+  })
+})
+
+describe('trying keys', () => {
+  it('is slowed down after 30 wrong ones, without locking out a key that is in use', async () => {
+    const guarded = await startServer(config)
+    const now = vi.spyOn(Date, 'now')
+    try {
+      const start = Date.now()
+      now.mockReturnValue(start)
+      const call = (key: string) => guarded.call(key, 'GET', '/api-keys/self')
+      const { data: fresh } = await guarded.call(guarded.defaultKey, 'POST', '/api-keys', { name: 'fresh' })
+      expect((await call(guarded.defaultKey)).status).toBe(200)
+
+      const wrong = await Promise.all(Array.from({ length: 30 }, (_, i) => call(`pgn_${'w'.repeat(40)}${i}`)))
+      expect(wrong.every((reply) => reply.status === 401)).toBe(true)
+      const next = await call(`pgn_${'w'.repeat(40)}x`)
+      expect([next.status, next.data.error.code]).toEqual([429, 'too_many_failed_attempts'])
+      expect((await fetch(`${guarded.url}/v1/emails`)).status).toBe(429)
+      // The key that was in use goes on working. One that was not waits like the guesser
+      expect((await call(guarded.defaultKey)).status).toBe(200)
+      expect((await call(fresh.key)).status).toBe(429)
+
+      now.mockReturnValue(start + 61_000)
+      expect((await call(fresh.key)).status).toBe(200)
+      expect((await call(`pgn_${'w'.repeat(40)}y`)).status).toBe(401)
+    } finally {
+      now.mockRestore()
+      guarded.close()
+    }
+  })
+})
+
 describe('the same request sent again', () => {
   it('at the same moment is carried out once', async () => {
     // The check of the address takes a moment, as it does in real life, so all four are under way together

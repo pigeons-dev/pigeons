@@ -14,11 +14,13 @@ keyCommand
   .option('--agent <agent>', 'Make a key that acts as this agent and can do nothing else')
   .option('--scopes <scopes>', 'Comma-separated scopes. Left out, the key can do everything in the organization')
   .option('--expires-at <time>', 'ISO 8601 time after which the key stops working')
+  .option('--read-only', 'Make a key that reads and changes nothing')
   .action(
     run(async (opts) => {
       const key = await api().post('/v1/api-keys', {
         name: opts.name,
         agent: opts.agent,
+        readOnly: opts.readOnly,
         scopes: opts.scopes?.split(',').map((scope: string) => scope.trim()),
         expiresAt: opts.expiresAt,
       })
