@@ -190,7 +190,13 @@ export async function setCatchAll(db: DB, organizationId: string, id: string) {
 }
 
 /** Where the raw message is stored is about the operator's bucket, so it stays on the server. */
-export function presentMessage<T extends { rawMimePath: string | null }>({ rawMimePath: _rawMimePath, ...message }: T) {
+export function presentMessage<T extends { rawMimePath: string | null; reviewedBy?: string | null; reviewNotifiedAt?: string | null }>({
+  rawMimePath: _rawMimePath,
+  // Who looked at held mail is in the audit log. Here it would tell an agent who its approver is
+  reviewedBy: _reviewedBy,
+  reviewNotifiedAt: _reviewNotifiedAt,
+  ...message
+}: T) {
   return message
 }
 
@@ -198,7 +204,7 @@ export async function listMessages(
   db: DB,
   organizationId: string,
   inboxId: string,
-  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[]; blocked?: boolean } = {},
+  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[]; blocked?: boolean; held?: boolean } = {},
 ) {
   await getInbox(db, organizationId, inboxId)
 
@@ -208,6 +214,7 @@ export async function listMessages(
   if (opts.cursor) conditions.push(lt(inboxMessages.createdAt, opts.cursor))
   if (opts.direction) conditions.push(eq(inboxMessages.direction, opts.direction as 'inbound' | 'outbound'))
   if (opts.threadId) conditions.push(eq(inboxMessages.threadId, opts.threadId))
+  if (opts.held) conditions.push(eq(inboxMessages.review, 'pending'))
 
   let data = await db
     .select()

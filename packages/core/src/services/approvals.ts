@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { and, count, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm'
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
-import { agents, approvalLinks, approvals, jobs, organizations, type HeldMessage } from '../db/schema.js'
+import { agents, approvalLinks, approvals, inboxMessages, inboxes, jobs, organizations, type HeldMessage } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { createContactRule, isPublicMailDomain } from './contact-rules.js'
+import { heldMessages, unannounced } from './screening.js'
 import { domainOf } from './domain-policy.js'
 import { sendEmail } from './email-sender.js'
 import { sendInboxMessage, type Hold } from './inbox-sender.js'
@@ -291,7 +292,7 @@ export async function expireApproval(db: DB, id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /** Plans one email for everything waiting. The first goes out at once, and later ones are gathered. */
-async function scheduleNotice(db: DB, organizationId: string): Promise<void> {
+export async function scheduleNotice(db: DB, organizationId: string): Promise<void> {
   const [organization] = await db
     .select({ approverEmail: organizations.approverEmail })
     .from(organizations)
@@ -312,7 +313,15 @@ async function scheduleNotice(db: DB, organizationId: string): Promise<void> {
     .where(inOrganization(approvals, organizationId, isNotNull(approvals.notifiedAt)))
     .orderBy(desc(approvals.notifiedAt))
     .limit(1)
-  const next = last?.notifiedAt ? new Date(last.notifiedAt).getTime() + GATHER_MS : 0
+  // Held mail is gathered the same way, or a stranger could have an email sent to the approver for each one they write
+  const [lastReview] = await db
+    .select({ notifiedAt: inboxMessages.reviewNotifiedAt })
+    .from(inboxMessages)
+    .where(inOrganization(inboxMessages, organizationId, isNotNull(inboxMessages.reviewNotifiedAt)))
+    .orderBy(desc(inboxMessages.reviewNotifiedAt))
+    .limit(1)
+  const latest = [last?.notifiedAt, lastReview?.notifiedAt].filter((time): time is string => Boolean(time)).sort().at(-1)
+  const next = latest ? new Date(latest).getTime() + GATHER_MS : 0
   await db.insert(jobs).values({
     id: generateId('job'),
     organizationId,
@@ -343,16 +352,16 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
     )
     .orderBy(approvals.createdAt)
     .limit(50)
-  if (waiting.length === 0) return
+  const held = await unannounced(db, organizationId)
+  if (waiting.length === 0 && held.length === 0) return
 
   const names = new Map(
-    (
-      await db
-        .select({ id: agents.id, handle: agents.handle })
-        .from(agents)
-        .where(inOrganization(agents, organizationId, inArray(agents.id, waiting.map((approval) => approval.agentId))))
-    ).map((agent) => [agent.id, agent.handle]),
+    (await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId))).map((agent) => [agent.id, agent.handle]),
   )
+  const mailboxes = new Map(
+    (await db.select({ id: inboxes.id, agentId: inboxes.agentId }).from(inboxes).where(inOrganization(inboxes, organizationId))).map((inbox) => [inbox.id, inbox.agentId]),
+  )
+  const WEEK = 7 * 24 * 3_600_000
 
   const base = publicUrl(config)
   let link: string | null = null
@@ -363,8 +372,10 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
       organizationId,
       tokenHash: hashApiKey(token),
       approvalIds: waiting.map((approval) => approval.id),
+      messageIds: held.map((message) => message.id),
       sentTo: organization.approverEmail,
-      expiresAt: waiting.map((approval) => approval.expiresAt).sort().at(-1)!,
+      // Held mail does not expire, and its link works for a week
+      expiresAt: [...waiting.map((approval) => approval.expiresAt), ...(held.length > 0 ? [new Date(Date.now() + WEEK).toISOString()] : [])].sort().at(-1)!,
     })
     link = `${base}/v1/a/${token}`
   }
@@ -372,33 +383,51 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
   const lines = waiting.map(
     (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${oneLine(approval.message.toName ?? approval.message.to.join(', '))}: ${oneLine(approval.message.subject ?? '')}`,
   )
+  // What strangers wrote is named, not quoted: this email goes to a person who decides, and must not carry their text
+  const heldLines = held.map(
+    (message) => `- For ${names.get(mailboxes.get(message.inboxId) ?? '') ?? 'an agent'}, from ${oneLine(message.from, 100)}${message.trust === 'unverified' ? ' (sender not confirmed)' : ''}`,
+  )
   const first = waiting[0]
+  const subject =
+    waiting.length === 0
+      ? `${held.length === 1 ? 'An email' : `${held.length} emails`} for your agents ${held.length === 1 ? 'is' : 'are'} held for review`
+      : waiting.length === 1 && held.length === 0
+      ? `Approve ${first.channel === 'slack' ? 'a Slack message' : 'an email'} from ${names.get(first.agentId) ?? 'an agent'} to ${oneLine(first.message.toName ?? first.recipients[0], 100)}?`
+      : `${waiting.length + held.length} agent messages are waiting for you`
+  const withCli = [
+    ...waiting.map((approval) => `  pigeons approvals show ${approval.id}`),
+    ...held.map((message) => `  pigeons agent held ${names.get(mailboxes.get(message.inboxId) ?? '') ?? '<agent>'}`),
+  ]
   await sendEmail(config, {
     from: organization.fromEmail ?? config.fromEmail,
     to: [organization.approverEmail],
-    subject:
-      waiting.length === 1
-        ? `Approve ${first.channel === 'slack' ? 'a Slack message' : 'an email'} from ${names.get(first.agentId) ?? 'an agent'} to ${oneLine(first.message.toName ?? first.recipients[0], 100)}?`
-        : `${waiting.length} agent messages are waiting for your approval`,
+    subject,
     text: [
-      waiting.length === 1 ? 'An agent wants to send this message:' : 'Agents want to send these messages:',
+      ...(waiting.length > 0 ? [waiting.length === 1 ? 'An agent wants to send this message:' : 'Agents want to send these messages:', '', ...lines, ''] : []),
+      ...(held.length > 0
+        ? ['This mail was kept from your agents, because it looks like an attempt to steer them:', '', ...heldLines, '']
+        : []),
+      link ? `Read and decide: ${link}` : `Read and decide with the CLI:\n${[...new Set(withCli)].join('\n')}`,
       '',
-      ...lines,
-      '',
-      link
-        ? `Read and decide: ${link}`
-        : `Read and decide with the CLI:\n${waiting.map((approval) => `  pigeons approvals show ${approval.id}`).join('\n')}`,
-      '',
-      'Nothing is sent unless you approve it. Without an answer, it is dropped.',
+      ...(waiting.length > 0 ? ['Nothing is sent unless you approve it. Without an answer, it is dropped.'] : []),
+      ...(held.length > 0 ? ['Held mail stays held until you release or drop it.'] : []),
       ...(link ? ['Anyone with this link can decide for you, so do not forward this email.'] : []),
     ].join('\n'),
   })
 
   const now = new Date().toISOString()
-  await db
-    .update(approvals)
-    .set({ notifiedAt: now })
-    .where(inOrganization(approvals, organizationId, inArray(approvals.id, waiting.map((approval) => approval.id))))
+  if (waiting.length > 0) {
+    await db
+      .update(approvals)
+      .set({ notifiedAt: now })
+      .where(inOrganization(approvals, organizationId, inArray(approvals.id, waiting.map((approval) => approval.id))))
+  }
+  if (held.length > 0) {
+    await db
+      .update(inboxMessages)
+      .set({ reviewNotifiedAt: now, updatedAt: sql`${inboxMessages.updatedAt}` })
+      .where(inOrganization(inboxMessages, organizationId, inArray(inboxMessages.id, held.map((message) => message.id))))
+  }
 }
 
 /** What an approval link gives access to: the approvals of one email, and who it was sent to. */
@@ -428,9 +457,20 @@ export async function openLink(db: DB, token: string) {
     .from(agents)
     .where(inOrganization(agents, organizationId, inArray(agents.id, rows.map((row) => row.agentId))))
   const handleOf = new Map(handles.map((agent) => [agent.id, agent.handle]))
+  const messages = await heldMessages(db, organizationId, link.messageIds ?? [])
+  const mailboxes = await db.select({ id: inboxes.id, agentId: inboxes.agentId, address: inboxes.emailAddress }).from(inboxes).where(inOrganization(inboxes, organizationId))
+  const agentNames = await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId))
   return {
     organizationId,
     sentTo: link.sentTo,
     approvals: rows.map((row) => ({ ...present(row), agent: handleOf.get(row.agentId) ?? 'deleted agent' })),
+    messages: messages.map((message) => {
+      const mailbox = mailboxes.find((inbox) => inbox.id === message.inboxId)
+      return {
+        id: message.id, from: message.from, subject: message.subject, text: message.text, trust: message.trust,
+        warnings: message.warnings ?? [], review: message.review!, hasHtml: Boolean(message.html),
+        agent: agentNames.find((agent) => agent.id === mailbox?.agentId)?.handle ?? mailbox?.address ?? 'an agent',
+      }
+    }),
   }
 }

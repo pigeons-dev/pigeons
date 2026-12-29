@@ -6,7 +6,8 @@ import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { domainOf, isMultiTenant, organizationForAddress } from './domain-policy.js'
 import { isAutomatic, warningsFor } from './message-checks.js'
-import { judgeInbound, verification } from './policy.js'
+import { judgeInbound, knownDomains, verification } from './policy.js'
+import { suspicion } from './screening.js'
 import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
@@ -103,7 +104,7 @@ export async function processInboundEmail(
   db: DB,
   config: Config,
   notification: SesNotification,
-): Promise<{ organizationId: string; agentId: string | null; messageId: string; inboxId: string; threadId: string | null; blocked: boolean; duplicate?: boolean } | null> {
+): Promise<{ organizationId: string; agentId: string | null; messageId: string; inboxId: string; threadId: string | null; blocked: boolean; held?: boolean; duplicate?: boolean } | null> {
   const { mail, receipt } = notification
 
   if (receipt.spamVerdict?.status === 'FAIL') return null
@@ -214,9 +215,34 @@ export async function processInboundEmail(
     .from(agents)
     .where(inOrganization(agents, organizationId, eq(agents.id, agentId ?? '')))
     .limit(1)
-  const { trust, blocked } = agent
+  const judged = agent
     ? await judgeInbound(db, agent, inbox.id, { from: fromEmail, authentication })
     : { trust: null, blocked: false }
+  const { trust } = judged
+
+  // mailparser sets html to false (not undefined) when there is no HTML part
+  const wholeHtml = typeof parsed.html === 'string' ? parsed.html : null
+  // HTML that was too large to convert still has words in it
+  const wholeText = parsed.text?.trim() ? parsed.text : wholeHtml ? roughText(wholeHtml) : null
+  const truncated = (wholeHtml?.length ?? 0) > MAX_BODY || (wholeText?.length ?? 0) > MAX_BODY
+  const html = wholeHtml && cut(wholeHtml, MAX_BODY)
+  const text = wholeText && cut(wholeText, MAX_BODY)
+
+  const warnings = warningsFor({
+    html,
+    text,
+    subject: subject ?? null,
+    from: fromEmail,
+    replyTo: addressesIn(parsed.replyTo),
+    senderCheckFailed: verification(authentication) === 'failed',
+    knownDomains: agent ? await knownDomains(db, agent, inbox.id) : undefined,
+  })
+  if (truncated) warnings.push('truncated')
+
+  // With screening set to hold, mail that looks like an attempt to steer the agent waits for an operator. Like
+  // blocked mail it is kept out of the agent's sight in every way, until it is released
+  const held = !judged.blocked && agent?.inboundScreening === 'hold' && suspicion(warnings) !== null
+  const blocked = judged.blocked || held
 
   // Blocked mail joins no conversation, so nothing of it can reach the agent through a thread
   const thread = blocked ? null : await resolveThread(db, organizationId, inbox.id, {
@@ -228,14 +254,6 @@ export async function processInboundEmail(
   })
 
   const threadId = thread?.threadId ?? null
-
-  // mailparser sets html to false (not undefined) when there is no HTML part
-  const wholeHtml = typeof parsed.html === 'string' ? parsed.html : null
-  // HTML that was too large to convert still has words in it
-  const wholeText = parsed.text?.trim() ? parsed.text : wholeHtml ? roughText(wholeHtml) : null
-  const truncated = (wholeHtml?.length ?? 0) > MAX_BODY || (wholeText?.length ?? 0) > MAX_BODY
-  const html = wholeHtml && cut(wholeHtml, MAX_BODY)
-  const text = wholeText && cut(wholeText, MAX_BODY)
 
   // Extract reply content
   const extractedText = text ? extractTextReply(text) : null
@@ -254,15 +272,6 @@ export async function processInboundEmail(
   })
 
   const headers = headersToRecord(parsed.headers)
-  const warnings = warningsFor({
-    html,
-    text,
-    subject: subject ?? null,
-    from: fromEmail,
-    replyTo: addressesIn(parsed.replyTo),
-    senderCheckFailed: verification(authentication) === 'failed',
-  })
-  if (truncated) warnings.push('truncated')
 
   // Store message
   const messageId = generateId('inboxMessage')
@@ -272,6 +281,7 @@ export async function processInboundEmail(
     inboxId: inbox.id,
     direction: 'inbound',
     from: fromEmail,
+    envelopeFrom: mail.source ? cut(extractEmail(mail.source), 320) : null,
     to: toEmails,
     cc: parsed.cc ? addressesIn(parsed.cc) : null,
     subject: subject ?? null,
@@ -290,16 +300,19 @@ export async function processInboundEmail(
     authentication,
     trust,
     blocked,
+    review: held ? 'pending' : null,
     automatic: parsed.headers.has('list') || isAutomatic(headers, fromEmail),
     warnings,
   })
 
   if (threadId) await incrementThreadCount(db, organizationId, threadId, fromEmail)
-  if (blocked) {
+  if (held) {
+    await audit(db, organizationId, { actor: 'system', action: 'message.held_for_review', agentId, target: fromEmail, detail: { message: messageId, warnings: suspicion(warnings) } })
+  } else if (blocked) {
     await audit(db, organizationId, { actor: 'system', action: 'message.blocked', agentId, target: fromEmail, detail: { message: messageId, trust } })
   }
 
-  return { organizationId, agentId, messageId, inboxId: inbox.id, threadId, blocked }
+  return { organizationId, agentId, messageId, inboxId: inbox.id, threadId, blocked, held }
 }
 
 async function findInboxForAddress(db: DB, config: Config, addresses: string[]) {

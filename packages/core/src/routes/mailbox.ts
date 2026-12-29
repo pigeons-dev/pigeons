@@ -1,7 +1,8 @@
 import { pageSize } from '../utils/cursor.js'
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { actorOf, callingAgent, organizationOf } from '../middleware/context.js'
+import { actorOf, callingAgent, organizationOf, requireAdmin } from '../middleware/context.js'
+import { dropMessage, releaseMessage } from '../services/screening.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { ValidationError } from '../utils/errors.js'
 import { addresses, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
@@ -57,7 +58,9 @@ export function addMailboxRoutes(
         threadId: (req.query.thread_id ?? req.query.threadId) as string | undefined,
         labels: labelFilter(req.query),
         // Blocked mail is for the operator. An agent is never shown it, even when it asks
-        blocked: !callingAgent(req) && req.query.blocked === 'true',
+        blocked: !callingAgent(req) && (req.query.blocked === 'true' || req.query.held === 'true'),
+        // Of the blocked mail, only what screening holds and nobody has decided on yet
+        held: !callingAgent(req) && req.query.held === 'true',
       })
       res.json(result)
     } catch (err) {
@@ -75,6 +78,18 @@ export function addMailboxRoutes(
       next(err)
     }
   })
+
+  // Mail that screening kept from the agent. Only an operator decides on it
+  for (const [verb, decide] of [['release', releaseMessage], ['drop', dropMessage]] as const) {
+    router.post(`${base}/messages/:messageId/${verb}`, async (req, res, next) => {
+      try {
+        requireAdmin(req)
+        res.json(await decide(db, organizationOf(req), req.params.messageId as string, actorOf(req), await mailbox(req)))
+      } catch (err) {
+        next(err)
+      }
+    })
+  }
 
   router.post(`${base}/messages`, async (req, res, next) => {
     try {

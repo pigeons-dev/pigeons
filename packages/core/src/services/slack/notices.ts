@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm'
-import { agents, approvals, inboxMessages, jobs, organizations, outsideAgents, taskMessages, tasks } from '../../db/schema.js'
+import { agents, approvals, inboxMessages, inboxes, jobs, organizations, outsideAgents, taskMessages, tasks } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { approve, getApproval, reject } from '../approvals.js'
+import { dropMessage, releaseMessage } from '../screening.js'
 import { AppError } from '../../utils/errors.js'
 import { logError } from '../../utils/log.js'
 import { generateId } from '../../utils/id.js'
@@ -10,7 +11,7 @@ import { slackError } from './client.js'
 import type { DB } from '../../db/index.js'
 import type { Config } from '../../config.js'
 
-const ACTIONS = { approve: 'pigeons_approve', allow: 'pigeons_allow', reject: 'pigeons_reject' }
+const ACTIONS = { approve: 'pigeons_approve', allow: 'pigeons_allow', reject: 'pigeons_reject', release: 'pigeons_release', drop: 'pigeons_drop' }
 /** Slack shows at most 3000 characters in a block */
 const MAX_SHOWN = 2800
 
@@ -27,12 +28,14 @@ const button = (text: string, action: string, id: string, style?: 'primary' | 'd
   type: 'button' as const, text: { type: 'plain_text' as const, text }, action_id: action, value: id, ...(style ? { style } : {}),
 })
 
-type Kind = 'approvals' | 'email' | 'tasks'
+type Kind = 'approvals' | 'email' | 'tasks' | 'reviews'
+/** Held mail is decided by the people who decide on approvals, so it is posted when those are */
+const switchOf = (kind: Kind) => (kind === 'reviews' ? 'approvals' : kind)
 
 /** Plans a post, when the agent's app is set up for this kind of news. */
 export async function planNotice(db: DB, organizationId: string, agentId: string, kind: Kind, id: string): Promise<void> {
   const app = await findApp(db, organizationId, agentId)
-  if (app?.status !== 'connected' || !app.notify?.on.includes(kind)) return
+  if (app?.status !== 'connected' || !app.notify?.on.includes(switchOf(kind))) return
   await db.insert(jobs).values({ id: generateId('job'), organizationId, type: 'slack.notice', payload: { organizationId, agentId, kind, id } })
 }
 
@@ -41,6 +44,7 @@ export async function postNotice(db: DB, payload: { organizationId: string; agen
   const app = await findApp(db, organizationId, agentId)
   if (app?.status !== 'connected' || !app.notify) return
   if (kind === 'approvals') return postApproval(db, app, id)
+  if (kind === 'reviews') return postReview(db, app, id)
   const text = kind === 'email' ? await emailNews(db, organizationId, id) : await taskNews(db, organizationId, id)
   if (!text) return
   const { channel } = app.notify
@@ -52,6 +56,31 @@ async function emailNews(db: DB, organizationId: string, id: string): Promise<st
   if (!message) return null
   const unsure = message.trust === 'unverified' ? ' (sender not verified)' : ''
   return `New email from ${message.from}${unsure}\n${message.subject ?? '(no subject)'}`
+}
+
+const WARNINGS: Record<string, string> = {
+  hidden_text: 'it holds text a person would not see',
+  invisible_characters: 'it holds characters that do not show',
+  instructions: 'it holds text that addresses an AI and tells it what to do',
+  mixed_alphabets: 'it mixes alphabets inside words',
+  lookalike_sender: 'its sender looks like one this agent knows, without being it',
+  check_failed: 'it could not be checked in time',
+}
+export const inWords = (warnings: string[]) => warnings.map((warning) => WARNINGS[warning]).filter(Boolean).join(', and ')
+
+/** Says that mail was kept from the agent, and lets an approver release or drop it. */
+async function postReview(db: DB, app: SlackApp, id: string): Promise<void> {
+  const [message] = await db.select().from(inboxMessages).where(inOrganization(inboxMessages, app.organizationId, eq(inboxMessages.id, id))).limit(1)
+  if (!message || message.review !== 'pending') return
+  const [agent] = await db.select({ handle: agents.handle }).from(agents).where(inOrganization(agents, app.organizationId, eq(agents.id, app.agentId))).limit(1)
+  const unsure = message.trust === 'unverified' ? ' (sender not confirmed)' : ''
+  const text = message.text ?? ''
+  const blocks = [
+    plain(`Mail for ${agent?.handle ?? 'an agent'} was held, because ${inWords(message.warnings ?? []) || 'it looks suspicious'}.\nFrom: ${message.from}${unsure}\nSubject: ${(message.subject ?? '(no subject)').replace(/\s+/g, ' ')}`),
+    plain(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text),
+    { type: 'actions', elements: [button('Release to the agent', ACTIONS.release, id, 'primary'), button('Drop', ACTIONS.drop, id, 'danger')] },
+  ]
+  await withApp(db, app, (client) => client.chat.postMessage({ channel: app.notify!.channel, text: 'Mail for an agent was held for review', blocks, unfurl_links: false, unfurl_media: false }))
 }
 
 async function taskNews(db: DB, organizationId: string, id: string): Promise<string | null> {
@@ -123,6 +152,7 @@ interface Interaction {
   api_app_id?: string
   user?: { id?: string }
   channel?: { id?: string }
+  message?: { ts?: string }
   actions?: Array<{ action_id?: string; value?: string }>
 }
 
@@ -144,6 +174,28 @@ export async function handleInteraction(db: DB, config: Config, app: SlackApp, p
       : undefined
   if (!app.approvers?.some((approver) => approver.id === userId)) {
     await tell('You are not one of the approvers of this agent, so nothing was changed.')
+    return
+  }
+  if (action.action_id === ACTIONS.release || action.action_id === ACTIONS.drop) {
+    try {
+      // The mail has to be this agent's own
+      const [mailbox] = await db.select({ id: inboxes.id }).from(inboxes).where(inOrganization(inboxes, app.organizationId, eq(inboxes.agentId, app.agentId))).limit(1)
+      if (!mailbox) return
+      const by = `slack:${userId}`
+      const release = action.action_id === ACTIONS.release
+      if (release) await releaseMessage(db, app.organizationId, id, by, mailbox.id)
+      else await dropMessage(db, app.organizationId, id, by, mailbox.id)
+      const outcome = release ? 'Released to the agent' : 'Dropped. The agent never sees it'
+      const { channel, message } = payload
+      if (channel?.id && message?.ts) {
+        await withApp(db, app, (client) => client.chat.update({ channel: channel.id!, ts: message.ts!, text: outcome, blocks: [plain(outcome)] })).catch((err) => {
+          if (!slackError(err)) throw err
+        })
+      }
+    } catch (err) {
+      if (!(err instanceof AppError)) logError('A review in Slack failed', err)
+      await tell(err instanceof AppError ? err.message : 'That did not work. Nothing was changed.')
+    }
     return
   }
   try {

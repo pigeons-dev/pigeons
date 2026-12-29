@@ -109,7 +109,9 @@ export const agents = sqliteTable(
       .notNull()
       .default('active'),
     /** Who may write to the agent when no contact rule matches */
-    inboundPolicy: text('inbound_policy', { enum: ['allow', 'rules_only'] }).notNull().default('allow'),
+    inboundPolicy: text('inbound_policy', { enum: ['allow', 'verified_only', 'rules_only'] }).notNull().default('allow'),
+    /** What happens to mail that looks like an attempt to steer the agent: it is only labelled, or kept from the agent until an operator has looked */
+    inboundScreening: text('inbound_screening', { enum: ['label', 'hold'] }).notNull().default('label'),
     /** Who the agent may write to, with its own key, when no contact rule matches */
     outboundPolicy: text('outbound_policy', { enum: ['allow', 'approve_new', 'rules_only'] })
       .notNull()
@@ -261,6 +263,8 @@ export const approvalLinks = sqliteTable('approval_links', {
   ...owner(),
   tokenHash: text('token_hash').notNull().unique(),
   approvalIds: text('approval_ids', { mode: 'json' }).notNull().$type<string[]>(),
+  /** Inbound messages that are held for review, and can be released or dropped with the same link */
+  messageIds: text('message_ids', { mode: 'json' }).$type<string[]>(),
   sentTo: text('sent_to').notNull(),
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
@@ -336,6 +340,8 @@ export const apiKeys = sqliteTable('api_keys', {
   prefix: text('prefix').notNull(),
   hash: text('hash').notNull(),
   scopes: text('scopes', { mode: 'json' }).$type<string[]>(),
+  /** Reads, and changes nothing: every request other than GET is refused */
+  readOnly: integer('read_only', { mode: 'boolean' }).notNull().default(false),
   expiresAt: text('expires_at'),
   lastUsedAt: text('last_used_at'),
   ...timestamps(),
@@ -537,6 +543,16 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   automatic: integer('automatic', { mode: 'boolean' }).notNull().default(false),
   /** Stopped by a contact rule. Kept for the operator and never shown to the agent */
   blocked: integer('blocked', { mode: 'boolean' }).notNull().default(false),
+  /**
+   * Set for mail that screening kept from the agent: `pending` until an operator releases or drops it. While it is
+   * not released the message is `blocked` as well, so everything that hides blocked mail from an agent hides it too.
+   */
+  review: text('review', { enum: ['pending', 'released', 'dropped'] }),
+  reviewedAt: text('reviewed_at'),
+  reviewedBy: text('reviewed_by'),
+  reviewNotifiedAt: text('review_notified_at'),
+  /** The address the sending server gave (MAIL FROM). It can differ from `from`, which is what the message says about itself */
+  envelopeFrom: text('envelope_from'),
   /** What became of a message that was sent, as far as SES reported it */
   deliveryStatus: text('delivery_status', { enum: ['delivered', 'bounced', 'complained'] }),
   deliveryUpdatedAt: text('delivery_updated_at'),

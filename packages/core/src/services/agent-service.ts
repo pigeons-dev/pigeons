@@ -22,8 +22,11 @@ const RESERVED_HANDLES = new Set(['me'])
 
 /** What happens when no contact rule matches. See services/policy.ts */
 export interface AgentPolicy {
-  inbound?: 'allow' | 'rules_only'
+  /** `verified_only` keeps mail whose sender nobody could confirm from the agent, `rules_only` everything no rule allows */
+  inbound?: 'allow' | 'verified_only' | 'rules_only'
   outbound?: 'allow' | 'approve_new' | 'rules_only'
+  /** Mail that looks like an attempt to steer the agent is only labelled, or held until an operator has looked at it */
+  screening?: 'label' | 'hold'
 }
 
 export interface CreateAgentInput {
@@ -52,11 +55,11 @@ export interface UpdateAgentInput {
 }
 
 function present(agent: AgentRow, mailbox: Mailbox | undefined) {
-  const { inboundPolicy, outboundPolicy, limits, a2aEnabled: _a2aEnabled, ...rest } = agent
+  const { inboundPolicy, outboundPolicy, inboundScreening, limits, a2aEnabled: _a2aEnabled, ...rest } = agent
   return {
     ...rest,
     labels: agent.labels ?? [],
-    policy: { inbound: inboundPolicy, outbound: outboundPolicy },
+    policy: { inbound: inboundPolicy, outbound: outboundPolicy, screening: inboundScreening },
     limits: { ...DEFAULT_LIMITS, ...limits },
     email: mailbox ? { address: mailbox.emailAddress, inboxId: mailbox.id } : null,
   }
@@ -159,6 +162,7 @@ export async function createAgent(db: DB, config: Config, organizationId: string
     limits: input.limits ?? null,
     ...(input.policy?.inbound ? { inboundPolicy: input.policy.inbound } : {}),
     ...(input.policy?.outbound ? { outboundPolicy: input.policy.outbound } : {}),
+    ...(input.policy?.screening ? { inboundScreening: input.policy.screening } : {}),
   })
 
   try {
@@ -241,6 +245,7 @@ export async function updateAgent(
   if (input.status !== undefined) updates.status = input.status
   if (input.policy?.inbound) updates.inboundPolicy = input.policy.inbound
   if (input.policy?.outbound) updates.outboundPolicy = input.policy.outbound
+  if (input.policy?.screening) updates.inboundScreening = input.policy.screening
   if (input.limits !== undefined) updates.limits = input.limits && { ...agent.limits, ...input.limits }
 
   let addMailbox = false

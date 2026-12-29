@@ -28,6 +28,8 @@ export const WEBHOOK_EVENTS = [
   'message.canceled',
   'message.expired',
   'message.blocked',
+  'message.review',
+  'message.released',
   'thread.limit_reached',
   'task.received',
   'task.updated',
@@ -52,7 +54,7 @@ export const WEBHOOK_EVENTS = [
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
 
 /** Blocked mail is for the operator, so a webhook that belongs to one agent does not hear about it. */
-const OPERATOR_ONLY = new Set<string>(['message.blocked'])
+const OPERATOR_ONLY = new Set<string>(['message.blocked', 'message.review'])
 
 export interface CreateWebhookInput {
   url: string

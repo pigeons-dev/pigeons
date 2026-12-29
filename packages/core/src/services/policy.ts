@@ -1,6 +1,7 @@
-import { eq, gte, inArray, isNull, lt, or, sql, type Column, type InferSelectModel, type SQL } from 'drizzle-orm'
+import { desc, eq, gte, inArray, isNull, lt, or, sql, type Column, type InferSelectModel, type SQL } from 'drizzle-orm'
 import {
   contactRules,
+  domains,
   inboxMessages,
   type AgentLimits,
   type agents,
@@ -200,7 +201,37 @@ export async function judgeInbound(
 
   if (rule?.action === 'block') return { trust, blocked: true }
   // An allow rule only counts for a sender that was confirmed, or anyone could write that address in From
-  return { trust, blocked: agent.inboundPolicy === 'rules_only' && trust !== 'allowed' }
+  if (agent.inboundPolicy === 'rules_only') return { trust, blocked: trust !== 'allowed' }
+  // Mail whose sender nobody could confirm is the operator's to look at, not the agent's
+  return { trust, blocked: agent.inboundPolicy === 'verified_only' && trust === 'unverified' }
+}
+
+/**
+ * The domains an agent knows: those of its organization, those its rules allow, and those it wrote to lately. A
+ * sender on a domain that looks like one of them, without being it, is worth a warning.
+ */
+export async function knownDomains(db: DB, agent: Agent, inboxId: string): Promise<string[]> {
+  const { organizationId } = agent
+  const own = await db.select({ domain: domains.domain }).from(domains).where(inOrganization(domains, organizationId))
+  const allowed = await db
+    .select({ match: contactRules.match })
+    .from(contactRules)
+    .where(
+      inOrganization(
+        contactRules,
+        organizationId,
+        eq(contactRules.action, 'allow'),
+        inArray(contactRules.matchType, ['address', 'domain']),
+        or(isNull(contactRules.agentId), eq(contactRules.agentId, agent.id)),
+      ),
+    )
+  const written = await db
+    .select({ to: inboxMessages.to })
+    .from(inboxMessages)
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.direction, 'outbound')))
+    .orderBy(desc(inboxMessages.createdAt))
+    .limit(200)
+  return [...new Set([...own.map((row) => row.domain), ...allowed.map((row) => domainOf(row.match)), ...written.flatMap((row) => row.to.map(domainOf))])]
 }
 
 export type OutboundVerdict =

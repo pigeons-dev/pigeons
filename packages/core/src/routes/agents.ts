@@ -27,8 +27,9 @@ const fields = {
 }
 
 const policy = z.object({
-  inbound: z.enum(['allow', 'rules_only']).optional(),
+  inbound: z.enum(['allow', 'verified_only', 'rules_only']).optional(),
   outbound: z.enum(['allow', 'approve_new', 'rules_only']).optional(),
+  screening: z.enum(['label', 'hold']).optional(),
 })
 const limit = z.number().int().min(0).max(100_000).optional()
 const limits = z.object({ perRecipientPerHour: limit, newRecipientsPerDay: limit, turnsPerThreadPerHour: limit,

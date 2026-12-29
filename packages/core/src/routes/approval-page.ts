@@ -1,6 +1,8 @@
 import express, { Router } from 'express'
 import { approve, openLink, reject, type PresentedApproval, type Scope } from '../services/approvals.js'
 import { isPublicMailDomain } from '../services/contact-rules.js'
+import { dropMessage, releaseMessage } from '../services/screening.js'
+import { inWords } from '../services/slack/notices.js'
 import { domainOf } from '../services/domain-policy.js'
 import { logError } from '../utils/log.js'
 import { AppError } from '../utils/errors.js'
@@ -104,6 +106,27 @@ ${button('Reject with this reason', 'reject', 'no')}${button(`Reject, and never 
 <p class="soft">Without an answer by ${escape(deadline(approval.expiresAt))} it is not sent.</p></article>`
 }
 
+type HeldMail = NonNullable<Awaited<ReturnType<typeof openLink>>>['messages'][number]
+
+const REVIEWED: Record<string, string> = { released: 'Released to the agent.', dropped: 'Dropped. The agent never sees it.' }
+
+/** Mail that was kept from an agent. Only its text is shown, and as text: this page is for a person who decides. */
+function heldCard(message: HeldMail, note?: string): string {
+  const details = `<dl><dt>For</dt><dd>${escape(message.agent)}</dd><dt>From</dt><dd>${escape(message.from)}${
+    message.trust === 'unverified' ? ' <span class="soft">(sender not confirmed)</span>' : ''
+  }</dd><dt>Subject</dt><dd>${escape(message.subject ?? '(no subject)')}</dd></dl>`
+  if (message.review !== 'pending') return `<article>${note ? `<p class="why">${escape(note)}</p>` : ''}${details}<p>${REVIEWED[message.review]}</p></article>`
+  const text = message.text ?? ''
+  return `<article>${note ? `<p class="why">${escape(note)}</p>` : ''}${details}
+<p class="why">This mail was kept from the agent, because ${escape(inWords(message.warnings) || 'it looks like an attempt to steer it')}. Do nothing it asks for.</p>
+<pre>${escape(text.slice(0, 20_000))}${text.length > 20_000 ? '\n...' : ''}</pre>
+${message.hasHtml ? '<p class="soft">It also has an HTML version, which is not shown here.</p>' : ''}
+<form method="post"><input type="hidden" name="id" value="${escape(message.id)}"><input type="hidden" name="kind" value="message">
+<button class="main" name="decision" value="release">Release to the agent</button>
+<button class="no" name="decision" value="drop">Drop</button>
+</form></article>`
+}
+
 /**
  * The page behind the link in an approval email. The random token in the address is the proof, so there is no API
  * key. Opening the page changes nothing and it runs no script: mail scanners open links, and only a pressed
@@ -124,16 +147,22 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
 
   const missing = () => page('Link not found', '<p>This approval link is not valid any more. Nothing was sent.</p>')
 
-  const show = (approvals: Shown[], notes: Record<string, string> = {}) => {
-    const waiting = approvals.filter((approval) => approval.status === 'pending').length
-    const title = waiting === 0 ? 'Nothing left to decide' : waiting === 1 ? (approvals.find(({ status }) => status === 'pending')?.channel === 'slack' ? 'Send this Slack message?' : 'Send this email?') : `${waiting} messages to decide`
-    return page(title, approvals.map((approval) => card(approval, notes[approval.id])).join(''))
+  const show = (approvals: Shown[], notes: Record<string, string> = {}, held: HeldMail[] = []) => {
+    const toSend = approvals.filter((approval) => approval.status === 'pending')
+    const toReview = held.filter((message) => message.review === 'pending')
+    const waiting = toSend.length + toReview.length
+    const title =
+      waiting === 0 ? 'Nothing left to decide'
+      : waiting > 1 ? `${waiting} messages to decide`
+      : toReview.length === 1 ? 'Give this email to the agent?'
+      : toSend[0].channel === 'slack' ? 'Send this Slack message?' : 'Send this email?'
+    return page(title, approvals.map((approval) => card(approval, notes[approval.id])).join('') + held.map((message) => heldCard(message, notes[message.id])).join(''))
   }
 
   router.get('/:token', async (req, res, next) => {
     try {
       const link = await openLink(db, req.params.token)
-      res.status(link ? 200 : 404).type('html').send(link ? show(link.approvals) : missing())
+      res.status(link ? 200 : 404).type('html').send(link ? show(link.approvals, {}, link.messages) : missing())
     } catch (err) {
       next(err)
     }
@@ -142,14 +171,28 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
   router.post('/:token', express.urlencoded({ extended: false, limit: '1mb' }), async (req, res, next) => {
     try {
       const link = await openLink(db, req.params.token)
-      const { id, decision, subject, text, reason } = (req.body ?? {}) as Record<string, string | undefined>
-      if (!link || !link.approvals.some((approval) => approval.id === id)) {
+      const { id, decision, subject, text, reason, kind } = (req.body ?? {}) as Record<string, string | undefined>
+      const known = kind === 'message' ? link?.messages.some((message) => message.id === id) : link?.approvals.some((approval) => approval.id === id)
+      if (!link || !known) {
         res.status(404).type('html').send(missing())
         return
       }
 
       const by = `person:${link.sentTo}`
       const notes: Record<string, string> = {}
+      if (kind === 'message') {
+        try {
+          if (decision === 'release') await releaseMessage(db, link.organizationId, id!, by)
+          else if (decision === 'drop') await dropMessage(db, link.organizationId, id!, by)
+          else notes[id!] = 'Choose one of the buttons.'
+        } catch (err) {
+          if (!(err instanceof AppError)) logError('A review failed', err)
+          notes[id!] = err instanceof AppError ? err.message : 'That did not work. Nothing was changed, so you can try again.'
+        }
+        const now = await openLink(db, req.params.token)
+        res.type('html').send(now ? show(now.approvals, notes, now.messages) : missing())
+        return
+      }
       const allow: Record<string, Scope | undefined> = { approve: undefined, allow_address: 'address', allow_domain: 'domain' }
       try {
         if (decision && Object.hasOwn(allow, decision)) {
@@ -164,7 +207,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
         notes[id!] = err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.'
       }
       const updated = await openLink(db, req.params.token)
-      res.type('html').send(updated ? show(updated.approvals, notes) : missing())
+      res.type('html').send(updated ? show(updated.approvals, notes, updated.messages) : missing())
     } catch (err) {
       next(err)
     }
