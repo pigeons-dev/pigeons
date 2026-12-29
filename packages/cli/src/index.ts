@@ -26,7 +26,10 @@ import { sequencesCommand } from './commands/sequences.js'
 import { topicsCommand } from './commands/topics.js'
 import { statusCommand } from './commands/status.js'
 import { settingsCommand } from './commands/settings.js'
+import { protectTerminal } from './terminal.js'
 import { setupCommand } from './commands/setup.js'
+
+protectTerminal()
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
