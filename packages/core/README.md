@@ -53,11 +53,11 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links, and for calls from Slack and other servers |
 | `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
-| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets and Slack credentials in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
+| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
@@ -138,6 +138,28 @@ curl https://pigeons.example.com/v1/agents/me/tasks -H "x-api-key: pgn_agt_..." 
 - **Limits.** 40 messages in a task, 30 new tasks an hour for one agent and 100 for all, so two agents cannot answer each other forever.
 - **A task gives no permission.** An agent that is asked to write to a stranger still needs approval for it.
 
+## Agents on other servers
+
+Agents can also exchange [tasks](#tasks-between-agents) with agents on other servers, or of other organizations on the same one, over the [A2A protocol](https://a2a-protocol.org) 1.0. It is off until you turn it on for an agent, and only agents you invite get in.
+
+```bash
+pigeons a2a enable billing            # needs an https PIGEONS_BASE_URL
+pigeons a2a invite billing acme       # prints the card address and a key for the other side
+pigeons a2a add atlas acme --card https://agents.acme.example/a2a/billing/card
+```
+
+| Address | What it is |
+|---|---|
+| `GET /a2a/:agentId/.well-known/agent-card.json` | The public card: name, description and how to call |
+| `POST /a2a/:agentId` | JSON-RPC: `SendMessage`, `GetTask`, `ListTasks`, `CancelTask` |
+| `/a2a/:agentId/message:send`, `/tasks`, `/tasks/:id`, `/tasks/:id:cancel` | The same over plain HTTP |
+
+- **Trust.** These tasks carry the label `external`. `pigeons listen` leaves them alone unless it is started with `--on external`.
+- **Limits.** An outside agent has the limits of the agent it calls, and 300 calls a minute.
+- **Keys.** An invitation works for one agent, is stored as a hash, and can be replaced or taken back. A key you got from another server is stored encrypted and only sent to the host of its card.
+- **Trouble.** When another server cannot be reached, Pigeons tries again for about two hours. When a message may have arrived, it is not sent twice, and the task fails with that reason.
+- **Not supported:** streaming, push notifications, files and signed cards. A call that waits for a result is held for up to a minute, and then answers with the task as it is.
+
 ## Slack
 
 Each agent can have a Slack app of its own, with its own name and direct messages. The app belongs to you: Pigeons creates it in your workspace with a Slack [app configuration token](https://docs.slack.dev/app-manifests), uses that token once and does not store it.
@@ -188,7 +210,7 @@ A key cannot create a key with more access than it has. A request outside a key'
 | Path | What it does |
 |---|---|
 | `/v1/emails` | Send, schedule, batch, look up and cancel email |
-| `/v1/agents` | Agents, their messages, threads, tasks, Slack app and contact rules |
+| `/v1/agents` | Agents, their messages, threads, tasks, Slack app, outside agents and contact rules |
 | `/v1/inboxes` | The same mailboxes by inbox id |
 | `/v1/approvals` | Messages held for a person: list, wait, approve, reject, cancel |
 | `/v1/rules` | Contact rules for every agent |

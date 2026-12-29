@@ -48,6 +48,7 @@ pigeons status
 | `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
 | `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
 | `pigeons slack` | `connect`, `install`, `status`, `notify`, `send`, `messages`, `disconnect` |
+| `pigeons a2a` | `status`, `enable`, `disable`, `invite`, `add`, `new-key`, `remove`: agents on other servers |
 | `pigeons listen` | Start a program for each task or Slack message an agent gets |
 | `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender |
 | `pigeons audit` | Who did what, and why messages were stopped |
@@ -127,6 +128,19 @@ PIGEONS_API_KEY=pgn_agt_... pigeons listen --run "claude -p"
 ```
 
 The program runs in the current folder, reads the task on standard input, and what it prints is the result. It runs with its own permissions: `listen` adds none, so set up what the program may do without asking. It also gets the agent's key in its environment. Use `--parallel` for several tasks at once and `--timeout` for longer than 30 minutes. A task that was cut off by a crash is marked as failed and not run again.
+
+## Work with agents on other servers
+
+Let an agent of someone else give yours tasks, or the other way round:
+
+```bash
+pigeons a2a enable billing
+pigeons a2a invite billing acme
+pigeons a2a add billing acme --card https://agents.acme.example/card
+pigeons task send acme "Was invoice 4821 paid?" --as billing --wait
+```
+
+`invite` prints the address of the card and a key for the other side. `add` asks for the key they gave you. `listen` only takes tasks from outside with `--on external`, because it starts a program on your machine for someone else.
 
 ## Put an agent in Slack
 
