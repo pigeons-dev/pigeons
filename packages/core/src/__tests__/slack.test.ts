@@ -395,6 +395,31 @@ describe('approvals and news in Slack', () => {
     expect(posts().map(actions)).toEqual([['pigeons_reject'], ['pigeons_reject']])
   })
 
+  it('can also be decided with the link in the approval email', async () => {
+    const bot = await connected()
+    // Everything that waits goes into one email, so what earlier tests left is closed first
+    await server.db.update(schema.approvals).set({ status: 'canceled' })
+    await admin('PATCH', '/organization', { approverEmail: 'boss@example.com' })
+    try {
+      expect((await bot.send('C0SHARED', 'Our <b>plans</b>')).status).toBe(202)
+      await work()
+      const mail = JSON.stringify(ses.sent.at(-1))
+      expect(mail).toContain('a Slack message')
+      const link = `${server.url}${mail.match(/\/v1\/a\/[\w-]+/)![0]}`
+      const page = await fetch(link).then((res) => res.text())
+      expect(page).toContain('Send this Slack message?')
+      expect(page).toContain('#shared')
+      expect(page).toContain('Our &lt;b&gt;plans&lt;/b&gt;')
+      for (const absent of ['Subject', 'allow_domain', 'undefined']) expect(page).not.toContain(absent)
+      const [{ id }] = (await admin('GET', `/approvals?agent=${bot.handle}`)).data.data
+      const done = await fetch(link, { method: 'POST', body: new URLSearchParams({ id, decision: 'allow_address' }) }).then((res) => res.text())
+      expect(done).toContain('Approved and sent')
+      expect(posts().at(-1)).toMatchObject({ channel: 'C0SHARED' })
+    } finally {
+      await admin('PATCH', '/organization', { approverEmail: null })
+    }
+  })
+
   it('shows a decision that was made elsewhere', async () => {
     const bot = await connected()
     await news(bot, ['approvals'])
