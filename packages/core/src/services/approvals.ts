@@ -22,10 +22,19 @@ export const MAX_WAIT_HOURS = 72
 /** Messages held within this time of the last email are gathered into the next one */
 const GATHER_MS = 10 * 60 * 1000
 
-/** Silence never means yes: once the time is up, a pending approval counts as expired, whatever the row says. */
+/** How long an approved message can take to send. After that, sending was cut short, such as by a restart */
+const SENDING_MS = 5 * 60 * 1000
+
+/**
+ * Silence never means yes: once the time is up, a pending approval counts as expired, whatever the row says.
+ * And "approved" means sent: while the message is on its way there is no outcome yet, since sending can still fail.
+ */
 function present(approval: Approval) {
-  const expired = approval.status === 'pending' && approval.expiresAt <= new Date().toISOString()
   const { notifiedAt: _notifiedAt, ...rest } = approval
+  const sending =
+    approval.status === 'approved' && !approval.messageId && Date.now() - new Date(approval.decidedAt!).getTime() < SENDING_MS
+  if (sending) return { ...rest, status: 'pending' as const, decidedAt: null, decidedBy: null }
+  const expired = approval.status === 'pending' && approval.expiresAt <= new Date().toISOString()
   return { ...rest, status: expired ? ('expired' as const) : approval.status }
 }
 
@@ -146,8 +155,8 @@ async function settle(
     .where(inOrganization(approvals, organizationId, eq(approvals.id, id), eq(approvals.status, 'pending'), gt(approvals.expiresAt, now)))
     .returning()
   if (claimed.length > 0) return claimed[0]
-  const { status } = present(await find(db, organizationId, id))
-  throw new ConflictError(`This approval is already ${status}`, 'approval_closed')
+  const { status } = await find(db, organizationId, id)
+  throw new ConflictError(`This approval is already ${status === 'pending' ? 'expired' : status}`, 'approval_closed')
 }
 
 export type Scope = 'address' | 'domain'
@@ -183,24 +192,28 @@ export async function approve(
     (['subject', 'text', 'html'] as const).filter((field) => decision[field] !== undefined).map((field) => [field, decision[field]]),
   )
   const message = { ...approval.message, ...edits }
+  let messageId: string
   try {
     const result = await sendInboxMessage(db, config, organizationId, approval.inboxId, message, {
       actor: decision.by, asAgent: true, approved: true,
     })
     if (result.held) throw new Error('An approved message was held again')
-    await db
-      .update(approvals)
-      .set({ messageId: result.message.id, message })
-      .where(inOrganization(approvals, organizationId, eq(approvals.id, id)))
+    messageId = result.message.id
   } catch (err) {
     // Nothing was sent, so the person can try again once the cause is fixed
     await db
       .update(approvals)
       .set({ status: 'pending', decidedAt: null, decidedBy: null })
-      .where(inOrganization(approvals, organizationId, eq(approvals.id, id), isNull(approvals.messageId)))
+      .where(inOrganization(approvals, organizationId, eq(approvals.id, id)))
     throw err
   }
-  if (decision.allow) await remember(db, approval, 'allow', decision.allow, decision.by)
+  // From here on it was sent, so whatever fails, the approval never opens again. The message id comes last: it tells
+  // a waiting agent that all is done, and its next message to the same person then finds the new rule.
+  try {
+    if (decision.allow) await remember(db, approval, 'allow', decision.allow, decision.by)
+  } finally {
+    await db.update(approvals).set({ messageId, message }).where(inOrganization(approvals, organizationId, eq(approvals.id, id)))
+  }
   return finish(db, organizationId, id, 'message.approved', decision.by, { edited: Object.keys(edits), allowed: decision.allow })
 }
 

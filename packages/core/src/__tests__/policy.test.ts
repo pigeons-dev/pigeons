@@ -233,6 +233,28 @@ describe('a decision', () => {
     expect((await waiting).data.status).toBe('approved')
   })
 
+  it('reaches a waiting agent only once the message is sent and the contact is remembered', async () => {
+    const bot = await agent()
+    const held = await bot.send('slow@other.example')
+    const at = `/approvals/${held.data.approvalId}`
+    let release: undefined | (() => void)
+    ses.beforeSend = () => new Promise((resolve) => (release = resolve))
+    try {
+      const waiting = bot.call('GET', `${at}?wait=5`)
+      const deciding = admin('POST', `${at}/approve`, { allow: 'address' })
+      await vi.waitFor(() => expect(release).toBeDefined())
+      expect((await bot.call('GET', at)).data).toMatchObject({ status: 'pending', decidedBy: null })
+      expect((await admin('POST', `${at}/reject`)).status).toBe(409)
+      release!()
+      expect((await waiting).data).toMatchObject({ status: 'approved', messageId: expect.any(String) })
+      ses.beforeSend = undefined
+      expect((await bot.send('slow@other.example', { subject: 'Another' })).status).toBe(201)
+      expect((await deciding).status).toBe(200)
+    } finally {
+      ses.beforeSend = undefined
+    }
+  })
+
   it('that fails to send leaves the message waiting', async () => {
     const bot = await agent()
     const held = await bot.send('retry@other.example')

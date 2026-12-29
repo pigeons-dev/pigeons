@@ -1,7 +1,12 @@
 // Kept apart from the server helper: the server imports SES, so a mock that imported the server would never load.
 
 /** Stands in for SES: remembers which domains exist, and records what was sent. */
-export const ses = { identities: new Set<string>(), sent: [] as any[] }
+export const ses = {
+  identities: new Set<string>(),
+  sent: [] as any[],
+  /** Runs before each send, so a test can slow it down or make it fail */
+  beforeSend: undefined as undefined | (() => Promise<void>),
+}
 
 export function mockSes() {
   const named = (name: string) => Object.assign(new Error(name), { name })
@@ -14,6 +19,7 @@ export function mockSes() {
     SESv2Client: class {
       async send({ kind, input }: { kind: string; input: any }) {
         if (kind === 'send') {
+          await ses.beforeSend?.()
           ses.sent.push(input)
           return { MessageId: `ses-${ses.sent.length}` }
         }

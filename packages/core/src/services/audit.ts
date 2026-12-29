@@ -15,8 +15,16 @@ export interface AuditEntry {
   detail?: Record<string, unknown>
 }
 
+let last = 0
+
+/** Every entry gets its own millisecond, so the log always reads in the order things happened. */
+function nextTime(): string {
+  last = Math.max(Date.now(), last + 1)
+  return new Date(last).toISOString()
+}
+
 export async function audit(db: DB, organizationId: string, entry: AuditEntry): Promise<void> {
-  await db.insert(auditLog).values({ id: generateId('auditEntry'), organizationId, ...entry })
+  await db.insert(auditLog).values({ id: generateId('auditEntry'), organizationId, createdAt: nextTime(), ...entry })
 }
 
 export async function listAudit(
