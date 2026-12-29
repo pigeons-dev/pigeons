@@ -68,6 +68,10 @@ function card(approval: Shown, note?: string): string {
       ? `People outside your workspace can read ${escape(people.join(', '))}.`
       : approval.why === 'sender_check_failed'
       ? `Mail from ${escape(people.join(', '))} failed its sender check, so the address may be forged and this reply may reach someone who never wrote.`
+      : approval.why === 'secret_found'
+      ? 'This message seems to hold a password or a key. Check that it is meant to be sent.'
+      : approval.why === 'data_in_link'
+      ? 'A link or a picture in this message carries a long piece of data in its address. Opening the mail would send that data to the server behind the address.'
       : approval.why === 'sender_not_confirmed'
       ? `Nobody could confirm that the mail from ${escape(people.join(', '))} really came from there. If the address was forged, this reply reaches someone who never wrote.`
       : `This agent has not talked to ${escape(people.join(', '))} before.`

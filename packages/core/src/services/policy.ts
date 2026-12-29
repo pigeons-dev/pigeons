@@ -8,6 +8,7 @@ import {
 } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { domainAndParents, domainOf } from './domain-policy.js'
+import { outboundFinding, type OutboundFinding } from './outbound-checks.js'
 import type { DB } from '../db/index.js'
 
 type Agent = InferSelectModel<typeof agents>
@@ -205,7 +206,7 @@ export async function judgeInbound(
 export type OutboundVerdict =
   | { kind: 'send' }
   | { kind: 'refuse'; code: string; message: string; status: 403 | 409 | 429 }
-  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed' | 'sender_not_confirmed' | 'outside_workspace'; recipients: string[] }
+  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed' | 'sender_not_confirmed' | 'outside_workspace' | OutboundFinding; recipients: string[] }
 
 const HOUR = 60 * 60 * 1000
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
@@ -247,6 +248,10 @@ export async function judgeOutbound(
   const { writtenTo, wroteFirst } = await knownAmong(db, organizationId, inboxId, recipients)
   const limited = await overLimit(db, agent, inboxId, recipients, writtenTo, message)
   if (limited) return limited
+
+  // Whoever it goes to, and whatever the policy: a credential or a link full of data leaves only when a person agrees
+  const finding = outboundFinding(message)
+  if (finding) return { kind: 'hold', why: finding, recipients }
 
   if (agent.outboundPolicy === 'approve_new') {
     const unknown = unlisted.filter((address) => !writtenTo.has(address) && !wroteFirst.has(address))

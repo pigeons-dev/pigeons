@@ -146,7 +146,7 @@ export const approvals = sqliteTable('approvals', {
   inboxId: text('inbox_id'),
   status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'canceled'] }).notNull().default('pending'),
   /** Why it was held */
-  why: text('why', { enum: ['new_recipient', 'sender_check_failed', 'sender_not_confirmed', 'outside_workspace'] }).notNull(),
+  why: text('why', { enum: ['new_recipient', 'sender_check_failed', 'sender_not_confirmed', 'outside_workspace', 'secret_found', 'data_in_link'] }).notNull(),
   /** The addresses, or the Slack channel or person, it was held for */
   recipients: text('recipients', { mode: 'json' }).notNull().$type<string[]>(),
   /** The agent's own explanation */

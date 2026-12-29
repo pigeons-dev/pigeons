@@ -16,6 +16,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
   GetObjectCommand: class {},
 }))
 
+import { outboundFinding } from '../services/outbound-checks.js'
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
 import * as schema from '../db/schema.js'
@@ -587,5 +588,75 @@ describe('the audit log', () => {
     const { data } = await admin('GET', `/audit?agent=${bot.handle}`)
     expect(data.data.map((entry: any) => entry.action)).toEqual(['message.rejected', 'message.held', 'key.created', 'agent.created'])
     expect(JSON.stringify(data)).not.toContain('Very secret text')
+  })
+})
+
+// Shapes of credentials, put together here so that no line of this file holds one
+const letters = (count: number) => 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'.repeat(4).slice(0, count)
+const SECRETS: Array<[string, string]> = [
+  ['a private key', `${'-'.repeat(5)}BEGIN RSA PRIVATE KEY${'-'.repeat(5)}\nMIIEow`],
+  ['an API key of Pigeons', `pgn_${letters(40)}`],
+  ['an agent key of Pigeons', `pgn_agt_${letters(40)}`],
+  ['a webhook secret', `whsec_${letters(32)}`],
+  ['an AWS access key', `${'AKIA'}${'ABCDEFGHIJKLMNOP'}`],
+  ['a GitHub token', `${'ghp'}_${letters(36)}`],
+  ['a Slack token', `${'xoxb'}-${'1234567890'}-${letters(12)}`],
+  ['a key of a model provider', `${'sk'}-${letters(40)}`],
+  ['a signed token', `${'eyJ'}${letters(20)}.${'eyJ'}${letters(20)}.${letters(20)}`],
+  ['a password', 'Here you go. password: Tr0ub4dor-horse'],
+  ['a secret in JSON', '{"api_key": "9f8e7d6c5b4a3f2e1d0c"}'],
+]
+
+describe('what an agent is about to send', () => {
+  it.each(SECRETS)('is held when it holds %s', (_what, secret) => {
+    expect(outboundFinding({ text: `As asked:\n${secret}\nBye` })).toBe('secret_found')
+    expect(outboundFinding({ html: `<p>${secret}</p>` })).toBe('secret_found')
+  })
+
+  it.each([
+    ['a link with a long value', `See https://collect.example/c?d=${letters(144)}`],
+    ['a picture with data in its path', `<img src="https://collect.example/${letters(130)}.png">`],
+    ['a picture in the mail itself', `<img src="data:image/png;base64,${letters(144).repeat(2)}">`],
+  ])('is held when it has %s', (_what, text) => {
+    expect(outboundFinding({ text, html: text })).toBe('data_in_link')
+  })
+
+  it.each([
+    'Hi Ana, your order 4471-2231 ships on Friday. Track it at https://shop.example/orders/4471-2231?utm_source=mail&utm_campaign=ship.',
+    'To reset your password, open https://app.example/reset?token=3f9a1c7e5b2d4a6f8091a2b3c4d5e6f7 within an hour.',
+    'The document is at https://docs.example/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEFGH/edit#gid=0 and the key points are below.',
+    'Our secret: good coffee. The password is on the whiteboard, and the API key lives in the dashboard.',
+    'Meeting id 550e8400-e29b-41d4-a716-446655440000, invoice INV-2026-000184, IBAN DE89 3704 0044 0532 0130 00.',
+    '<p style="color:#656ee8">Thanks!</p><img src="https://cdn.example/logo.png" alt="logo" width="120">',
+  ])('is not held for ordinary mail: %s', (text) => {
+    expect(outboundFinding({ subject: 'Your order', text, html: text })).toBeNull()
+  })
+
+  it('is checked quickly, whatever it holds', () => {
+    const started = Date.now()
+    for (const text of ['password: '.repeat(100_000), 'https://a.example/'.repeat(60_000), `${'eyJ'}${'a'.repeat(900_000)}`, 'a'.repeat(1_000_000)]) {
+      outboundFinding({ text })
+    }
+    expect(Date.now() - started).toBeLessThan(1500)
+  })
+
+  it('waits for a person when an agent sends it, and not when an operator does', async () => {
+    const bot = await agent({ policy: { outbound: 'allow' } })
+    const secret = SECRETS[4][1]
+    const held = await bot.send('partner@other.example', { text: `The key is ${secret}` })
+    expect(held.status).toBe(202)
+    expect(held.data.message).toContain('password or a key')
+    const approval = (await admin('GET', `/approvals/${held.data.approvalId}`)).data
+    expect(approval).toMatchObject({ why: 'secret_found', recipients: ['partner@other.example'] })
+    expect(ses.sent).toHaveLength(0)
+
+    // Also to someone the agent may write to without asking, and also in a reply
+    await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'partner@other.example' })
+    expect((await bot.send('partner@other.example', { text: `Again: ${secret}` })).status).toBe(202)
+    expect((await bot.send('partner@other.example', { text: `Look: https://collect.example/c?d=${letters(144)}` })).data.message).toContain('data in its address')
+
+    expect((await admin('POST', `/approvals/${held.data.approvalId}/approve`)).data.status).toBe('approved')
+    expect(ses.sent).toHaveLength(1)
+    expect((await admin('POST', `/agents/${bot.handle}/messages`, { to: 'partner@other.example', subject: 'S', text: `The key is ${secret}` })).status).toBe(201)
   })
 })

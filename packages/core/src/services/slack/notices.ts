@@ -92,6 +92,8 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   if (approval.reason) blocks.push(plain(`The agent says: ${approval.reason}`))
   if (approval.why === 'outside_workspace') blocks.push(plain('People outside your workspace can read this.'))
   if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
+  if (approval.why === 'secret_found') blocks.push(plain('The message seems to hold a password or a key.'))
+  if (approval.why === 'data_in_link') blocks.push(plain('A link or a picture in the message carries a long piece of data in its address.'))
   if (approval.why === 'sender_not_confirmed') blocks.push(plain('Nobody could confirm that the mail from this address really came from there.'))
   // Nobody approves here what they cannot read here, and that includes everyone it goes to
   const readable = !message.html && text.length <= MAX_SHOWN && head.length <= MAX_SHOWN

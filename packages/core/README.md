@@ -93,7 +93,7 @@ An inbox is the mailbox of an agent. The `/v1/inboxes` endpoints keep working, a
 
 ## Approvals and contact rules
 
-An agent key can answer anyone who wrote to the agent, as long as the sender of that mail was confirmed (DMARC, or SPF for exactly the domain in From). Its first message to someone new is held until a person approves it. The request answers `202` with `{ "status": "held", "approvalId": "apr_..." }`, and nothing is sent.
+An agent key can answer anyone who wrote to the agent, as long as the sender of that mail was confirmed (DMARC, or SPF for exactly the domain in From). Its first message to someone new is held until a person approves it, and so is any message that seems to hold a password or a key, or a link with data packed into its address. The request answers `202` with `{ "status": "held", "approvalId": "apr_..." }`, and nothing is sent.
 
 ```bash
 # Get an email with a link to each decision. The link needs PIGEONS_BASE_URL

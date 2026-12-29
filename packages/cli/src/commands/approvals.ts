@@ -7,7 +7,7 @@ export interface Approval {
   id: string
   agentId: string
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'canceled'
-  why: 'new_recipient' | 'sender_check_failed' | 'sender_not_confirmed' | 'outside_workspace'
+  why: 'new_recipient' | 'sender_check_failed' | 'sender_not_confirmed' | 'outside_workspace' | 'secret_found' | 'data_in_link'
   recipients: string[]
   reason: string | null
   channel: 'email' | 'slack'
@@ -78,7 +78,7 @@ approvalsCommand
       if (message.cc?.length) console.log(`Cc:       ${message.cc.join(', ')}`)
       if (approval.channel === 'email') console.log(`Subject:  ${message.subject ?? ''}`)
       console.log(
-        `Held:     ${{ new_recipient: 'the agent has not talked to', sender_check_failed: 'the sender check failed for', sender_not_confirmed: 'nobody could confirm the sender', outside_workspace: 'people outside your workspace can read' }[approval.why]} ${approval.channel === 'slack' ? toOf(approval) : approval.recipients.join(', ')}`,
+        `Held:     ${{ new_recipient: 'the agent has not talked to', sender_check_failed: 'the sender check failed for', sender_not_confirmed: 'nobody could confirm the sender', secret_found: 'it seems to hold a password or a key, and goes to', data_in_link: 'a link in it carries data in its address, and it goes to', outside_workspace: 'people outside your workspace can read' }[approval.why]} ${approval.channel === 'slack' ? toOf(approval) : approval.recipients.join(', ')}`,
       )
       if (approval.reason) console.log(`Agent:    ${approval.reason}`)
       if (approval.decisionReason) console.log(`Reason:   ${approval.decisionReason}`)
