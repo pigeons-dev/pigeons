@@ -30,6 +30,7 @@ import * as schema from '../db/schema.js'
 import { WEBHOOK_EVENTS, signStandardWebhook } from '../services/webhook-service.js'
 import { receiveEvent } from '../services/slack/messages.js'
 import { startSlack } from './helpers/slack.js'
+import { until } from './helpers/until.js'
 import { createWorker } from '../workers/queue.js'
 import { generateId } from '../utils/id.js'
 
@@ -40,7 +41,7 @@ let worker: ReturnType<typeof createWorker>
 const admin = (method: string, path: string, body?: unknown) => server.call(server.defaultKey, method, path, body)
 const seen = (event: string, url?: string) => received.filter((r) => r.body.event === event && (!url || r.url === url))
 const arrives = (event: string, url?: string) =>
-  vi.waitFor(() => expect(seen(event, url).length, event).toBeGreaterThan(0), { timeout: 30_000 }).then(() => seen(event, url)[0].body.data)
+  until(() => expect(seen(event, url).length, event).toBeGreaterThan(0)).then(() => seen(event, url)[0].body.data)
 
 beforeAll(async () => {
   slack = await startSlack()
@@ -210,7 +211,7 @@ describe('webhook events', () => {
     await inbound('other@example.com', 'p@x.example')
     await arrives('inbox.message.received', 'https://other.example/h')
     await admin('POST', '/emails', { to: 'a@x.example', subject: 'S', text: 'T' })
-    await vi.waitFor(() => expect(seen('email.sent', 'https://all.example/h').length).toBeGreaterThan(3))
+    await until(() => expect(seen('email.sent', 'https://all.example/h').length).toBeGreaterThan(3))
     expect(received.filter((r) => r.url === 'https://other.example/h')).toHaveLength(1)
   })
 
@@ -235,7 +236,7 @@ describe('webhook events', () => {
     const { data } = await admin('GET', `/webhooks/${hook.id}/deliveries`)
     expect(data.data).toMatchObject([{ eventType: 'inbox.message.received', responseStatus: 200 }])
     expect((await admin('POST', `/webhooks/${hook.id}/deliveries/${data.data[0].id}/replay`)).status).toBe(202)
-    await vi.waitFor(() => expect(received.filter((r) => r.url === hook.url)).toHaveLength(2))
+    await until(() => expect(received.filter((r) => r.url === hook.url)).toHaveLength(2))
     const ids = received.filter((r) => r.url === hook.url).map((r) => r.headers['webhook-id'])
     expect(new Set(ids).size).toBe(1)
   })

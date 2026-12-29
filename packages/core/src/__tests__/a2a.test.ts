@@ -30,6 +30,7 @@ vi.mock('../utils/url-validation.js', async (original) => {
 })
 
 import { multiConfig, singleConfig, startServer } from './helpers/multi-tenant.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { createWorker } from '../workers/queue.js'
 import { configureEncryption } from '../utils/secret-box.js'
@@ -57,17 +58,17 @@ async function pigeons(name: string, base: Config = singleConfig) {
       return { id: data.id as string, handle, call, at: `/agents/${handle}/a2a`, url: `https://${name}/a2a/${data.id}`, card: `https://${name}/a2a/${data.id}/.well-known/agent-card.json` }
     },
     /** Runs the background jobs that are due, now or within the next minutes. */
-    async work(aheadSeconds = 0, timeout = 4000) {
+    async work(aheadSeconds = 0) {
       const ahead = new Date(Date.now() + aheadSeconds * 1000).toISOString()
       const all = await server.db.select().from(schema.jobs)
       for (const job of all) if (job.status === 'pending' && job.runAt <= ahead) await server.db.update(schema.jobs).set({ runAt: '2020-01-01' }).where(eq(schema.jobs.id, job.id))
       const worker = createWorker(server.db, config)
       worker.start()
-      await vi.waitFor(async () => {
+      await until(async () => {
         const jobs = await server.db.select().from(schema.jobs)
         if (jobs.some((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')) throw new Error('busy')
-      }, { timeout: Math.max(timeout, 30_000), interval: 10 })
-      worker.stop()
+      })
+      await worker.stop()
     },
   }
 }
@@ -364,7 +365,7 @@ describe('calls from outside', () => {
     expect(new Set(replies.map((reply) => reply.result.task.id)).size).toBe(1)
 
     const waiting = rpc(agent, key, 'SendMessage', { message: text('Wait for me').message })
-    const task = await vi.waitFor(async () => {
+    const task = await until(async () => {
       const found = (await agent.call('GET', '/tasks?role=received')).data.data.find((t: any) => t.summary === 'Wait for me')
       if (!found) throw new Error('not yet')
       return found
@@ -735,7 +736,7 @@ describe('another server that answers', () => {
     delay = 12_000
     answer = () => ({ body: { message: { messageId: 'm', role: 'ROLE_AGENT', ...text('Thought about it') } } })
     const { see } = await give()
-    await one.work(0, 20_000)
+    await one.work()
     expect(await lastText(see)).toEqual(['completed', 'Thought about it'])
   })
 

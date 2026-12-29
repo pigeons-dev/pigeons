@@ -22,6 +22,7 @@ import { resembles } from '../services/message-checks.js'
 import { scheduleNotice } from '../services/approvals.js'
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { decidingRule } from '../services/policy.js'
@@ -74,12 +75,12 @@ async function receive(
 async function work() {
   const worker = createWorker(server.db, config)
   worker.start()
-  await vi.waitFor(async () => {
+  await until(async () => {
     const jobs = await server.db.select().from(schema.jobs)
     const due = jobs.filter((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')
     if (due.length > 0) throw new Error('still working')
   })
-  worker.stop()
+  await worker.stop()
 }
 
 beforeAll(async () => {
@@ -291,7 +292,7 @@ describe('a decision', () => {
     try {
       const waiting = bot.call('GET', `${at}?wait=5`)
       const deciding = admin('POST', `${at}/approve`, { allow: 'address' })
-      await vi.waitFor(() => expect(release).toBeDefined())
+      await until(() => expect(release).toBeDefined())
       expect((await bot.call('GET', at)).data).toMatchObject({ status: 'pending', decidedBy: null })
       expect((await admin('POST', `${at}/reject`)).status).toBe(409)
       release!()

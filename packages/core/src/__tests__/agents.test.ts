@@ -5,6 +5,7 @@ vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).
 
 import { startServer, singleConfig } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 
 type Server = Awaited<ReturnType<typeof startServer>>
@@ -234,8 +235,13 @@ describe('inbox endpoints', () => {
 describe('new API keys', () => {
   it('are not kept in the database when an Idempotency-Key is sent', async () => {
     const reply = await server.call(server.defaultKey, 'POST', '/api-keys', { name: 'once' }, { 'idempotency-key': 'abc' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    const stored = JSON.stringify(await server.db.select().from(schema.idempotencyKeys))
+    // The answer to a later request is kept. By then, that of the first would be as well
+    await server.call(server.defaultKey, 'POST', '/agents', { handle: 'kept', email: 'kept@example.com' }, { 'idempotency-key': 'later' })
+    const stored = JSON.stringify(await until(async () => {
+      const rows = await server.db.select().from(schema.idempotencyKeys)
+      expect(rows.some((row) => row.key.endsWith(':later'))).toBe(true)
+      return rows
+    }))
     expect(stored).not.toContain(reply.data.key)
     const [row] = await server.db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, reply.data.id))
     expect(JSON.stringify(row)).not.toContain(reply.data.key)

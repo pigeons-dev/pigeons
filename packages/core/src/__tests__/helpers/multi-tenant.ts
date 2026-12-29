@@ -35,6 +35,8 @@ export async function startServer(config: Config) {
   const server = await new Promise<Server>((resolve) => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
   })
+  // As in server.ts: a slow machine can take longer than Node's five seconds between two requests
+  server.keepAliveTimeout = 75_000
   const { port } = server.address() as { port: number }
 
   async function call(key: string, method: string, path: string, body?: unknown, headers = {}): Promise<Reply> {

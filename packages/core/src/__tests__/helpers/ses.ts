@@ -7,7 +7,7 @@ export const ses = {
   dkim: {} as Record<string, { SigningEnabled?: boolean; Status: string }>,
   sent: [] as any[],
   /** Runs before each send, so a test can slow it down or make it fail */
-  beforeSend: undefined as undefined | (() => Promise<void>),
+  beforeSend: undefined as undefined | ((input: any) => Promise<void>),
 }
 
 /** What the real one reads of a message. Anything else it leaves out without a word, so here it is an error */
@@ -42,7 +42,7 @@ export function mockSes() {
       async send({ kind, input }: { kind: string; input: any }) {
         if (kind === 'send') {
           check(input)
-          await ses.beforeSend?.()
+          await ses.beforeSend?.(input)
           ses.sent.push(input)
           return { MessageId: `0100${String(++ids).padStart(12, '0')}-ce39b047-5f21-443a-85ba-708bf63f816f-000000` }
         }

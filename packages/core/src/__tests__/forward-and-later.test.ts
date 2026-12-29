@@ -13,6 +13,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { pruneRecords } from '../services/retention.js'
@@ -221,9 +222,9 @@ describe('a message for later', () => {
     const worker = createWorker(server.db, config)
     worker.start()
     try {
-      await vi.waitFor(async () => expect((await scheduled(accepted.data.scheduledId)).status).toBe('sent'), { timeout: 30_000, interval: 20 })
+      await until(async () => expect((await scheduled(accepted.data.scheduledId)).status).toBe('sent'))
     } finally {
-      worker.stop()
+      await worker.stop()
     }
     expect(ses.sent).toHaveLength(1)
   })

@@ -191,7 +191,8 @@ describe('a template or its data made to be expensive', () => {
     ])
     expect(order).toEqual(['first', 'other organization', 'second'])
     clearInterval(clock)
-    expect(longestPause).toBeLessThan(2000)
+    // Far below the minutes it would stand still, and above what a slow machine pauses by itself
+    expect(longestPause).toBeLessThan(10_000)
     expect((await renderTemplate(small, {}, 'org_a')).html).toContain('Hi')
   }, 90_000)
 

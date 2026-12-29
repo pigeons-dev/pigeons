@@ -10,7 +10,11 @@ vi.mock('@aws-sdk/client-s3', () => ({
   GetObjectCommand: class {},
 }))
 
+vi.mock('../middleware/context.js', async (original) => (await import('./helpers/waiting.js')).countWaiting(await original()))
+
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
+import { waiting } from './helpers/waiting.js'
+import { until } from './helpers/until.js'
 import { processInboundEmail } from '../services/inbound.js'
 
 // An agent hears of new mail by asking and waiting: no address of its own that the server has to reach.
@@ -167,7 +171,7 @@ describe('waiting', () => {
       const reply = fetch(`${server.url}/v1/agents/me/messages?new=true&wait=20`, { headers: { 'x-api-key': bot.key }, signal: stop.signal }).catch(() => null)
       return { stop, reply }
     })
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await until(() => expect(waiting.open).toBe(20))
     // One more is answered at once: it does not wait, and nothing is refused
     const [extra, quick] = await took(() => bot.call('GET', '/messages?new=true&wait=20'))
     expect([extra.status, extra.data.data]).toEqual([200, []])
@@ -175,7 +179,7 @@ describe('waiting', () => {
 
     for (const waiting of open) waiting.stop.abort()
     await Promise.all(open.map((waiting) => waiting.reply))
-    await new Promise((resolve) => setTimeout(resolve, 700))
+    await until(() => expect(waiting.open).toBe(0))
     // The places are free again: this one waits
     expect((await took(() => bot.fresh('&wait=1')))[1]).toBeGreaterThanOrEqual(900)
   }, 90_000)
@@ -191,18 +195,23 @@ describe('waiting', () => {
   it('is for a hundred requests of an organization at a time, however many keys it has', async () => {
     const bots = []
     for (let i = 0; i < 6; i++) bots.push(await agent())
+    waiting.most = 0
+    const answered: unknown[] = []
     const open = bots.flatMap((bot) =>
       Array.from({ length: 20 }, () => {
         const stop = new AbortController()
-        const started = Date.now()
-        const reply = fetch(`${server.url}/v1/agents/me/messages?new=true&wait=8`, { headers: { 'x-api-key': bot.key }, signal: stop.signal }).then(() => Date.now() - started, () => -1)
+        const reply = fetch(`${server.url}/v1/agents/me/messages?new=true&wait=30`, { headers: { 'x-api-key': bot.key }, signal: stop.signal })
+          .then(async (res) => answered.push([res.status, ((await res.json()) as { data: unknown }).data]), () => {})
         return { stop, reply }
       }),
     )
-    const times = await Promise.all(open.map((waiting) => waiting.reply))
-    // A hundred wait. The twenty over that are answered at once, with nothing, and are not refused
-    expect(times.filter((time) => time >= 7500).length).toBe(100)
-    expect(times.filter((time) => time >= 0 && time < 7500).length).toBe(20)
+    // The twenty over a hundred are answered at once, with nothing, and are not refused. The hundred wait
+    await until(() => expect(answered).toHaveLength(20))
+    expect(answered).toEqual(Array.from({ length: 20 }, () => [200, []]))
+    expect([waiting.open, waiting.most]).toEqual([100, 100])
+    for (const one of open) one.stop.abort()
+    await Promise.all(open.map((one) => one.reply))
+    await until(() => expect(waiting.open).toBe(0))
   }, 90_000)
 
   it('never lasts longer than half a minute, whatever is asked for', async () => {

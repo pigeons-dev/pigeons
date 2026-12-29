@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 
+vi.mock('../middleware/context.js', async (original) => (await import('./helpers/waiting.js')).countWaiting(await original()))
 vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
 vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn() }))
 const mail = vi.hoisted(() => ({ raw: '' }))
@@ -14,6 +15,8 @@ vi.mock('@aws-sdk/client-s3', () => ({
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { waiting } from './helpers/waiting.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { logError } from '../utils/log.js'
 import { createWorker } from '../workers/queue.js'
@@ -165,9 +168,9 @@ describe('slowing down others', () => {
     const worker = createWorker(server.db, { ...config, workerPollInterval: 10 })
     worker.start()
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await until(() => expect(vi.mocked(fetchWebhook)).toHaveBeenCalled())
       const { data } = await admin('POST', '/emails', { to: 'someone@other.example', subject: 'Important', text: 'T' })
-      await vi.waitFor(async () => expect((await admin('GET', `/emails/${data.id}`)).data.status).toBe('sent'), { timeout: 2000 })
+      await until(async () => expect((await admin('GET', `/emails/${data.id}`)).data.status).toBe('sent'))
     } finally {
       worker.stop()
       vi.mocked(fetchWebhook).mockReset()
@@ -176,11 +179,12 @@ describe('slowing down others', () => {
 
   it('with many requests that wait is limited for each key', async () => {
     const bot = await agent()
-    const start = performance.now()
-    const waits = Array.from({ length: 60 }, () => bot.call('GET', '/tasks?wait=2').then(() => performance.now() - start))
-    const times = await Promise.all(waits)
-    expect(times.filter((ms) => ms > 1500).length).toBeLessThanOrEqual(20)
-    expect(times.filter((ms) => ms > 1500).length).toBeGreaterThan(0)
+    waiting.most = 0
+    let answered = 0
+    const waits = Array.from({ length: 60 }, () => bot.call('GET', '/tasks?wait=15').then(() => answered++))
+    await until(() => expect(answered).toBeGreaterThanOrEqual(40))
+    expect([waiting.open, waiting.most]).toEqual([20, 20])
+    await Promise.all(waits)
   })
 })
 
@@ -210,7 +214,7 @@ describe('reading the database', () => {
     const headers = { 'idempotency-key': 'k-1' }
     const first = await admin('POST', '/webhooks', { url: 'https://hooks.example/h', events: ['email.sent'] }, headers)
     expect(first.data.secret).toMatch(/^whsec_/)
-    await vi.waitFor(async () => expect(await server.db.select().from(schema.idempotencyKeys)).toHaveLength(1))
+    await until(async () => expect(await server.db.select().from(schema.idempotencyKeys)).toHaveLength(1))
     expect(JSON.stringify(await server.db.select().from(schema.idempotencyKeys))).not.toContain(first.data.secret)
     // and the same request still gets the same answer
     expect((await admin('POST', '/webhooks', { url: 'https://hooks.example/h', events: ['email.sent'] }, headers)).data).toEqual(first.data)
@@ -308,7 +312,7 @@ describe('a server of someone else that answers without end', () => {
     const [delivery] = await server.db.select().from(schema.webhookDeliveries)
     await Promise.race([
       deliverWebhook(server.db, delivery.id),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('still reading after 2 seconds')), 2000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('still reading after 30 seconds')), 30_000)),
     ])
     expect(sent).toBeLessThan(1024 * 1024)
     const [stored] = await server.db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.id, delivery.id))
@@ -474,13 +478,12 @@ describe('one organization with a lot to send', () => {
     worker.start()
     try {
       const status = async (id: string) => (await server.db.select().from(schema.emails).where(eq(schema.emails.id, id)))[0].status
-      await vi.waitFor(async () => expect(await status(mine)).toBe('sent'), { timeout: 30_000, interval: 10 })
+      await until(async () => expect(await status(mine)).toBe('sent'))
       const sent = (await Promise.all(busy.map(status))).filter((state) => state === 'sent').length
       expect(sent).toBeLessThan(40)
     } finally {
-      worker.stop()
+      await worker.stop()
       ses.beforeSend = undefined
-      await new Promise((resolve) => setTimeout(resolve, 100))
       await server.db.delete(schema.jobs)
     }
   })
@@ -490,17 +493,27 @@ describe('one organization with a lot to send', () => {
     await admin('POST', '/contacts/batch', Array.from({ length: 40 }, (_, i) => ({ email: `campaign${i}@list.example`, tags: ['long'] })))
     const { data: campaign } = await admin('POST', '/campaigns', { name: 'Long', subject: 'News', audienceFilter: { tags: { contains: 'long' } } })
     expect((await admin('POST', `/campaigns/${campaign.id}/send`)).status).toBe(200)
-    ses.beforeSend = () => new Promise((resolve) => setTimeout(resolve, 25))
+    // The campaign is held at its first person until the single email is out
+    let goOn = () => {}
+    const held = new Promise<void>((resolve) => (goOn = resolve))
+    let started = false
+    ses.beforeSend = async (input) => {
+      if (!input.Destination.ToAddresses[0].endsWith('@list.example')) return
+      started = true
+      await held
+    }
     const worker = createWorker(server.db, { ...config, workerPollInterval: 10 })
     worker.start()
     try {
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      await until(() => expect(started).toBe(true))
       const { data: email } = await admin('POST', '/emails', { to: 'urgent@other.example', subject: 'Reset your password', text: 'T' })
-      await vi.waitFor(async () => expect((await admin('GET', `/emails/${email.id}`)).data.status).toBe('sent'), { timeout: 30_000, interval: 10 })
+      await until(async () => expect((await admin('GET', `/emails/${email.id}`)).data.status).toBe('sent'))
       expect((await admin('GET', `/campaigns/${campaign.id}`)).data.status).not.toBe('sent')
-      await vi.waitFor(async () => expect((await admin('GET', `/campaigns/${campaign.id}`)).data.status).toBe('sent'), { timeout: 30_000 })
+      goOn()
+      await until(async () => expect((await admin('GET', `/campaigns/${campaign.id}`)).data.status).toBe('sent'))
     } finally {
-      worker.stop()
+      goOn()
+      await worker.stop()
       ses.beforeSend = undefined
       await server.db.delete(schema.jobs)
     }

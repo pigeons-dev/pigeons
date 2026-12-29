@@ -6,6 +6,7 @@ vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetc
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { createWorker, resumeJobs } from '../workers/queue.js'
 
@@ -23,7 +24,7 @@ const sentTo = () => ses.sent.map((mail) => mail.Destination.ToAddresses[0])
 async function work() {
   const worker = createWorker(server.db, config)
   worker.start()
-  await vi.waitFor(async () => { if ((await jobs()).some((job) => job.status === 'running' || (job.status === 'pending' && job.runAt <= new Date().toISOString()))) throw new Error('busy') }, { timeout: 30_000, interval: 10 })
+  await until(async () => { if ((await jobs()).some((job) => job.status === 'running' || (job.status === 'pending' && job.runAt <= new Date().toISOString()))) throw new Error('busy') })
   await worker.stop()
 }
 /** What a crash leaves: the send never comes back, and nothing after it is written. */
@@ -121,7 +122,7 @@ describe('a server that is stopped in good order', () => {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     worker.start()
-    await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: 30_000 })
+    await until(() => expect(stopped).toBeDefined())
     await stopped
     expect(ses.sent).toHaveLength(3)
     expect((await server.db.select().from(schema.emails)).filter((mail) => mail.status === 'sending')).toEqual([])
@@ -137,7 +138,7 @@ describe('a server that is stopped in good order', () => {
     const worker = createWorker(server.db, { ...config, workerPollInterval: 60_000 })
     worker.start()
     // With a pause of a minute after every ten, this would take six
-    await vi.waitFor(() => expect(ses.sent).toHaveLength(60), { timeout: 40_000 })
+    await until(() => expect(ses.sent).toHaveLength(60))
     await worker.stop()
   })
 })

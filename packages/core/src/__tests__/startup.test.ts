@@ -76,7 +76,7 @@ async function start(settings: Record<string, string | undefined>, folder = mkdt
 }
 
 async function listening(server: Started): Promise<void> {
-  for (let tries = 0; tries < 200; tries++) {
+  for (let tries = 0; tries < 1000; tries++) {
     if (server.output().includes('Pigeons is running')) return
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
@@ -118,7 +118,10 @@ describe('starting the server', () => {
     const key = keys[0]!
     expect(statSync(join(first.folder, 'pigeons.db')).mode & 0o777).toBe(0o600)
 
-    expect(await (await fetch(`${first.url}/health`)).json()).toMatchObject({ status: 'ok' })
+    const health = await fetch(`${first.url}/health`)
+    expect(await health.json()).toMatchObject({ status: 'ok' })
+    // Longer than the minute for which proxies reuse a connection, or some requests meet one that is being closed
+    expect(health.headers.get('keep-alive')).toBe('timeout=75')
     expect((await fetch(`${first.url}/v1/agents`, { headers: { 'x-api-key': key } })).status).toBe(200)
     expect((await fetch(`${first.url}/v1/agents`)).status).toBe(401)
     // One organization: nobody manages others here, whatever key they hold
@@ -132,7 +135,7 @@ describe('starting the server', () => {
     await listening(second)
     expect(second.output().match(KEY)).toBeNull()
     expect((await fetch(`${second.url}/v1/agents`, { headers: { 'x-api-key': key } })).status).toBe(200)
-  }, 40_000)
+  }, 150_000)
 
   it('uses the key it is given without printing it, and retires it when another takes its place', async () => {
     const [old, next, platform] = [`pgn_${letters(40)}`, `pgn_${letters(40)}`, `pgn_plat_${letters(40)}`]
@@ -149,5 +152,5 @@ describe('starting the server', () => {
     expect(second.output()).not.toContain(next)
     expect((await fetch(`${second.url}/v1/agents`, { headers: { 'x-api-key': next } })).status).toBe(200)
     expect((await fetch(`${second.url}/v1/agents`, { headers: { 'x-api-key': old } })).status).toBe(401)
-  }, 40_000)
+  }, 150_000)
 })

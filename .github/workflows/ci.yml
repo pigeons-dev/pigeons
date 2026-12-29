@@ -33,9 +33,8 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm build
-      - run: pnpm test
+      # The same command as on your own machine, so that what passes there passes here
+      - run: pnpm check
 
   docker:
     runs-on: ubuntu-latest

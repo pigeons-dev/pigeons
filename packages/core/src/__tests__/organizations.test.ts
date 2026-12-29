@@ -14,6 +14,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 
 import { multiConfig, singleConfig, startServer, PLATFORM_KEY } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { createWebhook, fireWebhooks } from '../services/webhook-service.js'
@@ -69,11 +70,14 @@ describe('organizations', () => {
 
     const worker = createWorker(server.db, multiConfig)
     worker.start()
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    expect(ses.sent).toHaveLength(0)
+    // Another organization's email, accepted later, goes out. The worker has passed the first one by then
+    const other = await organization('Going', 'going.example')
+    await other.call('POST', '/emails', { from: 'a@going.example', to: 'b@example.com', subject: 'S', text: 'T' })
+    await until(() => expect(ses.sent.length).toBeGreaterThan(0))
+    expect(ses.sent.map((sent) => sent.FromEmailAddress)).toEqual(['a@going.example'])
     await platform('PATCH', `/organizations/${org.id}`, { status: 'active' })
-    await vi.waitFor(() => expect(ses.sent).toHaveLength(1))
-    worker.stop()
+    await until(() => expect(ses.sent.map((sent) => sent.FromEmailAddress)).toEqual(['a@going.example', 'a@pausable.example']))
+    await worker.stop()
   })
 
   it('cannot be managed with an organization key', async () => {
@@ -161,10 +165,9 @@ describe('domains', () => {
 
     const worker = createWorker(server.db, multiConfig)
     worker.start()
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    worker.stop()
+    await until(async () => expect((await org.call('GET', `/emails/${queued.data.id}`)).data.status).toBe('failed'))
+    await worker.stop()
     expect(ses.sent.filter((sent) => sent.Destination.ToAddresses.includes('late@example.com'))).toHaveLength(0)
-    expect((await org.call('GET', `/emails/${queued.data.id}`)).data.status).toBe('failed')
   })
 
   it('give new agents their address and email its sender, once set as defaults', async () => {
@@ -190,8 +193,8 @@ describe('domains', () => {
     await org.call('POST', `/sequences/${data.id}/enroll`, { contactId: contact.id })
     const worker = createWorker(server.db, multiConfig)
     worker.start()
-    await vi.waitFor(() => expect(ses.sent.map((sent) => sent.FromEmailAddress)).toContain('drip@dripper.example'))
-    worker.stop()
+    await until(() => expect(ses.sent.map((sent) => sent.FromEmailAddress)).toContain('drip@dripper.example'))
+    await worker.stop()
   })
 
   it('are not checked when the server has one organization', async () => {

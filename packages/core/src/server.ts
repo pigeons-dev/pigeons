@@ -78,6 +78,9 @@ async function main() {
   const server = app.listen(config.port, () => {
     console.log(`Pigeons is running on port ${config.port}`)
   })
+  // Proxies, load balancers and tunnels keep a connection for a minute and send the next request over it. With the five
+  // seconds that Node keeps one, some of those requests meet a connection that is just being closed, and fail
+  server.keepAliveTimeout = 75_000
   void warnWithoutAccountSuppression(config)
 
   let closing = false

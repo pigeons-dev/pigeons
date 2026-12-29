@@ -23,6 +23,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { ATTACHMENT_LIMITS } from '../services/attachments.js'
@@ -424,7 +425,7 @@ describe('the size of a request', () => {
       const first = post(`/agents/${bot.handle}/messages`, body)
       const other = await agent()
       const second = post(`/agents/${other.handle}/messages`, body)
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      await until(() => expect(held).toHaveLength(2))
       // Two of this organization are in the works. A third large one has to come back later
       expect(await post('/emails', body)).toBe(429)
       // A small request is not held up by them

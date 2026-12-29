@@ -6,6 +6,7 @@ vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetc
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
+import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { handleSendCampaign } from '../workers/handlers/send-campaign.js'
 import { handleProcessSequenceStep } from '../workers/handlers/process-sequence-step.js'
@@ -140,7 +141,7 @@ describe('a campaign', () => {
 
     const pixel = /https:\/\/pigeons\.example\.com(\/v1\/t\/msg_\w+)/.exec(JSON.stringify(ses.sent[0]))![1]
     for (let opened = 0; opened < 3; opened++) await fetch(`${server.url}${pixel}`)
-    await vi.waitFor(async () => expect((await news.read()).stats.opened).toBe(1), { timeout: 20_000 })
+    await until(async () => expect((await news.read()).stats.opened).toBe(1))
   })
 })
 
@@ -192,10 +193,10 @@ describe('a sequence', () => {
     await second.run!()
     const [mail] = (await server.db.select().from(schema.emails)).filter((one) => one.to[0] === second.person!.email)
     await fetch(`${server.url}/v1/t/${mail.id}`)
-    await vi.waitFor(async () => {
+    await until(async () => {
       const [step] = await server.db.select().from(schema.sequenceSteps).where(eq(schema.sequenceSteps.id, second.data.steps[0].id))
       expect(step.stats).toMatchObject({ sent: 1, opened: 1 })
-    }, { timeout: 20_000 })
+    })
   })
 })
 
@@ -217,7 +218,7 @@ describe('the picture that counts opens', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
     try {
       for (let at = 0; at < 160; at++) expect((await fetch(`${server.url}/v1/t/${data.id}`)).status).toBe(200)
-      await vi.waitFor(async () => expect((await row(data.id)).openCount).toBe(100), { timeout: 20_000 })
+      await until(async () => expect((await row(data.id)).openCount).toBe(100))
     } finally {
       now.mockRestore()
     }
