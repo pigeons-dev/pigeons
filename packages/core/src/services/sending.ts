@@ -99,9 +99,14 @@ export async function addSuppression(db: DB, organizationId: string, input: { ad
   throw new ConflictError(`'${address}' is already on the suppression list, for the reason '${existing?.reason}'`, 'already_suppressed')
 }
 
+/** By id or by address. Someone who was erased is on the list as a hash, and is found by their address all the same. */
 async function findSuppression(db: DB, organizationId: string, idOrAddress: string): Promise<Suppression> {
-  const match = idOrAddress.startsWith('sup_') ? eq(suppressions.id, idOrAddress) : eq(suppressions.address, clean(idOrAddress))
-  const [found] = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, match)).limit(1)
+  if (!idOrAddress.startsWith('sup_')) {
+    const [found] = await suppressedAmong(db, organizationId, [idOrAddress])
+    if (!found) throw new NotFoundError('Suppression', idOrAddress)
+    return found
+  }
+  const [found] = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, eq(suppressions.id, idOrAddress))).limit(1)
   if (!found) throw new NotFoundError('Suppression', idOrAddress)
   return found
 }
@@ -110,8 +115,10 @@ export const getSuppression = findSuppression
 
 export async function removeSuppression(db: DB, organizationId: string, idOrAddress: string, actor: string) {
   const found = await findSuppression(db, organizationId, idOrAddress)
-  await db.delete(suppressions).where(inOrganization(suppressions, organizationId, eq(suppressions.id, found.id)))
-  await audit(db, organizationId, { actor, action: 'suppression.removed', target: found.address, detail: { reason: found.reason } })
+  const [stored] = await db.delete(suppressions).where(inOrganization(suppressions, organizationId, eq(suppressions.id, found.id))).returning({ address: suppressions.address })
+  // An erased address is not written into the log again
+  const target = stored?.address.startsWith('sha256:') ? stored.address.slice(0, 23) : found.address
+  await audit(db, organizationId, { actor, action: 'suppression.removed', target, detail: { reason: found.reason } })
   return { id: found.id, deleted: true }
 }
 
@@ -182,9 +189,13 @@ async function counted(db: DB, organizationId: string, since: string, period?: n
   return { recipients: Number(sums.recipients), outside: Number(sums.outside), bounces: Number(sums.bounces), complaints: Number(sums.complaints) }
 }
 
-/** Which of these addresses are not on a domain the organization registered. */
+/**
+ * Which of these addresses are not on a domain of the organization. Only a verified domain is its own: anyone can
+ * add the name of a large mail provider, and would then write to its millions of addresses without a limit.
+ */
 async function outsideOf(db: DB, organizationId: string, addresses: string[]): Promise<string[]> {
-  const own = new Set((await db.select({ domain: domains.domain }).from(domains).where(inOrganization(domains, organizationId))).map((row) => row.domain))
+  const verified = await db.select({ domain: domains.domain }).from(domains).where(inOrganization(domains, organizationId, eq(domains.verificationStatus, 'verified')))
+  const own = new Set(verified.map((row) => row.domain))
   return addresses.filter((address) => !domainAndParents(domainOf(address)).some((domain) => own.has(domain)))
 }
 
@@ -274,9 +285,12 @@ export async function recordFeedback(
   kind: 'bounce' | 'complaint',
   addresses: string[],
   detail: string | null,
+  /** False for a report about mail this server did not send: the address is still given up, and nothing is counted */
+  ours = true,
 ): Promise<void> {
   if (addresses.length === 0) return
   await suppress(db, organizationId, addresses, kind, detail, 'system')
+  if (!ours) return
   const org = await organization(db, organizationId)
   await add(db, org, kind === 'bounce' ? { bounces: addresses.length } : { complaints: addresses.length })
   if (config.sendingProtection === false || org.sendingStatus === 'paused') return

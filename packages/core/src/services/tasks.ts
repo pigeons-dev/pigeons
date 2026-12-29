@@ -3,6 +3,7 @@ import type { InferSelectModel } from 'drizzle-orm'
 import { agents, jobs, outsideAgents, taskMessages, tasks, type TaskState } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
+import { outboundFinding } from './outbound-checks.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
 import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
@@ -150,6 +151,17 @@ interface Party {
   handle: string
 }
 
+/**
+ * What an agent sends to an agent on another server leaves this one for good. A task has nobody who approves it, so
+ * one that carries a credential is refused, and an operator can send it with an admin key.
+ */
+async function requireNoSecret(db: DB, agent: Agent, actor: string, target: string, content: Content, task?: Task): Promise<void> {
+  const finding = outboundFinding({ text: `${content.text ?? ''}\n${content.data ? JSON.stringify(content.data) : ''}` })
+  if (finding !== 'secret_found') return
+  await audit(db, agent.organizationId, { actor, action: 'task.refused', agentId: agent.id, target, detail: { code: finding, task: task?.id } })
+  throw new ForbiddenError('This seems to hold a password or a key, and it would leave for another server. An operator can send it with an admin key', finding)
+}
+
 /** `ours` is the agent whose limits count: the one that gives the task, or the one an outside agent calls. */
 async function requireRoomForTask(db: DB, ours: Agent, from: Party, to: Party, actor: string) {
   const limits = { ...DEFAULT_LIMITS, ...ours.limits }
@@ -244,6 +256,7 @@ async function store(db: DB, ours: Agent, from: Party, to: Party, input: NewTask
     return present(db, organizationId, task)
   }
   const before = await repeated()
+  if (!before && asAgent && !isOutside(from.id) && isOutside(to.id)) await requireNoSecret(db, ours, actor, to.handle, input)
   if (before) return before
 
   let remoteContextId: string | null = null
@@ -320,6 +333,10 @@ async function reply(db: DB, organizationId: string, agentId: string, taskId: st
   }
   if (FINISHED.includes(task.state)) {
     throw new ConflictError(`This task is ${task.state}. Send a new one, with its contextId to continue`, 'task_closed')
+  }
+  if (asAgent && hasContent && (isOutside(task.fromAgentId) || isOutside(task.toAgentId))) {
+    const [agent] = await db.select().from(agents).where(inOrganization(agents, organizationId, eq(agents.id, agentId))).limit(1)
+    if (agent) await requireNoSecret(db, agent, actor, isOutside(task.fromAgentId) ? task.fromAgentId : task.toAgentId, input, task)
   }
   if (!hasContent && input.state === 'working' && task.state === 'working') {
     throw new ConflictError('This task was already taken', 'task_taken')

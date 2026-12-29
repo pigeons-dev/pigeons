@@ -126,6 +126,16 @@ describe('an address that bounced for good', () => {
     expect((await email(server, server.defaultKey, 'full@elsewhere.example')).row!.status).toBe('sent')
   })
 
+  it('is found and taken off the list by its address, also when only its hash is kept', async () => {
+    const person = 'forgotten@elsewhere.example'
+    await admin('POST', '/organization/erase', { address: person })
+    expect((await admin('GET', `/suppressions/${encodeURIComponent(person)}`)).data).toMatchObject({ address: person, reason: 'manual' })
+    expect((await admin('GET', '/suppressions')).data.data.map((entry: { address: string }) => entry.address)).not.toContain(person)
+    expect((await admin('DELETE', `/suppressions/${encodeURIComponent('Forgotten@Elsewhere.example')}`)).status).toBe(200)
+    expect((await email(server, server.defaultKey, person)).row!.status).toBe('sent')
+    expect(JSON.stringify((await admin('GET', '/audit?action=suppression.removed')).data.data)).not.toContain(person)
+  })
+
   it('is a list that an agent key can neither read nor change', async () => {
     const bot = await agent()
     for (const [method, path] of [['GET', '/suppressions'], ['POST', '/suppressions'], ['DELETE', '/suppressions/x@y.example'], ['GET', '/organization/sending'], ['POST', '/organization/sending/resume']]) {
@@ -145,6 +155,29 @@ describe('a message an agent sent', () => {
     expect(seen).toMatchObject({ deliveryStatus: 'bounced', failedRecipients: ['nobody@elsewhere.example'] })
     // and the agent's next message to that address is refused
     expect((await bot.send('nobody@elsewhere.example')).data.error.code).toBe('recipient_suppressed')
+  })
+})
+
+describe('someone who unsubscribed', () => {
+  it('is not written to, however the address is spelled', async () => {
+    await admin('POST', '/contacts', { email: 'Reader.One@elsewhere.example' })
+    await server.db.update(schema.contacts).set({ unsubscribed: true }).where(eq(schema.contacts.email, 'Reader.One@elsewhere.example'))
+    for (const to of ['Reader.One@elsewhere.example', 'reader.one@elsewhere.example', 'READER.ONE@ELSEWHERE.EXAMPLE']) {
+      expect([to, (await email(server, server.defaultKey, to)).row!.status]).toEqual([to, 'failed'])
+    }
+    expect(ses.sent).toHaveLength(0)
+    // A copy is mail to that person as well
+    const copied = await email(server, server.defaultKey, 'other@elsewhere.example', { cc: ['reader.one@elsewhere.example'], bcc: ['READER.ONE@elsewhere.example'] })
+    expect(copied.row!.status).toBe('sent')
+    expect(ses.sent[0].Destination).toEqual({ ToAddresses: ['other@elsewhere.example'] })
+  })
+
+  it('by reporting a message as spam, is marked on the contact whatever its spelling there', async () => {
+    await admin('POST', '/contacts', { email: 'Loud.Reader@elsewhere.example' })
+    const sent = await email(server, server.defaultKey, 'loud.reader@elsewhere.example')
+    await report(server, sent.row!.sesMessageId, complaint(['loud.reader@elsewhere.example']))
+    const [contact] = await server.db.select().from(schema.contacts).where(eq(schema.contacts.email, 'Loud.Reader@elsewhere.example'))
+    expect(contact).toMatchObject({ unsubscribed: true, complained: true })
   })
 })
 
@@ -194,6 +227,16 @@ describe('an organization whose mail comes back too often', () => {
     await admin('POST', '/organization/sending/resume')
   })
 
+  it('is not paused for bounces of mail this server never sent', async () => {
+    await sentOne()
+    await record(server, 'org_default', { recipients: 100, bounces: 0 })
+    // Another program on the same AWS account, whose reports arrive here as well
+    for (let i = 0; i < 10; i++) await report(server, `not-ours-${i}`, bounce([`stranger${i}@elsewhere.example`]))
+    expect((await admin('GET', '/organization/sending')).data).toMatchObject({ status: 'active', lastDays: { bounces: 0 } })
+    // The address is gone all the same, so nothing is sent there
+    expect((await admin('GET', `/suppressions/${encodeURIComponent('stranger3@elsewhere.example')}`)).status).toBe(200)
+  })
+
   it('is not judged before it has sent to 100 recipients', async () => {
     const row = await sentOne()
     await record(server, 'org_default', { recipients: 99, bounces: 40 })
@@ -235,7 +278,9 @@ describe('on a server with several organizations', () => {
   async function organization(name: string, domain: string, more: Record<string, unknown> = {}) {
     const { data } = await platform('POST', '/organizations', { name, ...more })
     const call = (method: string, path: string, body?: unknown) => shared.call(data.apiKey, method, path, body)
-    expect((await call('POST', '/domains', { domain })).status).toBe(201)
+    const added = await call('POST', '/domains', { domain })
+    expect(added.status).toBe(201)
+    expect((await call('GET', `/domains/${added.data.id}/verify`)).data.verificationStatus).toBe('verified')
     const send = (to: string | string[], extra: Record<string, unknown> = {}) =>
       call('POST', '/emails', { from: `app@${domain}`, to, subject: 'S', text: `T${++count}`, ...extra })
     return { id: data.id as string, key: data.apiKey as string, call, send, created: data }
@@ -265,6 +310,16 @@ describe('on a server with several organizations', () => {
 
     await platform('PATCH', `/organizations/${org.id}`, { dailyRecipientLimit: null })
     expect((await org.send('four@elsewhere.example')).status).toBe(201)
+  })
+
+  it('a domain counts as its own only once it is verified', async () => {
+    const org = await organization('Claimer', 'claimer.example', { dailyRecipientLimit: 2 })
+    // Anyone can add a name. Without the DNS records it is not theirs
+    expect((await org.call('POST', '/domains', { domain: 'bigmail.example' })).status).toBe(201)
+    const replies = []
+    for (let i = 0; i < 4; i++) replies.push((await org.send(`person${i}@bigmail.example`)).status)
+    expect(replies).toEqual([201, 201, 429, 429])
+    expect((await org.call('GET', '/organization/sending')).data.today).toEqual({ recipients: 2, outsideRecipients: 2 })
   })
 
   it('requests at the same moment do not get past the limit', async () => {

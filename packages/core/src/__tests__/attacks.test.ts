@@ -22,6 +22,7 @@ import { ensureApiKey } from '../services/api-key-service.js'
 import { deliverWebhook, signStandardWebhook } from '../services/webhook-service.js'
 import { formatSender } from '../utils/address.js'
 import { sendEmail } from '../services/email-sender.js'
+import { pruneRecords } from '../services/retention.js'
 import { generateId } from '../utils/id.js'
 
 // What someone who means harm would try. Each of these worked once, or was close to it.
@@ -613,6 +614,17 @@ describe('a webhook secret that got out', () => {
       const after = await deliver()
       expect(after.signatures).toEqual([after.signed(rotated.data.secret)])
       expect((await admin('GET', `/webhooks/${made.id}`)).data.previousSecretExpiresAt).toBeNull()
+      // and the old one is not kept any longer
+      await pruneRecords(server.db, 30)
+      expect((await server.db.select().from(schema.webhooks))[0]).toMatchObject({ previousSecret: null, previousSecretExpiresAt: null })
+
+      // A webhook copies what happens to somewhere else, so the log says who set it up, where to, and who changed it
+      await admin('PATCH', `/webhooks/${made.id}`, { url: 'https://user:hunter2hunter2@elsewhere.example/h' })
+      await admin('DELETE', `/webhooks/${made.id}`)
+      const log = (await admin('GET', '/audit?limit=100')).data.data.filter((entry: { target: string }) => entry.target === made.id)
+      expect(log.map((entry: { action: string }) => entry.action).sort()).toEqual(['webhook.created', 'webhook.deleted', 'webhook.secret_replaced', 'webhook.updated', 'webhook.updated'])
+      expect(log.find((entry: { action: string }) => entry.action === 'webhook.created').detail).toMatchObject({ host: 'rotate.example' })
+      expect(JSON.stringify(log)).not.toMatch(/hunter2|whsec_/)
     } finally {
       vi.mocked(fetchWebhook).mockReset()
       await server.db.delete(schema.webhooks)

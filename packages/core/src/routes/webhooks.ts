@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { z } from 'zod'
 import {
   WEBHOOK_EVENTS,
@@ -15,7 +15,8 @@ import {
 import { getAgent } from '../services/agent-service.js'
 import { ValidationError } from '../utils/errors.js'
 import { validateWebhookUrl } from '../utils/url-validation.js'
-import { organizationOf } from '../middleware/context.js'
+import { actorOf, organizationOf } from '../middleware/context.js'
+import { audit } from '../services/audit.js'
 import type { DB } from '../db/index.js'
 
 const webhookEventSchema = z.string().refine(
@@ -44,6 +45,11 @@ export function requireHttps(url: string) {
 
 export function createWebhookRoutes(db: DB): Router {
   const router = Router()
+  // A webhook is a copy of everything that happens, sent somewhere else. Who set one up, and where to, is worth
+  // knowing afterwards. Only the host is kept: an address can carry a password
+  const noted = (req: Request, action: string, id: string, detail?: Record<string, unknown>) =>
+    audit(db, organizationOf(req), { actor: actorOf(req), action, target: id, detail })
+  const hostOf = (url: string) => new URL(url).host
 
   router.post('/', async (req, res, next) => {
     try {
@@ -54,6 +60,7 @@ export function createWebhookRoutes(db: DB): Router {
         ...body,
         agentId: agent ? (await getAgent(db, organizationOf(req), agent)).id : null,
       })
+      await noted(req, 'webhook.created', result.id, { host: hostOf(result.url), events: result.events })
       res.status(201).json(result)
     } catch (err) {
       next(err)
@@ -89,6 +96,7 @@ export function createWebhookRoutes(db: DB): Router {
         await validateWebhookUrl(body.url)
       }
       const result = await updateWebhook(db, organizationOf(req), req.params.id, body)
+      await noted(req, 'webhook.updated', result.id, { ...body, ...(body.url ? { url: undefined, host: hostOf(body.url) } : {}) })
       res.json(result)
     } catch (err) {
       next(err)
@@ -98,6 +106,7 @@ export function createWebhookRoutes(db: DB): Router {
   router.delete('/:id', async (req, res, next) => {
     try {
       const result = await deleteWebhook(db, organizationOf(req), req.params.id)
+      await noted(req, 'webhook.deleted', req.params.id)
       res.json(result)
     } catch (err) {
       next(err)
@@ -106,7 +115,9 @@ export function createWebhookRoutes(db: DB): Router {
 
   router.post('/:id/rotate-secret', async (req, res, next) => {
     try {
-      res.json(await rotateWebhookSecret(db, organizationOf(req), req.params.id))
+      const result = await rotateWebhookSecret(db, organizationOf(req), req.params.id)
+      await noted(req, 'webhook.secret_replaced', result.id)
+      res.json(result)
     } catch (err) {
       next(err)
     }

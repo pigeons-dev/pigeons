@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { Router, type Request } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { callingAgent, actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
 import { createApiKeyRecord } from '../services/api-key-service.js'
@@ -57,6 +57,35 @@ const eraseSchema = z.object({
   /** Leave the address off the suppression list, so that it can be written to again */
   keepContactable: z.boolean().optional(),
 })
+
+/** How long an export waits for a caller that has stopped reading */
+const EXPORT_IDLE_MS = 30_000
+
+/**
+ * Writes a part of a long answer and waits until the caller has room for more. A caller that hangs up, or stops
+ * reading, ends the wait: the export is one at a time for an organization, and would otherwise never be free again.
+ */
+function sendOn(res: Response, text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (res.destroyed) return reject(new Error('The caller hung up'))
+    if (res.write(text)) return resolve()
+    const finish = (err?: Error) => {
+      clearTimeout(idle)
+      res.off('drain', drained)
+      res.off('close', closed)
+      if (err) reject(err)
+      else resolve()
+    }
+    const drained = () => finish()
+    const closed = () => finish(new Error('The caller hung up'))
+    const idle = setTimeout(() => {
+      finish(new Error('The caller stopped reading'))
+      res.destroy()
+    }, EXPORT_IDLE_MS)
+    res.once('drain', drained)
+    res.once('close', closed)
+  })
+}
 
 /** Everything in the organization, or everything about a person: only a key that may do anything */
 function requireFullAccess(req: Request) {
@@ -209,10 +238,7 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('Content-Disposition', 'attachment; filename="pigeons-export.json"')
         res.setHeader('Cache-Control', 'no-store')
-        await exportOrganization(db, organizationId, async (text) => {
-          if (res.destroyed) throw new Error('The caller hung up')
-          if (!res.write(text)) await new Promise((resolve) => res.once('drain', resolve))
-        })
+        await exportOrganization(db, organizationId, (text) => sendOn(res, text))
         res.end()
       })
       await audit(db, organizationId, { actor: actorOf(req), action: 'organization.exported' })

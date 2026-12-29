@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdtempSync, statSync } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
@@ -150,6 +151,9 @@ describe('a person who asks to be forgotten', () => {
     await admin('POST', '/contacts', { email: neighbour, firstName: 'Xenia' })
     await receive(bot.address, person, 'Please send me the offer')
     await receive(bot.address, neighbour, 'I am somebody else')
+    // Sent by the person's own mail server in the name of a list
+    const viaList = await receive(bot.address, 'list@lists.example', 'Posted by a member')
+    await server.db.update(schema.inboxMessages).set({ envelopeFrom: person }).where(eq(schema.inboxMessages.id, viaList))
     await server.call(bot.key, 'POST', '/agents/me/messages', { to: person, subject: 'The offer', text: 'Here it is' })
     await server.call(bot.key, 'POST', '/agents/me/messages', { to: [neighbour, person], subject: 'To both', text: 'Hello both' })
     await admin('POST', '/emails', { to: person, subject: 'Receipt', text: 'T' })
@@ -165,7 +169,7 @@ describe('a person who asks to be forgotten', () => {
     expect((await server.call(bot.key, 'POST', '/organization/erase', { address: person })).status).toBe(403)
 
     const erased = await admin('POST', '/organization/erase', { address: 'Ana_Maria@Elsewhere.example' })
-    expect(erased.data).toMatchObject({ erased: true, suppressed: true, contacts: 1, messages: 3, emails: 1, approvals: 1, rules: 1, rawMessagesLeftInStorage: 1 })
+    expect(erased.data).toMatchObject({ erased: true, suppressed: true, contacts: 1, messages: 4, emails: 1, approvals: 1, rules: 1, rawMessagesLeftInStorage: 2 })
     const left = await everything(server)
     expect(left).not.toContain(person)
     expect(left).not.toContain('Please send me the offer')
@@ -225,6 +229,29 @@ describe('an export', () => {
     expect((await server.call(scoped, 'GET', '/organization/export')).data.error.code).toBe('full_access_required')
     expect((await server.call(bot.key, 'GET', '/organization/export')).status).toBe(403)
   })
+
+  it('that the caller walks away from does not keep the next one waiting', async () => {
+    const bot = await agent()
+    const large = 'x'.repeat(40_000)
+    for (let i = 0; i < 400; i++) {
+      await server.db.insert(schema.inboxMessages).values({ id: generateId('inboxMessage'), organizationId: 'org_default', inboxId: bot.inboxId, direction: 'inbound', from: 'who@other.example', to: [bot.address], text: large })
+    }
+    // Asks for everything, reads nothing, and hangs up
+    const { port, hostname } = new URL(server.url)
+    await new Promise<void>((resolve) => {
+      const socket = connect(Number(port), hostname, () => {
+        socket.write(`GET /v1/organization/export HTTP/1.1\r\nHost: ${hostname}\r\nx-api-key: ${server.defaultKey}\r\n\r\n`)
+        setTimeout(() => {
+          socket.destroy()
+          resolve()
+        }, 300)
+      })
+    })
+    const next = await fetch(`${server.url}/v1/organization/export`, { headers: { 'x-api-key': server.defaultKey }, signal: AbortSignal.timeout(8000) })
+    expect(next.status).toBe(200)
+    expect(JSON.parse(await next.text()).messages.length).toBeGreaterThanOrEqual(400)
+    await server.db.delete(schema.inboxMessages).where(eq(schema.inboxMessages.text, large))
+  }, 20_000)
 
   it('names every table of an organization, or says why it leaves one out', () => {
     expect(new Set([...EXPORTED_TABLES, ...NOT_EXPORTED.keys()])).toEqual(new Set(ORGANIZATION_TABLES))

@@ -237,6 +237,8 @@ export async function processInboundEmail(
     replyTo: addressesIn(parsed.replyTo),
     senderCheckFailed: verification(authentication) === 'failed',
     knownDomains: agent ? await knownDomains(db, agent, inbox.id) : undefined,
+    // The agent is shown these as well, and a stranger chose them
+    also: [parsed.from?.text ?? '', ...(parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((attachment) => attachment.filename ?? '')].map((text) => cut(text, MAX_HEADER_VALUE)),
   })
   if (truncated) warnings.push('truncated')
 

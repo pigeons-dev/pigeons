@@ -35,6 +35,8 @@ export async function pruneRecords(db: DB, days: number): Promise<void> {
   await db.delete(approvalLinks).where(lt(approvalLinks.expiresAt, now))
   // cross-organization: a stored answer that has run out is never given again
   await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now))
+  // cross-organization: a webhook secret that was replaced signs nothing after its day, so it is not kept either
+  await db.update(webhooks).set({ previousSecret: null, previousSecretExpiresAt: null }).where(lt(webhooks.previousSecretExpiresAt, now))
 }
 
 /** Sets the count of a conversation to what is left of it, and removes those nothing is left of. */
@@ -147,7 +149,14 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
 
   const mail = await db
     .delete(inboxMessages)
-    .where(inOrganization(inboxMessages, organizationId, or(sql`lower(${inboxMessages.from}) = ${address}`, lists(inboxMessages.to, address), lists(inboxMessages.cc, address))))
+    .where(
+      inOrganization(
+        inboxMessages,
+        organizationId,
+        // The envelope sender too: mail that a list or a service sent on for the person
+        or(sql`lower(${inboxMessages.from}) = ${address}`, sql`lower(${inboxMessages.envelopeFrom}) = ${address}`, lists(inboxMessages.to, address), lists(inboxMessages.cc, address)),
+      ),
+    )
     .returning({ threadId: inboxMessages.threadId, raw: inboxMessages.rawMimePath })
   counts.messages = mail.length
   counts.rawMessagesLeftInStorage = mail.filter((message) => message.raw).length

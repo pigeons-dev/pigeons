@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { emails, contacts } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { requireOwnDomain } from '../../services/domain-policy.js'
@@ -61,12 +61,13 @@ export async function handleSendEmail(
   const knownContacts = await db
     .select({ email: contacts.email, unsubscribed: contacts.unsubscribed })
     .from(contacts)
-    .where(inOrganization(contacts, organizationId, inArray(contacts.email, recipients)))
+    // A contact is stored the way it was typed. Whoever unsubscribed did so for the mailbox, not for one spelling of it
+    .where(inOrganization(contacts, organizationId, inArray(sql`lower(${contacts.email})`, [...admitted])))
 
   const unsubEmails = new Set(
-    knownContacts.filter((c) => c.unsubscribed).map((c) => c.email),
+    knownContacts.filter((c) => c.unsubscribed).map((c) => c.email.toLowerCase()),
   )
-  const filteredTo = recipients.filter((e) => !unsubEmails.has(e))
+  const filteredTo = recipients.filter((e) => !unsubEmails.has(e.toLowerCase()))
 
   if (filteredTo.length === 0) {
     await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
@@ -89,8 +90,9 @@ export async function handleSendEmail(
   const result = await sendEmail(config, {
     from: email.from,
     to: filteredTo,
-    cc: stillWanted(email.cc as string[] | null),
-    bcc: stillWanted(email.bcc as string[] | null),
+    // A copy is mail to that person as well
+    cc: stillWanted(email.cc as string[] | null).filter((e) => !unsubEmails.has(e.toLowerCase())),
+    bcc: stillWanted(email.bcc as string[] | null).filter((e) => !unsubEmails.has(e.toLowerCase())),
     subject: email.subject,
     html,
     text: email.text ?? undefined,

@@ -588,3 +588,33 @@ describe('several organizations on one server', () => {
     shared.server.close()
   })
 })
+
+describe('a credential', () => {
+  // Built here, so that this file holds nothing that looks like a key
+  const key = `AKIA${'Q7'.repeat(8)}`
+
+  it('does not leave for another server in a task or an answer of an agent', async () => {
+    const { atlas, billing, give, arrived } = await pair()
+    for (const sent of [await give(`Use this key: ${key}`), await give('Use this', { data: { aws: { accessKeyId: key } } })]) {
+      expect([sent.status, sent.data.error.code]).toEqual([403, 'secret_found'])
+    }
+    await one.work()
+    expect(await arrived()).toEqual([])
+    expect((await one.admin('GET', `/audit?action=task.refused&agent=${atlas.handle}`)).data.data[0].detail).toMatchObject({ code: 'secret_found' })
+
+    // Nor in what the agent answers to a task it was given from outside
+    await give()
+    await one.work()
+    const [there] = await arrived()
+    const answer = await billing.call('POST', `/tasks/${there.id}/messages`, { state: 'completed', text: `Done. The key is ${key}` })
+    expect([answer.status, answer.data.error.code]).toEqual([403, 'secret_found'])
+    expect((await billing.call('POST', `/tasks/${there.id}/messages`, { state: 'completed', text: 'Done.' })).status).toBe(201)
+  })
+
+  it('may go to an agent of the same organization, and from an operator to anyone', async () => {
+    const { atlas } = await pair()
+    const inside = await one.agent({ handle: 'colleague' })
+    expect((await atlas.call('POST', '/tasks', { to: inside.handle, text: `Rotate ${key}` })).status).toBe(201)
+    expect((await one.admin('POST', `/agents/${atlas.handle}/tasks`, { to: 'partner', text: `Use ${key}` })).status).toBe(201)
+  })
+})

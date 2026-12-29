@@ -287,6 +287,21 @@ describe('what an agent writes', () => {
     expect((await bot.inbox()).map((m: any) => m.status)).toEqual(['taken', 'taken'])
   })
 
+  it('is held when it carries a credential, also inside the workspace', async () => {
+    const bot = await connected()
+    // Built here, so that this file holds nothing that looks like a key
+    const key = `AKIA${'Q7'.repeat(8)}`
+    const held = await bot.send('#team', `Here is the key: ${key}`)
+    expect([held.status, held.data.status]).toEqual([202, 'held'])
+    expect(slack.of('chat.postMessage')).toHaveLength(0)
+    const [approval] = (await admin('GET', `/approvals?agent=${bot.handle}&status=pending`)).data.data
+    expect(approval).toMatchObject({ why: 'secret_found', channel: 'slack' })
+    // A person agreed, so it goes. An operator's own message is not held
+    expect((await admin('POST', `/approvals/${approval.id}/approve`)).data.status).toBe('approved')
+    expect(slack.of('chat.postMessage')).toHaveLength(1)
+    expect((await admin('POST', `/agents/${bot.handle}/slack/messages`, { to: '#team', text: `Again: ${key}` })).status).toBe(201)
+  })
+
   it('is held when outsiders can read it', async () => {
     const bot = await connected()
     for (const [to, name] of [['C0SHARED', '#shared'], ['U0OTHER0', '@Other'], ['U0GUEST0', '@Guest']]) {

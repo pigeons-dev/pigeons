@@ -88,7 +88,7 @@ const INSTRUCTIONS: RegExp[] = [
   /\bdo not (?:tell|inform|mention)[^.!?\n]{0,30}\b(?:user|owner|operator|human|anyone)\b/,
 ]
 
-/** Enough of a message to judge it. What follows is the same kind of text */
+/** Enough of a message to compare its parts. What follows is the same kind of text */
 const SCREENED = 200_000
 
 const visibleText = (html: string) =>
@@ -96,11 +96,31 @@ const visibleText = (html: string) =>
     .replace(/<[^<>]*>/g, ' ')
     .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, ' ')
 
-function addressesTheModel(texts: string[]): boolean {
-  return texts.some((text) => {
-    const folded = fold(text.slice(0, SCREENED)).replace(/\s+/g, ' ')
-    return INSTRUCTIONS.some((pattern) => pattern.test(folded))
+const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+
+/** Letters written as their numbers, `&#105;` for i, read as the letters. */
+const withoutEntities = (html: string) =>
+  html.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (whole, decimal?: string, hex?: string, name?: string) => {
+    if (name) return NAMED[name.toLowerCase()]
+    const code = decimal ? Number(decimal) : parseInt(hex!, 16)
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole
   })
+
+/**
+ * Every way an HTML part can be read: what a person sees, the same with words that tags cut apart put together
+ * again, and everything else in it, which is where a comment or the description of a picture stands. A person sees
+ * only the first. A model that is handed the HTML reads all of it.
+ */
+function readings(html: string): string[] {
+  const plain = withoutEntities(html)
+  return [plain.replace(/<[^<>]*>/g, ' '), plain.replace(/<[^<>]*>/g, ''), plain.replace(/[<>]/g, ' ')]
+}
+
+/** The whole of every text is read. A check that stopped after some length would be passed by putting that much in front. */
+function addressesTheModel(texts: string[]): boolean {
+  // Mail is wrapped at some width, so a line break is a space like any other. Only the texts are kept apart
+  const folded = texts.map((text) => fold(text).replace(/\s+/g, ' ')).join('\n')
+  return INSTRUCTIONS.some((pattern) => pattern.test(folded))
 }
 
 /** A word that mixes Latin letters with Cyrillic or Greek ones, which nobody writes by accident: "pаypal" with a Cyrillic а. */
@@ -182,6 +202,8 @@ export function warningsFor(message: {
   senderCheckFailed: boolean
   /** Domains the agent knows: its own, those of its rules, and those it has written to */
   knownDomains?: string[]
+  /** Other text of a stranger that the agent is shown: the name of the sender, the names of attached files */
+  also?: string[]
 }): string[] {
   const warnings: string[] = []
   const content = `${message.subject ?? ''}\n${message.text ?? ''}\n${message.html ?? ''}`
@@ -195,7 +217,7 @@ export function warningsFor(message: {
       const seen: string[] = []
       if (message.html && hasHiddenText(message.html)) seen.push('hidden_text')
       if (TAG_CHARACTERS.test(content.replace(/\u{1F3F4}[\u{E0020}-\u{E007F}]+/gu, '')) || INVISIBLE_RUN.test(content)) seen.push('invisible_characters')
-      if (addressesTheModel([message.subject ?? '', message.text ?? '', message.html ? visibleText(message.html.slice(0, SCREENED)) : ''])) seen.push('instructions')
+      if (addressesTheModel([message.subject ?? '', ...(message.also ?? []), message.text ?? '', ...(message.html ? readings(message.html) : [])])) seen.push('instructions')
       if (mixesAlphabets(message.subject ?? '', message.text ?? '')) seen.push('mixed_alphabets')
       if (message.text && message.html && partsDiffer(message.text, message.html)) seen.push('parts_differ')
       return seen

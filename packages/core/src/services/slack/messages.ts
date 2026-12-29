@@ -6,6 +6,7 @@ import { audit } from '../audit.js'
 import { DEFAULT_LIMITS } from '../policy.js'
 import { fireWebhooks } from '../webhook-service.js'
 import type { Hold } from '../inbox-sender.js'
+import { outboundFinding } from '../outbound-checks.js'
 import { afterCursor, encodeCursor, pageSize } from '../../utils/cursor.js'
 import { isUniqueViolation } from '../../utils/db-errors.js'
 import { AppError, ConflictError, ForbiddenError, NotFoundError, UnprocessableError, ValidationError } from '../../utils/errors.js'
@@ -347,6 +348,9 @@ async function judge(db: DB, agent: Agent, target: Target, text: string, asAgent
   if (here.length >= limit) {
     throw new AppError('rate_limit_error', `This agent has sent ${here.length} messages ${target.thread ? 'in this thread' : `to ${target.name}`} in the last hour`, code, 429)
   }
+  // As with email, whoever it goes to: a channel is read by many, and what was posted there stays
+  const finding = outboundFinding({ text })
+  if (finding) return { kind: 'hold', why: finding, recipients: [target.channel.user ?? target.channel.id] }
   if (target.outside && agent.outboundPolicy === 'approve_new' && rule?.action !== 'allow') {
     return { kind: 'hold', why: 'outside_workspace', recipients: [target.channel.user ?? target.channel.id] }
   }

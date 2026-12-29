@@ -122,6 +122,12 @@ async function setStatus(db: DB, sent: Sent, status: SentStatus, detail: Record<
   })
 }
 
+/** A contact is stored the way it was typed, and SES reports the address the way it was sent to */
+const sameAddress = (address: string) => sql`lower(${contacts.email}) = ${address.toLowerCase()}`
+
+/** With one organization, a report about a message nobody here sent still arrives: another program uses the same AWS account */
+const isOurs = (sent: Sent) => sent.emailId !== null || sent.message !== null
+
 const addressesOf = (recipients: Array<{ emailAddress?: string }> | undefined) =>
   (recipients ?? []).map(({ emailAddress }) => emailAddress).filter((address): address is string => typeof address === 'string' && address.includes('@'))
 
@@ -143,9 +149,9 @@ async function handleBounce(db: DB, config: Config, payload: any) {
     await db
       .update(contacts)
       .set({ bounced: true, bouncedAt: new Date().toISOString() })
-      .where(inOrganization(contacts, sent.organizationId, eq(contacts.email, address)))
+      .where(inOrganization(contacts, sent.organizationId, sameAddress(address)))
   }
-  await recordFeedback(db, config, sent.organizationId, 'bounce', recipients, typeof bounce?.bounceSubType === 'string' ? bounce.bounceSubType : null)
+  await recordFeedback(db, config, sent.organizationId, 'bounce', recipients, typeof bounce?.bounceSubType === 'string' ? bounce.bounceSubType : null, isOurs(sent))
 }
 
 async function handleComplaint(db: DB, config: Config, payload: any) {
@@ -159,7 +165,7 @@ async function handleComplaint(db: DB, config: Config, payload: any) {
     await db
       .update(contacts)
       .set({ unsubscribed: true, unsubscribedAt: now, complained: true, complainedAt: now })
-      .where(inOrganization(contacts, sent.organizationId, eq(contacts.email, address)))
+      .where(inOrganization(contacts, sent.organizationId, sameAddress(address)))
   }
-  await recordFeedback(db, config, sent.organizationId, 'complaint', recipients, typeof payload.complaint?.complaintFeedbackType === 'string' ? payload.complaint.complaintFeedbackType : null)
+  await recordFeedback(db, config, sent.organizationId, 'complaint', recipients, typeof payload.complaint?.complaintFeedbackType === 'string' ? payload.complaint.complaintFeedbackType : null, isOurs(sent))
 }

@@ -52,6 +52,8 @@ const agentOf = async (db: DB, message: Message) =>
 /** Gives a held message to the agent, as if it had just arrived. */
 export async function releaseMessage(db: DB, organizationId: string, messageId: string, by: string, inboxId?: string) {
   const message = await held(db, organizationId, messageId, inboxId)
+  // The decision comes first: of two people who release at the same moment, only one goes on from here
+  await decide(db, message, 'released', by, { blocked: false })
   // Held mail joined no conversation. It does now
   const { threadId } = await resolveThread(db, organizationId, message.inboxId, {
     inReplyTo: message.inReplyTo ?? undefined,
@@ -60,7 +62,7 @@ export async function releaseMessage(db: DB, organizationId: string, messageId: 
     from: message.from,
     to: message.to,
   })
-  const released = await decide(db, message, 'released', by, { blocked: false, threadId })
+  const [released] = await db.update(inboxMessages).set({ threadId }).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, message.id))).returning()
   await incrementThreadCount(db, organizationId, threadId, message.from)
   const agentId = await agentOf(db, message)
   await audit(db, organizationId, { actor: by, action: 'message.released', agentId, target: message.from, detail: { message: message.id } })

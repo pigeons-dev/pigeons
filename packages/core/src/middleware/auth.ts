@@ -15,6 +15,8 @@ const MINUTE = 60_000
 /** How long a key that worked is remembered, so that its owner is not held up by someone else's wrong keys */
 const REMEMBERED_MS = 24 * 60 * MINUTE
 const MAX_REMEMBERED = 10_000
+/** Addresses with wrong keys that are counted at a time. Someone with many addresses must not fill the memory */
+const MAX_COUNTED = 50_000
 
 export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'> = {}) {
   // A key cannot be guessed, but every wrong one costs a lookup. An address that keeps sending wrong keys is told to
@@ -36,7 +38,10 @@ export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'>
     const now = Date.now()
     const entry = failed.get(address)
     if (entry && entry.resetAt > now) entry.count++
-    else failed.set(address, { count: 1, resetAt: now + MINUTE })
+    else {
+      if (!entry && failed.size >= MAX_COUNTED) failed.delete(failed.keys().next().value!)
+      failed.set(address, { count: 1, resetAt: now + MINUTE })
+    }
     return new AuthError(message)
   }
   const wait = () => new AppError('rate_limit_error', 'Too many requests with a wrong API key came from this address. Try again in a minute', 'too_many_failed_attempts', 429)
