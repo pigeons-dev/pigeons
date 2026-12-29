@@ -28,6 +28,7 @@ import { createA2aRoutes } from './routes/a2a.js'
 import { createSlackEventRoutes } from './routes/slack-events.js'
 import { createStatsRoutes } from './routes/stats.js'
 import { createSuppressionRoutes } from './routes/suppressions.js'
+import { createMcpRoutes } from './routes/mcp.js'
 import { isMultiTenant } from './services/domain-policy.js'
 import { configureSlack } from './services/slack/client.js'
 import { configureEncryption } from './utils/secret-box.js'
@@ -111,6 +112,9 @@ export function createApp(db: DB, config: Config): Express {
   // The endpoints that take files read a larger body, and only once the caller has shown a key: see below
   const small = express.json({ limit: '1mb' })
   app.use((req, res, next) => (takesFiles(req) ? next() : small(req, res, next)))
+
+  // The same tools the MCP program offers, for clients that connect over HTTP. Off with PIGEONS_MCP=false
+  if (config.mcp !== false) app.use('/mcp', createMcpRoutes(db, config))
 
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', version })

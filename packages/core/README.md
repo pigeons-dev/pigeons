@@ -55,6 +55,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links, and for calls from Slack and other servers |
 | `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
+| `PIGEONS_MCP` | No | `true` | Offer the tools to MCP clients over HTTP at `/mcp`. `false` closes it |
 | `PIGEONS_RETENTION_DAYS` | No | `30` | Days to keep finished jobs, what was sent to webhooks, and daily sending counts |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |

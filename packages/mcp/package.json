@@ -10,7 +10,14 @@
   },
   "homepage": "https://pigeons.dev",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/server.js",
+  "types": "dist/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
   "bin": {
     "pigeons-mcp": "dist/index.js"
   },

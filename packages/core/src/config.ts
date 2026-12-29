@@ -55,6 +55,8 @@ const configSchema = z.object({
   /** Where Slack's API is. Only changed in tests */
   slackApiUrl: z.string().url().optional(),
   openTracking: z.boolean().default(false),
+  /** Offers the tools to MCP clients over HTTP at /mcp. On unless PIGEONS_MCP is off */
+  mcp: z.boolean().optional(),
   /** Pauses an organization whose mail bounces or is reported as spam too often. On unless PIGEONS_SENDING_PROTECTION is off */
   sendingProtection: z.boolean().optional(),
   /**
@@ -109,6 +111,7 @@ export function loadConfig(): Config {
     trustProxy: process.env.PIGEONS_TRUST_PROXY || undefined,
     sendingProtection: !['false', '0', 'no', 'off'].includes((process.env.PIGEONS_SENDING_PROTECTION ?? '').trim().toLowerCase()),
     baseUrl: process.env.PIGEONS_BASE_URL,
+    mcp: !['false', '0', 'no', 'off'].includes((process.env.PIGEONS_MCP ?? '').trim().toLowerCase()),
   })
 
   if (!result.success) {

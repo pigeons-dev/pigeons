@@ -6,7 +6,17 @@ An MCP server for [Pigeons](https://github.com/pigeons-dev/pigeons), the open so
 
 You need a running Pigeons server and an API key. See [Quick start](https://github.com/pigeons-dev/pigeons#quick-start).
 
-## Set it up
+## Over HTTP, with nothing to install
+
+A Pigeons server of version 0.2.0 or later offers these tools itself, at `/mcp`. Point a client at it and send an API key as a bearer token:
+
+```bash
+claude mcp add --transport http pigeons https://pigeons.example.com/mcp --header "Authorization: Bearer pgn_agt_..."
+```
+
+Each request is answered for the key it carries, and every tool call goes through the server's API with that key. See the [docs](https://pigeons.dev/docs/mcp/#connect-over-http).
+
+## As a local program
 
 The server runs over stdio. It reads the server URL and API key from `PIGEONS_URL` and `PIGEONS_API_KEY`, or from the `--url` and `--api-key` flags.
 
@@ -75,3 +85,14 @@ The inbox tools take an agent handle or an inbox id. With an agent key they need
 ## License
 
 MIT
+
+## In your own program
+
+The package exports the tools as a library:
+
+```typescript
+import { createPigeonsMcpServer } from '@pigeons/mcp'
+
+const server = createPigeonsMcpServer({ baseUrl: 'https://pigeons.example.com', apiKey: process.env.PIGEONS_API_KEY!, readOnly: true })
+await server.connect(transport)
+```

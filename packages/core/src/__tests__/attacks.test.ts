@@ -596,7 +596,7 @@ describe('the doors that take no key', () => {
         ['application/octet-stream', '\u0000\u0001\u0002'], ['text/xml', '<a/>'], ['application/json', '{"a":'.repeat(2000) + '1' + '}'.repeat(2000)],
       ]
       const doors: Array<[string, (id: string) => string]> = [
-        ['GET', () => '/health'], ['GET', (id) => `/v1/t/${id}`], ['GET', (id) => `/v1/u/${id}`], ['POST', (id) => `/v1/u/${id}`], ['GET', (id) => `/v1/a/${id}`], ['POST', (id) => `/v1/a/${id}`],
+        ['GET', () => '/health'], ['POST', () => '/mcp'], ['GET', () => '/mcp'], ['GET', (id) => `/v1/t/${id}`], ['GET', (id) => `/v1/u/${id}`], ['POST', (id) => `/v1/u/${id}`], ['GET', (id) => `/v1/a/${id}`], ['POST', (id) => `/v1/a/${id}`],
         ['POST', () => '/v1/internal/ses/events'], ['POST', () => '/v1/internal/ses/inbound'], ['POST', (id) => `/v1/slack/events/${id}`], ['GET', () => '/v1/slack/oauth?code=x&state=y'],
         ['GET', (id) => `/a2a/${id}/.well-known/agent-card.json`], ['POST', (id) => `/a2a/${id}`], ['GET', (id) => `/a2a/${id}/tasks/x`], ['POST', (id) => `/a2a/${id}/message:send`], ['DELETE', (id) => `/a2a/${id}`],
       ]

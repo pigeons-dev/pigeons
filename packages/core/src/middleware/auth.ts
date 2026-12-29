@@ -18,7 +18,12 @@ const MAX_REMEMBERED = 10_000
 /** Addresses with wrong keys that are counted at a time. Someone with many addresses must not fill the memory */
 const MAX_COUNTED = 50_000
 
-export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'> = {}) {
+export function createAuthMiddleware(
+  db: DB,
+  config: Pick<Config, 'platformKey'> = {},
+  /** `carriesOthers`: a door such as /mcp, where every request is a POST whatever it asks for. A key that only reads is let in, and is held to reading by each request it then makes */
+  opts: { carriesOthers?: boolean } = {},
+) {
   // A key cannot be guessed, but every wrong one costs a lookup. An address that keeps sending wrong keys is told to
   // wait before anything is looked up. Behind a proxy all callers share an address (unless PIGEONS_TRUST_PROXY is
   // set), so a key that worked lately is still let through: one caller's wrong keys must not lock out the others.
@@ -68,7 +73,7 @@ export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'>
       if (key.expiresAt && new Date(key.expiresAt) < new Date()) throw wrong(address, 'API key has expired')
       if (worked.size >= MAX_REMEMBERED) worked.delete(worked.keys().next().value!)
       worked.set(hash, Date.now() + REMEMBERED_MS)
-      if (key.readOnly && req.method !== 'GET' && req.method !== 'HEAD') {
+      if (key.readOnly && !opts.carriesOthers && req.method !== 'GET' && req.method !== 'HEAD') {
         throw new ForbiddenError('This API key only reads. Use a key that may change things', 'read_only_key')
       }
 
