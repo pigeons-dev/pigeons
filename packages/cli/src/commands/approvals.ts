@@ -7,10 +7,11 @@ export interface Approval {
   id: string
   agentId: string
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'canceled'
-  why: 'new_recipient' | 'sender_check_failed'
+  why: 'new_recipient' | 'sender_check_failed' | 'outside_workspace'
   recipients: string[]
   reason: string | null
-  message: { to: string[]; cc?: string[]; subject?: string; text?: string; html?: string }
+  channel: 'email' | 'slack'
+  message: { toName?: string; to: string[]; cc?: string[]; subject?: string; text?: string; html?: string }
   expiresAt: string
   decidedBy: string | null
   decisionReason: string | null
@@ -18,6 +19,7 @@ export interface Approval {
 }
 
 const api = () => createClient(resolveConfig())
+const toOf = ({ message }: Approval) => message.toName ?? message.to.join(', ')
 const at = (id: string) => `/v1/approvals/${encodeURIComponent(id)}`
 
 /** Exit codes for scripts that wait for a decision. */
@@ -58,7 +60,7 @@ approvalsCommand
       if (result.data.length === 0) console.log('Nothing is waiting')
       for (const approval of result.data) {
         const state = approval.status === 'pending' ? '' : `[${approval.status}] `
-        console.log(`${approval.id}  ${state}to ${approval.message.to.join(', ')}: ${approval.message.subject ?? ''}`)
+        console.log(`${approval.id}  ${state}to ${toOf(approval)}: ${approval.message.subject ?? approval.message.text?.replace(/\s+/g, ' ').slice(0, 60) ?? ''}`)
       }
       if (result.has_more) console.log('\n  ... more results available')
     }),
@@ -72,11 +74,11 @@ approvalsCommand
       const approval = await api().get<Approval>(at(id))
       const { message } = approval
       console.log(`Status:   ${approval.status}${approval.decidedBy ? ` by ${approval.decidedBy}` : ''}`)
-      console.log(`To:       ${message.to.join(', ')}`)
+      console.log(`To:       ${toOf(approval)}`)
       if (message.cc?.length) console.log(`Cc:       ${message.cc.join(', ')}`)
-      console.log(`Subject:  ${message.subject ?? ''}`)
+      if (approval.channel === 'email') console.log(`Subject:  ${message.subject ?? ''}`)
       console.log(
-        `Held:     ${approval.why === 'new_recipient' ? 'the agent has not talked to' : 'the sender check failed for'} ${approval.recipients.join(', ')}`,
+        `Held:     ${{ new_recipient: 'the agent has not talked to', sender_check_failed: 'the sender check failed for', outside_workspace: 'people outside your workspace can read' }[approval.why]} ${approval.channel === 'slack' ? toOf(approval) : approval.recipients.join(', ')}`,
       )
       if (approval.reason) console.log(`Agent:    ${approval.reason}`)
       if (approval.decisionReason) console.log(`Reason:   ${approval.decisionReason}`)
@@ -95,7 +97,7 @@ approvalsCommand
   .action(
     run(async (id: string, opts) => {
       const approval = await api().post<Approval>(`${at(id)}/approve`, opts)
-      console.log(`✓ Sent to ${approval.message.to.join(', ')}`)
+      console.log(`✓ Sent to ${toOf(approval)}`)
     }),
   )
 
