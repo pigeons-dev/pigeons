@@ -22,6 +22,7 @@ import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { decidingRule } from '../services/policy.js'
 import { isAutomatic, warningsFor } from '../services/message-checks.js'
+import { extractHtmlReply, extractTextReply } from '../services/reply-extractor.js'
 import { createWorker } from '../workers/queue.js'
 import { generateId } from '../utils/id.js'
 
@@ -84,6 +85,22 @@ beforeAll(async () => {
 afterAll(() => server.close())
 beforeEach(() => {
   ses.sent.length = 0
+})
+
+describe('hostile mail', () => {
+  const fill = (part: string, size: number) => part.repeat(Math.ceil(size / part.length))
+  // Each of these once made a pattern start over at every character
+  it.each(['<a ', '<a style=" ', `<i style='"`, '<b style="display:none">', '<div class="', '<hr ', '\n', ' ', ' \t', 'On ', 'On a wrote ', '> '])(
+    'made of %j does not hold up the server',
+    (part) => {
+      const text = fill(part, 300_000)
+      const start = performance.now()
+      warningsFor({ html: text, text, subject: null, from: 'a@x.example', replyTo: [], senderCheckFailed: false })
+      extractHtmlReply(text)
+      extractTextReply(text)
+      expect(performance.now() - start).toBeLessThan(1500)
+    },
+  )
 })
 
 describe('reading mail', () => {
