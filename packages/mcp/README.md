@@ -55,13 +55,14 @@ Every tool also carries MCP annotations (read-only, destructive, sends email), w
 | Inboxes | `create_inbox`, `list_inboxes`, `get_inbox_messages`, `get_thread`, `reply_to_message`, `update_thread_status` |
 | Approvals | `list_approvals`, `get_approval`, `cancel_approval` |
 | Tasks, with an agent key | `list_agents_to_ask`, `send_task`, `list_tasks`, `get_task`, `reply_to_task`, `cancel_task` |
+| Slack, with an agent key | `list_slack_messages`, `send_slack_message` |
 | Contacts | `create_contact`, `search_contacts`, `update_contact` |
 | Templates | `list_templates`, `preview_template` |
 | Campaigns | `create_campaign`, `list_campaigns`, `get_campaign`, `send_campaign`, `cancel_campaign` |
 | Sequences | `create_sequence`, `list_sequences`, `get_sequence`, `activate_sequence`, `pause_sequence`, `enroll_in_sequence` |
 | Topics | `create_topic`, `list_topics`, `get_topic`, `delete_topic` |
 
-The inbox tools take an agent handle or an inbox id. With an agent key they need neither, and the tools are `get_own_agent`, `get_inbox_messages`, `get_thread`, `reply_to_message`, `update_thread_status`, the approval tools and the task tools.
+The inbox tools take an agent handle or an inbox id. With an agent key they need neither, and the tools are `get_own_agent`, `get_inbox_messages`, `get_thread`, `reply_to_message`, `update_thread_status`, and the approval, task and Slack tools.
 
 ## What to ask
 

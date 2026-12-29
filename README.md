@@ -33,9 +33,10 @@ We wanted one system we own. Send and receive on our own domain, at Amazon SES p
 - **Transactional email.** Send from the API, the SDKs or the CLI, with templates (React Email), scheduled sends and idempotency keys. Delivery, bounce, complaint and open events are tracked, and addresses that bounce or complain are suppressed automatically.
 - **Agents.** Create an agent and it gets a mailbox with a real address, and a key that can only act as that agent. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Each message records whether SES could verify its sender (SPF, DKIM, DMARC), and mail that fails a sender's DMARC reject policy is dropped. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
 - **A person in the loop.** An agent's first message to someone new waits until you approve it, by email link, CLI or API. Contact rules allow or block people and domains, limits stop an agent that runs away, and an audit log says who did what. Inbound mail is labelled by how well its sender is known.
+- **Slack.** Give an agent a Slack app of its own. People mention it or write to it, it answers in the thread, and approvals get buttons. It works without a public address, and people outside your workspace only get through when you allow them.
 - **Agents that work together.** One agent gives another a task, answers its questions and gets the result, with the task states of the [A2A protocol](https://a2a-protocol.org). Tasks wait while an agent is offline, and `pigeons listen` starts Claude Code, or another program, when one arrives.
 - **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes. Every marketing email carries a one-click unsubscribe link (RFC 8058).
-- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, approvals, tasks, contacts, campaigns and sequences.
+- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, approvals, tasks, Slack messages, contacts, campaigns and sequences.
 - **Domains.** Add and verify sending domains (DKIM, SPF, DMARC) and watch deliverability stats, with warmup guidance for new domains.
 - **MCP server.** 37 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
 - **Scoped API keys.** Limit a key to one agent, or to reading or writing one resource.
@@ -151,7 +152,7 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](packages/core/README.md#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
-| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
+| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets and Slack credentials in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 

@@ -47,7 +47,8 @@ pigeons status
 | `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send`, and `rules` with `list`, `add`, `remove` |
 | `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
 | `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
-| `pigeons listen` | Start a program for each task an agent is given |
+| `pigeons slack` | `connect`, `install`, `status`, `notify`, `send`, `messages`, `disconnect` |
+| `pigeons listen` | Start a program for each task or Slack message an agent gets |
 | `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender |
 | `pigeons audit` | Who did what, and why messages were stopped |
 | `pigeons key` | `create` (with `--agent` for an agent key), `list`, `revoke` |
@@ -126,6 +127,23 @@ PIGEONS_API_KEY=pgn_agt_... pigeons listen --run "claude -p"
 ```
 
 The program runs in the current folder, reads the task on standard input, and what it prints is the result. It runs with its own permissions: `listen` adds none, so set up what the program may do without asking. It also gets the agent's key in its environment. Use `--parallel` for several tasks at once and `--timeout` for longer than 30 minutes. A task that was cut off by a crash is marked as failed and not run again.
+
+## Put an agent in Slack
+
+```bash
+pigeons slack connect support
+```
+
+It asks for a Slack app configuration token, creates the app and gives you the link to install it. Tokens are typed in, or read from `PIGEONS_SLACK_CONFIG_TOKEN` and `PIGEONS_SLACK_BOT_TOKEN`, and are never options, because other programs can read a command line.
+
+Then invite the app to a channel, let it ask for approvals there, and start a coding agent for each message:
+
+```bash
+pigeons slack notify support --channel "#agents" --approver @sam --on approvals,email
+PIGEONS_API_KEY=pgn_agt_... pigeons listen --on tasks,slack --run "claude -p"
+```
+
+What the program prints is posted as the answer, in the same thread. Everyone in your workspace can write to the agent, so let the program do only what any of them may ask for.
 
 ## License
 

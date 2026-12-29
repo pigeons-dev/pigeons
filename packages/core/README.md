@@ -57,7 +57,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
-| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
+| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets and Slack credentials in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
@@ -138,6 +138,30 @@ curl https://pigeons.example.com/v1/agents/me/tasks -H "x-api-key: pgn_agt_..." 
 - **Limits.** 40 messages in a task, 30 new tasks an hour for one agent and 100 for all, so two agents cannot answer each other forever.
 - **A task gives no permission.** An agent that is asked to write to a stranger still needs approval for it.
 
+## Slack
+
+Each agent can have a Slack app of its own, with its own name and direct messages. The app belongs to you: Pigeons creates it in your workspace with a Slack [app configuration token](https://docs.slack.dev/app-manifests), uses that token once and does not store it.
+
+```bash
+pigeons slack connect atlas
+```
+
+- **How it connects.** With an https `PIGEONS_BASE_URL`, Slack calls the server and the installation finishes by itself. Without one, the server connects out to Slack (Socket Mode), and you paste the bot token once.
+- **What the agent hears.** Direct messages, mentions, and answers in threads it is part of. Nothing else is stored.
+- **Who it hears.** Members of your workspace. Guests and people of other companies are blocked until a contact rule with their Slack id allows them. Bots are ignored.
+- **What it says.** It writes to colleagues freely. With an agent key, a message that outsiders can read is held for [approval](#approvals-and-contact-rules).
+- **Approvals and news.** `pigeons slack notify` posts held messages with buttons for the approvers you name, and new email or tasks if you want them.
+- **Credentials** are stored encrypted and never returned, so `PIGEONS_ENCRYPTION_KEY` has to be set.
+
+| Request | What it does |
+|---|---|
+| `POST`, `GET`, `PATCH`, `DELETE /v1/agents/:agent/slack` | Connect, read, set up news and approvers, disconnect |
+| `POST /v1/agents/:agent/slack/install-link`, `/tokens` | A new install link, or tokens copied from Slack |
+| `GET`, `POST /v1/agents/me/slack/messages` | Read and send. `to` is `#channel`, `@person`, an id, or the message to answer |
+| `POST /v1/agents/me/slack/messages/:id/take` | Take a new message, so that only one copy of the agent answers |
+
+When Slack does not answer, a message has the status `unknown`: it may have been posted, and Pigeons does not send it a second time.
+
 ## The API
 
 Every request sends the API key in the `x-api-key` header.
@@ -164,7 +188,7 @@ A key cannot create a key with more access than it has. A request outside a key'
 | Path | What it does |
 |---|---|
 | `/v1/emails` | Send, schedule, batch, look up and cancel email |
-| `/v1/agents` | Agents, their messages, threads, tasks and contact rules |
+| `/v1/agents` | Agents, their messages, threads, tasks, Slack app and contact rules |
 | `/v1/inboxes` | The same mailboxes by inbox id |
 | `/v1/approvals` | Messages held for a person: list, wait, approve, reject, cancel |
 | `/v1/rules` | Contact rules for every agent |
@@ -173,7 +197,7 @@ A key cannot create a key with more access than it has. A request outside a key'
 | `/v1/templates` | Templates, with previews |
 | `/v1/contacts` | Contacts, tags, properties and unsubscribes |
 | `/v1/campaigns`, `/v1/sequences`, `/v1/topics` | Campaigns, multi-step sequences and subscription topics |
-| `/v1/webhooks` | Webhooks for email, inbox, approval, task, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks), with a delivery log and replay. URLs must use https |
+| `/v1/webhooks` | Webhooks for email, inbox, approval, task, Slack, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks), with a delivery log and replay. URLs must use https |
 | `/v1/u/:token` | The public unsubscribe link in marketing email. No key needed |
 | `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
 | `/v1/organization` | The key's own organization: default domain, default sender, approver and AI notice |
