@@ -590,6 +590,9 @@ export const webhooks = sqliteTable('webhooks', {
   url: text('url').notNull(),
   events: text('events', { mode: 'json' }).notNull().$type<string[]>(),
   secret: text('secret').notNull(),
+  /** The secret before the last change. Deliveries are signed with it too until the time below, so a receiver can be moved over without missing any */
+  previousSecret: text('previous_secret'),
+  previousSecretExpiresAt: text('previous_secret_expires_at'),
   status: text('status', {
     enum: ['active', 'disabled'],
   })

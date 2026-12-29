@@ -19,7 +19,7 @@ import { logError } from '../utils/log.js'
 import { createWorker, resumeOutsideJobs } from '../workers/queue.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { ensureApiKey } from '../services/api-key-service.js'
-import { deliverWebhook } from '../services/webhook-service.js'
+import { deliverWebhook, signStandardWebhook } from '../services/webhook-service.js'
 import { formatSender } from '../utils/address.js'
 import { generateId } from '../utils/id.js'
 
@@ -484,6 +484,56 @@ describe('what the server answers', () => {
     } finally {
       proxied.close()
       direct.close()
+    }
+  })
+})
+
+describe('a webhook secret that got out', () => {
+  it('can be replaced without a gap, and neither secret is shown or stored in the clear again', async () => {
+    const { fetchWebhook } = await import('../utils/url-validation.js')
+    const sent: Array<Record<string, string>> = []
+    vi.mocked(fetchWebhook).mockImplementation(async (_url, init) => {
+      sent.push(init!.headers as Record<string, string>)
+      return new Response('ok') as never
+    })
+    try {
+      await server.db.delete(schema.webhooks)
+      const made = (await admin('POST', '/webhooks', { url: 'https://rotate.example/h', events: ['contact.created'] })).data
+      const rotated = await admin('POST', `/webhooks/${made.id}/rotate-secret`)
+      expect(rotated.status).toBe(200)
+      expect(rotated.data.secret).toMatch(/^whsec_/)
+      expect(rotated.data.secret).not.toBe(made.secret)
+      expect(new Date(rotated.data.previousSecretExpiresAt).getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000)
+
+      for (const shown of [await admin('GET', `/webhooks/${made.id}`), await admin('GET', '/webhooks'), await admin('PATCH', `/webhooks/${made.id}`, { status: 'active' })]) {
+        expect(JSON.stringify(shown.data)).not.toMatch(/whsec_|enc:v1|previousSecret"/)
+      }
+      const stored = JSON.stringify(await server.db.select().from(schema.webhooks))
+      expect(stored).not.toContain(made.secret)
+      expect(stored).not.toContain(rotated.data.secret)
+
+      const deliver = async () => {
+        await server.db.delete(schema.webhookDeliveries)
+        await admin('POST', '/contacts', { email: `rotate${++count}@other.example` })
+        const [delivery] = await server.db.select().from(schema.webhookDeliveries)
+        await deliverWebhook(server.db, delivery.id)
+        const headers = sent.at(-1)!
+        const body = JSON.stringify(delivery.payload)
+        const signed = (secret: string) => signStandardWebhook(delivery.id, Number(headers['webhook-timestamp']), body, secret)
+        return { signatures: headers['webhook-signature'].split(' '), signed }
+      }
+      // While the two overlap, a receiver that knows either of them accepts the delivery
+      const during = await deliver()
+      expect(during.signatures).toEqual([during.signed(rotated.data.secret), during.signed(made.secret)])
+      // A day later only the new one signs
+      await server.db.update(schema.webhooks).set({ previousSecretExpiresAt: new Date(Date.now() - 1000).toISOString() })
+      const after = await deliver()
+      expect(after.signatures).toEqual([after.signed(rotated.data.secret)])
+      expect((await admin('GET', `/webhooks/${made.id}`)).data.previousSecretExpiresAt).toBeNull()
+    } finally {
+      vi.mocked(fetchWebhook).mockReset()
+      await server.db.delete(schema.webhooks)
+      await server.db.delete(schema.jobs)
     }
   })
 })

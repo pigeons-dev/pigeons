@@ -6,6 +6,7 @@ import {
   createWebhook,
   listDeliveries,
   replayDelivery,
+  rotateWebhookSecret,
   listWebhooks,
   getWebhook,
   updateWebhook,
@@ -98,6 +99,14 @@ export function createWebhookRoutes(db: DB): Router {
     try {
       const result = await deleteWebhook(db, organizationOf(req), req.params.id)
       res.json(result)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/:id/rotate-secret', async (req, res, next) => {
+    try {
+      res.json(await rotateWebhookSecret(db, organizationOf(req), req.params.id))
     } catch (err) {
       next(err)
     }

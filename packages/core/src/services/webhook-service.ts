@@ -73,6 +73,18 @@ export interface UpdateWebhookInput {
 function secretContext(webhookId: string): string {
   return `webhook:${webhookId}`
 }
+const previousContext = (webhookId: string) => `webhook:${webhookId}:previous`
+
+/** How long the secret before a change still signs deliveries */
+const OVERLAP_HOURS = 24
+
+type Webhook = typeof webhooks.$inferSelect
+
+/** A webhook as it is shown. Its secrets are only ever given once, when they are made. */
+function present({ secret: _secret, previousSecret, previousSecretExpiresAt, ...rest }: Webhook) {
+  const overlapping = previousSecret !== null && previousSecretExpiresAt !== null && previousSecretExpiresAt > new Date().toISOString()
+  return { ...rest, previousSecretExpiresAt: overlapping ? previousSecretExpiresAt : null }
+}
 
 /**
  * Stores every webhook secret under the current encryption key: secrets still in plain text, and secrets
@@ -83,19 +95,25 @@ export async function encryptStoredWebhookSecrets(db: DB): Promise<{ updated: nu
   const result = { updated: 0, unreadable: 0 }
   // cross-organization: the encryption key is the server's, so every stored secret is moved to it
   const rows = await db
-    .select({ id: webhooks.id, organizationId: webhooks.organizationId, secret: webhooks.secret })
+    .select({ id: webhooks.id, organizationId: webhooks.organizationId, secret: webhooks.secret, previousSecret: webhooks.previousSecret })
     .from(webhooks)
   for (const row of rows) {
-    try {
-      const { value, stale } = decryptSecret(row.secret, secretContext(row.id))
-      if (!stale) continue
-      await db
-        .update(webhooks)
-        .set({ secret: encryptSecret(value, secretContext(row.id)) })
-        .where(inOrganization(webhooks, row.organizationId, eq(webhooks.id, row.id)))
-      result.updated++
-    } catch {
-      result.unreadable++
+    for (const [column, stored, context] of [
+      ['secret', row.secret, secretContext(row.id)],
+      ['previousSecret', row.previousSecret, previousContext(row.id)],
+    ] as const) {
+      if (stored === null) continue
+      try {
+        const { value, stale } = decryptSecret(stored, context)
+        if (!stale) continue
+        await db
+          .update(webhooks)
+          .set({ [column]: encryptSecret(value, context) })
+          .where(inOrganization(webhooks, row.organizationId, eq(webhooks.id, row.id)))
+        result.updated++
+      } catch {
+        result.unreadable++
+      }
     }
   }
   return result
@@ -116,7 +134,28 @@ export async function createWebhook(db: DB, organizationId: string, input: Creat
   })
 
   const [created] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
-  return { ...created!, secret }
+  return { ...present(created!), secret }
+}
+
+/**
+ * Gives a webhook a new secret, which is returned here and nowhere else. Deliveries carry a signature of the old
+ * one as well for a day, so the receiver can be changed without a moment in which it refuses them.
+ */
+export async function rotateWebhookSecret(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
+  if (!existing) throw new NotFoundError('Webhook', id)
+  const current = decryptSecret(existing.secret, secretContext(id)).value
+  const secret = `whsec_${randomBytes(32).toString('base64')}`
+  const [updated] = await db
+    .update(webhooks)
+    .set({
+      secret: encryptSecret(secret, secretContext(id)),
+      previousSecret: encryptSecret(current, previousContext(id)),
+      previousSecretExpiresAt: new Date(Date.now() + OVERLAP_HOURS * 3_600_000).toISOString(),
+    })
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
+    .returning()
+  return { ...present(updated), secret }
 }
 
 export async function listWebhooks(
@@ -138,8 +177,7 @@ export async function listWebhooks(
   const hasMore = data.length > limit
   if (hasMore) data.pop()
 
-  // Strip secrets from list response
-  const sanitized = data.map(({ secret, ...rest }) => rest)
+  const sanitized = data.map(present)
 
   return {
     data: sanitized,
@@ -151,8 +189,7 @@ export async function listWebhooks(
 export async function getWebhook(db: DB, organizationId: string, id: string) {
   const [webhook] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   if (!webhook) throw new NotFoundError('Webhook', id)
-  const { secret, ...rest } = webhook
-  return rest
+  return present(webhook)
 }
 
 export async function updateWebhook(db: DB, organizationId: string, id: string, input: UpdateWebhookInput) {
@@ -169,8 +206,7 @@ export async function updateWebhook(db: DB, organizationId: string, id: string, 
   await db.update(webhooks).set(updates).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
 
   const [updated] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
-  const { secret, ...rest } = updated!
-  return rest
+  return present(updated!)
 }
 
 export async function deleteWebhook(db: DB, organizationId: string, id: string) {
@@ -276,8 +312,12 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
   }
 
   let secret: string
+  let previous: string[] = []
   try {
     secret = decryptSecret(webhook.secret, secretContext(webhook.id)).value
+    if (webhook.previousSecret && webhook.previousSecretExpiresAt && webhook.previousSecretExpiresAt > new Date().toISOString()) {
+      previous = [decryptSecret(webhook.previousSecret, previousContext(webhook.id)).value]
+    }
   } catch (err) {
     await db
       .update(webhookDeliveries)
@@ -300,7 +340,8 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         'Content-Type': 'application/json',
         'webhook-id': delivery.id,
         'webhook-timestamp': String(timestamp),
-        'webhook-signature': signStandardWebhook(delivery.id, timestamp, body, secret),
+        // Several signatures are separated by a space. A receiver accepts a delivery when one of them is right
+        'webhook-signature': [secret, ...previous].map((key) => signStandardWebhook(delivery.id, timestamp, body, key)).join(' '),
         'X-Pigeons-Signature': signPayload(body, secret),
         'X-Pigeons-Event': delivery.eventType,
         'X-Pigeons-Delivery': delivery.id,

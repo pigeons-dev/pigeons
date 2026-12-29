@@ -98,6 +98,18 @@ webhooksCommand
   })
 
 webhooksCommand
+  .command('rotate-secret <id>')
+  .description('Give a webhook a new secret. It is shown once, and the old one keeps signing deliveries too for 24 hours')
+  .action(
+    run(async (id: string) => {
+      const webhook = await createClient(resolveConfig()).post(`/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`, {})
+      console.log(`✓ New secret for ${webhook.id}. Save it now, it is not shown again:`)
+      console.log(`  ${webhook.secret}`)
+      console.log(`  Deliveries are signed with the old secret too until ${webhook.previousSecretExpiresAt}`)
+    }),
+  )
+
+webhooksCommand
   .command('deliveries <id>')
   .description('List what was sent to a webhook and how it answered')
   .option('--limit <n>', 'Max results', '25')
