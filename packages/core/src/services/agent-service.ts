@@ -4,6 +4,7 @@ import { agents, apiKeys, approvals, contactRules, inboxes, organizations, webho
 import { inOrganization } from '../db/scope.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { DEFAULT_LIMITS } from './policy.js'
+import { closeTasksOf } from './tasks.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../utils/errors.js'
@@ -271,6 +272,7 @@ export async function updateAgent(
 /** Deletes the agent and its keys. Its mailbox is archived, so the mail stays and the address is not reused. */
 export async function deleteAgent(db: DB, organizationId: string, idOrHandle: string) {
   const agent = await findAgent(db, organizationId, idOrHandle)
+  await closeTasksOf(db, organizationId, agent.id)
   await db.batch([
     db
       .update(inboxes)
@@ -278,6 +280,7 @@ export async function deleteAgent(db: DB, organizationId: string, idOrHandle: st
       .where(inOrganization(inboxes, organizationId, eq(inboxes.agentId, agent.id))),
     db.delete(apiKeys).where(inOrganization(apiKeys, organizationId, eq(apiKeys.agentId, agent.id))),
     db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.agentId, agent.id))),
+    db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.matchType, 'agent'), eq(contactRules.match, agent.id))),
     db.delete(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.agentId, agent.id))),
     db
       .update(approvals)

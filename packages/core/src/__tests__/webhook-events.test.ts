@@ -129,6 +129,18 @@ describe('webhook events', () => {
     await inbound('bot@example.com', 'x@bad.example')
     await arrives('message.blocked')
 
+    // two agents
+    await admin('POST', '/agents', { handle: 'helper', limits: { messagesPerTask: 1 } })
+    const task = (await bot('POST', '/agents/me/tasks', { to: 'helper', text: 'T' })).data
+    expect(await arrives('task.received')).toMatchObject({ task_id: task.id, context_id: task.contextId, state: 'submitted' })
+    await admin('POST', `/agents/helper/tasks/${task.id}/messages`, { state: 'working' })
+    expect(await arrives('task.updated')).toMatchObject({ agent_id: agent.id, task_id: task.id, state: 'working' })
+    const helperKey = (await admin('POST', '/api-keys', { name: 'h', agent: 'helper' })).data.key
+    expect((await server.call(helperKey, 'POST', `/agents/me/tasks/${task.id}/messages`, { text: 'Still at it' })).status).toBe(429)
+    await arrives('task.limit_reached')
+    await bot('POST', `/agents/me/tasks/${task.id}/cancel`)
+    await arrives('task.canceled')
+
     const missing = WEBHOOK_EVENTS.filter((event) => seen(event).length === 0)
     expect(missing).toEqual([])
   }, 20_000)

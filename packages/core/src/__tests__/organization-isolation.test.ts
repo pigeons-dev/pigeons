@@ -69,6 +69,9 @@ async function fill() {
     id: generateId('approvalLink'), organizationId: owner, tokenHash: 'x', approvalIds: [ids.approval], sentTo: 'boss@alpha.example', expiresAt: '2999-01-01',
   })
 
+  await make('/agents', { handle: 'billing' })
+  ids.task = (await make('/agents/atlas/tasks', { to: 'billing', text: 'Secret work' })).id
+
   const [thread] = await server.db.select().from(schema.threads)
   ids.thread = thread.id
   ids.delivery = generateId('webhookDelivery')
@@ -121,6 +124,8 @@ const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
 /** Bodies that would succeed on one's own data, so only the organization can be the reason for a refusal. */
 function bodyFor(method: string, path: string): unknown {
   if (method === 'GET' || method === 'DELETE') return undefined
+  if (path.endsWith('/tasks')) return { to: 'atlas', text: 'T' }
+  if (path.endsWith('/tasks/:taskId/messages')) return { text: 'T' }
   if (path.endsWith('/messages')) return { to: 'z@beta.example', subject: 'S', text: 'T' }
   if (path.endsWith('/rules')) return { action: 'allow', match: 'x@beta.example' }
   if (path.endsWith('/enroll')) return { contactId: ids.contact }
@@ -146,6 +151,7 @@ describe('another organization', () => {
           .replace(/^\/:\w+/, `/${first}`)
           .replace(':messageId', ids.message)
           .replace(':threadId', ids.thread)
+          .replace(':taskId', ids.task)
           .replace(':ruleId', ids.rule)
           .replace(':deliveryId', ids.delivery)
         expect(url).not.toContain(':')

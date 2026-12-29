@@ -492,7 +492,7 @@ describe('limits', () => {
     expect((await bot.send('second@other.example')).status).toBe(201)
     expect((await bot.send('third@other.example')).data.error.code).toBe('new_recipient_limit')
     expect((await bot.send('second@other.example')).status).toBe(201)
-    expect((await admin('GET', `/agents/${bot.handle}`)).data.limits).toEqual({ perRecipientPerHour: 3, newRecipientsPerDay: 2, turnsPerThreadPerHour: 20 })
+    expect((await admin('GET', `/agents/${bot.handle}`)).data.limits).toMatchObject({ perRecipientPerHour: 3, newRecipientsPerDay: 2, turnsPerThreadPerHour: 20 })
   })
 
   it('stop two agents that keep answering each other', async () => {

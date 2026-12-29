@@ -70,6 +70,12 @@ export interface AgentLimits {
   perRecipientPerHour?: number
   newRecipientsPerDay?: number
   turnsPerThreadPerHour?: number
+  /** Messages in one task, from both agents together */
+  messagesPerTask?: number
+  /** New tasks for one other agent */
+  tasksPerAgentPerHour?: number
+  /** New tasks for all agents together */
+  tasksPerHour?: number
 }
 
 export const agents = sqliteTable(
@@ -104,10 +110,11 @@ export const contactRules = sqliteTable('contact_rules', {
   id: text('id').primaryKey(),
   ...owner(),
   agentId: text('agent_id'),
-  channel: text('channel', { enum: ['email'] }).notNull().default('email'),
+  channel: text('channel', { enum: ['email', 'agent'] }).notNull().default('email'),
   direction: text('direction', { enum: ['inbound', 'outbound', 'both'] }).notNull().default('both'),
   action: text('action', { enum: ['allow', 'block'] }).notNull(),
-  matchType: text('match_type', { enum: ['address', 'domain'] }).notNull(),
+  matchType: text('match_type', { enum: ['address', 'domain', 'agent'] }).notNull(),
+  /** An address, a domain, or the id of an agent, which survives a new handle */
   match: text('match').notNull(),
   ...timestamps(),
 }, (table) => [index('contact_rules_match_idx').on(table.organizationId, table.match)])
@@ -157,6 +164,43 @@ export const approvalLinks = sqliteTable('approval_links', {
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
 })
+
+export const TASK_STATES = ['submitted', 'working', 'input_required', 'completed', 'failed', 'rejected', 'canceled'] as const
+export type TaskState = (typeof TASK_STATES)[number]
+
+/** Work one agent gives another of the same organization. The states are those of the A2A protocol. */
+export const tasks = sqliteTable('tasks', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  /** Groups a task with its follow-ups */
+  contextId: text('context_id').notNull(),
+  fromAgentId: text('from_agent_id').notNull(),
+  toAgentId: text('to_agent_id').notNull(),
+  state: text('state', { enum: TASK_STATES }).notNull().default('submitted'),
+  /** The start of the request, for lists */
+  summary: text('summary').notNull(),
+  ...timestamps(),
+}, (table) => [
+  index('tasks_to_idx').on(table.organizationId, table.toAgentId, table.state, table.createdAt),
+  index('tasks_from_idx').on(table.organizationId, table.fromAgentId, table.createdAt),
+])
+
+export const taskMessages = sqliteTable('task_messages', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  taskId: text('task_id').notNull(),
+  agentId: text('agent_id').notNull(),
+  /** The sender's own id for the message. Sending it again changes nothing */
+  messageId: text('message_id'),
+  text: text('text'),
+  data: text('data', { mode: 'json' }).$type<Record<string, unknown>>(),
+  /** The state this message moved the task to */
+  state: text('state', { enum: TASK_STATES }),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+}, (table) => [
+  index('task_messages_task_idx').on(table.organizationId, table.taskId, table.createdAt),
+  uniqueIndex('task_messages_sender_unique').on(table.organizationId, table.agentId, table.messageId),
+])
 
 /** Who did what and why it was allowed or stopped. Never holds message text. */
 export const auditLog = sqliteTable('audit_log', {

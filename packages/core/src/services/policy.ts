@@ -19,6 +19,9 @@ export const DEFAULT_LIMITS: Required<AgentLimits> = {
   perRecipientPerHour: 20,
   newRecipientsPerDay: 50,
   turnsPerThreadPerHour: 20,
+  messagesPerTask: 40,
+  tasksPerAgentPerHour: 30,
+  tasksPerHour: 100,
 }
 
 /**
@@ -63,6 +66,38 @@ export async function rulesFor(db: DB, organizationId: string, agentId: string, 
         inArray(contactRules.match, [...matches]),
       ),
     )
+}
+
+/**
+ * Whether one agent may give work to another. Agents of an organization may, unless a rule blocks it on either
+ * side, or an agent only talks to contacts that a rule allows.
+ */
+export async function agentsMayTalk(db: DB, from: Agent, others: Agent[]): Promise<Set<string>> {
+  const rules = await db
+    .select()
+    .from(contactRules)
+    .where(inOrganization(contactRules, from.organizationId, eq(contactRules.matchType, 'agent')))
+  const verdict = (owner: Agent, contact: Agent, direction: Direction, policy: string) => {
+    const matching = rules.filter(
+      (rule) =>
+        rule.match === contact.id &&
+        (rule.agentId === null || rule.agentId === owner.id) &&
+        (rule.direction === 'both' || rule.direction === direction),
+    )
+    // The same order as for email: a block for everyone, then the agent's own rule, then the organization's
+    const rule =
+      matching.find((rule) => !rule.agentId && rule.action === 'block') ??
+      matching.find((rule) => rule.agentId && rule.action === 'block') ??
+      matching.find((rule) => rule.agentId) ??
+      matching[0]
+    return rule ? rule.action === 'allow' : policy !== 'rules_only'
+  }
+  return new Set(
+    others
+      .filter((to) => to.id !== from.id)
+      .filter((to) => verdict(from, to, 'outbound', from.outboundPolicy) && verdict(to, from, 'inbound', to.inboundPolicy))
+      .map((to) => to.id),
+  )
 }
 
 type Verification = 'passed' | 'failed' | 'unknown'

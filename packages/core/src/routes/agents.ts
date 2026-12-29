@@ -12,6 +12,7 @@ import {
 import { audit } from '../services/audit.js'
 import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { addTaskRoutes } from './tasks.js'
 import { addMailboxRoutes, labelFilter } from './mailbox.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -27,7 +28,9 @@ const policy = z.object({
   outbound: z.enum(['allow', 'approve_new', 'rules_only']).optional(),
 })
 const limit = z.number().int().min(0).max(100_000).optional()
-const limits = z.object({ perRecipientPerHour: limit, newRecipientsPerDay: limit, turnsPerThreadPerHour: limit })
+const limits = z.object({ perRecipientPerHour: limit, newRecipientsPerDay: limit, turnsPerThreadPerHour: limit,
+  messagesPerTask: limit, tasksPerAgentPerHour: limit, tasksPerHour: limit,
+})
 
 export const ruleSchema = z.object({
   action: z.enum(['allow', 'block']),
@@ -87,7 +90,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
       }
       const agent = await getAgent(db, organizationOf(req), own)
       if (requested !== 'me' && requested !== agent.id && requested !== agent.handle) throw new NotFoundError('Agent', requested)
-      if (section !== 'messages' && section !== 'threads' && req.method !== 'GET') throw adminOnly()
+      if (!['messages', 'threads', 'tasks'].includes(section) && req.method !== 'GET') throw adminOnly()
       next()
     } catch (err) {
       next(err)
@@ -183,6 +186,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
     }
   })
 
+  addTaskRoutes(router, db, agentOf)
   addMailboxRoutes(router, db, config, '/:agent', async (req) => requireMailbox(db, organizationOf(req), agentOf(req)))
 
   return router
