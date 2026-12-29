@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { and, eq } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, contacts, emails, inboxMessages } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
+import { fireWebhooks } from '../services/webhook-service.js'
 import { isMultiTenant } from '../services/domain-policy.js'
 import { createSnsVerifier, SnsRejectedError, type SnsMessage } from '../services/sns.js'
 import type { DB } from '../db/index.js'
@@ -83,25 +84,31 @@ async function findSent(db: DB, config: Config, sesMessageId: string | undefined
 
 type SentStatus = 'delivered' | 'bounced' | 'complained'
 
-async function setStatus(db: DB, sent: { organizationId: string; emailId: string | null }, status: SentStatus) {
+async function setStatus(
+  db: DB,
+  sent: { organizationId: string; emailId: string | null },
+  status: SentStatus,
+  detail: Record<string, unknown>,
+) {
   if (!sent.emailId) return
   await db
     .update(emails)
     .set({ status })
     .where(inOrganization(emails, sent.organizationId, eq(emails.id, sent.emailId)))
+  await fireWebhooks(db, sent.organizationId, `email.${status}`, { email_id: sent.emailId, ...detail })
 }
 
 async function handleDelivery(db: DB, config: Config, payload: any) {
   const sent = await findSent(db, config, payload.mail?.messageId)
-  if (sent) await setStatus(db, sent, 'delivered')
+  if (sent) await setStatus(db, sent, 'delivered', { delivered_at: payload.delivery?.timestamp })
 }
 
 async function handleBounce(db: DB, config: Config, payload: any) {
   const sent = await findSent(db, config, payload.mail?.messageId)
   if (!sent) return
-  await setStatus(db, sent, 'bounced')
-
   const bounce = payload.bounce
+  await setStatus(db, sent, 'bounced', { bounce_type: bounce?.bounceType, bounced_at: bounce?.timestamp })
+
   if (bounce?.bounceType !== 'Permanent') return
   for (const recipient of bounce.bouncedRecipients ?? []) {
     if (!recipient.emailAddress) continue
@@ -115,7 +122,7 @@ async function handleBounce(db: DB, config: Config, payload: any) {
 async function handleComplaint(db: DB, config: Config, payload: any) {
   const sent = await findSent(db, config, payload.mail?.messageId)
   if (!sent) return
-  await setStatus(db, sent, 'complained')
+  await setStatus(db, sent, 'complained', { complained_at: payload.complaint?.timestamp })
 
   for (const recipient of payload.complaint?.complainedRecipients ?? []) {
     if (!recipient.emailAddress) continue

@@ -12,6 +12,9 @@ import {
 } from '../services/inbox-service.js'
 import { organizationOf } from '../middleware/context.js'
 import { addMailboxRoutes, labelFilter } from './mailbox.js'
+import { requireHttps } from './webhooks.js'
+import { syncInboxWebhook } from '../services/webhook-service.js'
+import { validateWebhookUrl } from '../utils/url-validation.js'
 import { ForbiddenError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -33,6 +36,11 @@ const updateInboxSchema = z.object({
   labels: z.array(z.string()).optional(),
   autoReplyEnabled: z.boolean().optional(),
 })
+
+async function checkWebhookUrl(url: string) {
+  requireHttps(url)
+  await validateWebhookUrl(url)
+}
 
 export function createInboxRoutes(db: DB, config: Config): Router {
   const router = Router()
@@ -56,8 +64,10 @@ export function createInboxRoutes(db: DB, config: Config): Router {
   router.post('/', async (req, res, next) => {
     try {
       const body = createInboxSchema.parse(req.body)
+      if (body.webhookUrl) await checkWebhookUrl(body.webhookUrl)
       const result = await createInbox(db, config, organizationOf(req), body)
-      res.status(201).json(result)
+      const webhookSecret = body.webhookUrl ? await syncInboxWebhook(db, organizationOf(req), result, body.webhookUrl) : null
+      res.status(201).json({ ...result, ...(webhookSecret ? { webhookSecret } : {}) })
     } catch (err) {
       next(err)
     }
@@ -90,8 +100,11 @@ export function createInboxRoutes(db: DB, config: Config): Router {
   router.patch('/:id', async (req, res, next) => {
     try {
       const body = updateInboxSchema.parse(req.body)
+      if (body.webhookUrl) await checkWebhookUrl(body.webhookUrl)
       const result = await updateInbox(db, organizationOf(req), req.params.id, body)
-      res.json(result)
+      const webhookSecret =
+        body.webhookUrl !== undefined ? await syncInboxWebhook(db, organizationOf(req), result, body.webhookUrl) : null
+      res.json({ ...result, ...(webhookSecret ? { webhookSecret } : {}) })
     } catch (err) {
       next(err)
     }

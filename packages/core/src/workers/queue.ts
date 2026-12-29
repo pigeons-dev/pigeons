@@ -3,6 +3,7 @@ import { jobs, organizations } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleSendEmail } from './handlers/send-email.js'
 import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
+import { expireApproval, notifyApprover } from '../services/approvals.js'
 import { handleSendCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
 import type { DB } from '../db/index.js'
@@ -16,6 +17,8 @@ const handlers: Record<string, JobHandler> = {
   'webhook.deliver': handleWebhookDeliver,
   send_campaign: handleSendCampaign,
   process_sequence_step: handleProcessSequenceStep,
+  'approval.notify': (db, config, payload) => notifyApprover(db, config, payload.organizationId as string),
+  'approval.expire': (db, _config, payload) => expireApproval(db, payload.approvalId as string),
 }
 
 export function createWorker(db: DB, config: Config) {

@@ -3,12 +3,13 @@ import { eq, desc, lt } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
-import { NotFoundError } from '../utils/errors.js'
+import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { decryptSecret, encryptSecret } from '../utils/secret-box.js'
 import { validateWebhookUrl, fetchWebhook } from '../utils/url-validation.js'
 import type { DB } from '../db/index.js'
 
-const VALID_EVENTS = [
+export const WEBHOOK_EVENTS = [
   'email.sent',
   'email.delivered',
   'email.opened',
@@ -17,6 +18,13 @@ const VALID_EVENTS = [
   'email.failed',
   'inbox.message.received',
   'inbox.message.sent',
+  'message.held',
+  'message.approved',
+  'message.rejected',
+  'message.canceled',
+  'message.expired',
+  'message.blocked',
+  'thread.limit_reached',
   'contact.created',
   'contact.updated',
   'contact.unsubscribed',
@@ -25,10 +33,19 @@ const VALID_EVENTS = [
   'sequence.step.sent',
 ] as const
 
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
+
+/** Blocked mail is for the operator, so a webhook that belongs to one agent does not hear about it. */
+const OPERATOR_ONLY = new Set<string>(['message.blocked'])
+
 export interface CreateWebhookInput {
   url: string
   events: string[]
   secret?: string
+  /** Only hear about this agent */
+  agentId?: string | null
+  /** Set when this is the webhookUrl of an inbox */
+  inboxId?: string
 }
 
 export interface UpdateWebhookInput {
@@ -75,6 +92,8 @@ export async function createWebhook(db: DB, organizationId: string, input: Creat
   await db.insert(webhooks).values({
     organizationId: organizationId,
     id,
+    agentId: input.agentId ?? null,
+    inboxId: input.inboxId ?? null,
     url: input.url,
     events: input.events,
     secret: encryptSecret(secret, secretContext(id)),
@@ -128,6 +147,8 @@ export async function updateWebhook(db: DB, organizationId: string, id: string, 
   if (input.url !== undefined) updates.url = input.url
   if (input.events !== undefined) updates.events = input.events
   if (input.status !== undefined) updates.status = input.status
+  // Turning it back on gives it a fresh start, or the next failure would disable it again
+  if (input.status === 'active') updates.failureCount = 0
 
   await db.update(webhooks).set(updates).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
 
@@ -169,7 +190,7 @@ export function signStandardWebhook(id: string, timestamp: number, payload: stri
 export async function fireWebhooks(
   db: DB,
   organizationId: string,
-  eventType: string,
+  eventType: WebhookEvent,
   payload: Record<string, unknown>,
 ) {
   const matchingWebhooks = await db
@@ -177,7 +198,11 @@ export async function fireWebhooks(
     .from(webhooks)
     .where(inOrganization(webhooks, organizationId, eq(webhooks.status, 'active')))
 
-  const matching = matchingWebhooks.filter((w) => w.events.includes(eventType))
+  const matching = matchingWebhooks.filter(
+    (webhook) =>
+      webhook.events.includes(eventType) &&
+      (!webhook.agentId || (webhook.agentId === payload.agent_id && !OPERATOR_ONLY.has(eventType))),
+  )
 
   for (const webhook of matching) {
     const deliveryId = generateId('webhookDelivery')
@@ -342,4 +367,80 @@ async function handleDeliveryFailure(
       .set({ status: 'disabled' as const })
       .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
   }
+}
+
+export async function listDeliveries(
+  db: DB,
+  organizationId: string,
+  webhookId: string,
+  opts: { limit?: number; cursor?: string } = {},
+) {
+  await getWebhook(db, organizationId, webhookId)
+  const limit = Math.min(opts.limit || 25, 100)
+  const rows = await db
+    .select()
+    .from(webhookDeliveries)
+    .where(
+      inOrganization(
+        webhookDeliveries,
+        organizationId,
+        eq(webhookDeliveries.webhookId, webhookId),
+        afterCursor(webhookDeliveries, opts.cursor),
+      ),
+    )
+    .orderBy(desc(webhookDeliveries.createdAt), desc(webhookDeliveries.id))
+    .limit(limit + 1)
+  const data = rows.slice(0, limit)
+  const hasMore = rows.length > limit
+  return { data, has_more: hasMore, next_cursor: hasMore ? encodeCursor(data[data.length - 1]) : null }
+}
+
+/**
+ * Sends a delivery again. It keeps its id, which is also the webhook-id header, so a receiver that already
+ * handled it can tell.
+ */
+export async function replayDelivery(db: DB, organizationId: string, webhookId: string, deliveryId: string) {
+  const webhook = await getWebhook(db, organizationId, webhookId)
+  if (webhook.status !== 'active') throw new ValidationError('This webhook is disabled. Set its status to active first')
+  const [delivery] = await db
+    .select()
+    .from(webhookDeliveries)
+    .where(
+      inOrganization(
+        webhookDeliveries,
+        organizationId,
+        eq(webhookDeliveries.webhookId, webhookId),
+        eq(webhookDeliveries.id, deliveryId),
+      ),
+    )
+    .limit(1)
+  if (!delivery) throw new NotFoundError('Delivery', deliveryId)
+  await db.insert(jobs).values({
+    id: generateId('job'), organizationId, type: 'webhook.deliver', payload: { deliveryId, webhookId }, status: 'pending',
+  })
+  return { id: deliveryId, status: 'queued' }
+}
+
+/** Keeps an inbox's webhookUrl working: it is a webhook of its agent for new mail. Returns a new signing secret. */
+export async function syncInboxWebhook(
+  db: DB,
+  organizationId: string,
+  inbox: { id: string; agentId: string | null },
+  url: string | null,
+): Promise<string | null> {
+  const [existing] = await db
+    .select()
+    .from(webhooks)
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.inboxId, inbox.id)))
+    .limit(1)
+  if (existing && url) {
+    await updateWebhook(db, organizationId, existing.id, { url, status: 'active' })
+    return null
+  }
+  if (existing) await deleteWebhook(db, organizationId, existing.id)
+  if (!url) return null
+  const created = await createWebhook(db, organizationId, {
+    url, events: ['inbox.message.received'], agentId: inbox.agentId, inboxId: inbox.id,
+  })
+  return created.secret
 }

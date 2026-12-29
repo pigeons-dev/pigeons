@@ -30,7 +30,8 @@ const configSchema = z.object({
       'PIGEONS_PLATFORM_KEY must be pgn_plat_ followed by at least 32 letters, digits, - or _',
     )
     .optional(),
-  webhookSecret: z.string().optional(),
+  /** Days to keep the audit log. 90 when not set */
+  auditDays: z.coerce.number().int().positive().optional(),
   encryptionKey: z
     .string()
     .refine((value) => parseEncryptionKey(value) !== null, {
@@ -80,7 +81,7 @@ export function loadConfig(): Config {
     fromEmail: process.env.PIGEONS_FROM_EMAIL,
     apiKey: process.env.PIGEONS_API_KEY || undefined,
     platformKey: process.env.PIGEONS_PLATFORM_KEY || undefined,
-    webhookSecret: process.env.PIGEONS_WEBHOOK_SECRET,
+    auditDays: process.env.PIGEONS_AUDIT_DAYS || undefined,
     encryptionKey: process.env.PIGEONS_ENCRYPTION_KEY || undefined,
     previousEncryptionKeys: process.env.PIGEONS_PREVIOUS_ENCRYPTION_KEYS?.split(',')
       .map((key) => key.trim())

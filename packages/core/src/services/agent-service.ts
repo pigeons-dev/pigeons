@@ -1,8 +1,9 @@
 import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
-import { agents, apiKeys, inboxes, organizations } from '../db/schema.js'
+import { agents, apiKeys, approvals, contactRules, inboxes, organizations, webhooks, type AgentLimits } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { requireOwnDomain } from './domain-policy.js'
+import { DEFAULT_LIMITS } from './policy.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../utils/errors.js'
@@ -17,12 +18,20 @@ export const HANDLE_PATTERN = /^[a-z][a-z0-9-]{1,39}$/
 /** `/v1/agents/me` is the calling key's own agent */
 const RESERVED_HANDLES = new Set(['me'])
 
+/** What happens when no contact rule matches. See services/policy.ts */
+export interface AgentPolicy {
+  inbound?: 'allow' | 'rules_only'
+  outbound?: 'allow' | 'approve_new' | 'rules_only'
+}
+
 export interface CreateAgentInput {
   handle: string
   name?: string
   description?: string
   labels?: string[]
   metadata?: Record<string, unknown>
+  policy?: AgentPolicy
+  limits?: AgentLimits
   /** An address, null for no mailbox, or left out to use the organization's default domain */
   email?: string | null
 }
@@ -34,14 +43,19 @@ export interface UpdateAgentInput {
   labels?: string[]
   metadata?: Record<string, unknown>
   status?: 'active' | 'paused'
+  policy?: AgentPolicy
+  limits?: AgentLimits | null
   /** Gives a mailbox to an agent that has none */
   email?: string
 }
 
 function present(agent: AgentRow, mailbox: Mailbox | undefined) {
+  const { inboundPolicy, outboundPolicy, limits, ...rest } = agent
   return {
-    ...agent,
+    ...rest,
     labels: agent.labels ?? [],
+    policy: { inbound: inboundPolicy, outbound: outboundPolicy },
+    limits: { ...DEFAULT_LIMITS, ...limits },
     email: mailbox ? { address: mailbox.emailAddress, inboxId: mailbox.id } : null,
   }
 }
@@ -129,6 +143,9 @@ export async function createAgent(db: DB, config: Config, organizationId: string
     description: input.description ?? null,
     labels: input.labels ?? null,
     metadata: input.metadata ?? null,
+    limits: input.limits ?? null,
+    ...(input.policy?.inbound ? { inboundPolicy: input.policy.inbound } : {}),
+    ...(input.policy?.outbound ? { outboundPolicy: input.policy.outbound } : {}),
   })
 
   try {
@@ -208,6 +225,9 @@ export async function updateAgent(
   if (input.labels !== undefined) updates.labels = input.labels
   if (input.metadata !== undefined) updates.metadata = input.metadata
   if (input.status !== undefined) updates.status = input.status
+  if (input.policy?.inbound) updates.inboundPolicy = input.policy.inbound
+  if (input.policy?.outbound) updates.outboundPolicy = input.policy.outbound
+  if (input.limits !== undefined) updates.limits = input.limits && { ...agent.limits, ...input.limits }
 
   let addMailbox = false
   if (address) {
@@ -257,6 +277,12 @@ export async function deleteAgent(db: DB, organizationId: string, idOrHandle: st
       .set({ status: 'archived', catchAll: false, agentId: null })
       .where(inOrganization(inboxes, organizationId, eq(inboxes.agentId, agent.id))),
     db.delete(apiKeys).where(inOrganization(apiKeys, organizationId, eq(apiKeys.agentId, agent.id))),
+    db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.agentId, agent.id))),
+    db.delete(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.agentId, agent.id))),
+    db
+      .update(approvals)
+      .set({ status: 'canceled' })
+      .where(inOrganization(approvals, organizationId, eq(approvals.agentId, agent.id), eq(approvals.status, 'pending'))),
     db.delete(agents).where(inOrganization(agents, organizationId, eq(agents.id, agent.id))),
   ])
   return { id: agent.id, deleted: true }

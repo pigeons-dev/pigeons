@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { apiKeyOf, isPlatformRequest, organizationOf } from '../middleware/context.js'
+import { actorOf, apiKeyOf, isPlatformRequest, organizationOf } from '../middleware/context.js'
 import { createApiKeyRecord, listApiKeys, revokeApiKey } from '../services/api-key-service.js'
+import { audit } from '../services/audit.js'
 import { ForbiddenError, ValidationError } from '../utils/errors.js'
 import { SCOPE_RESOURCES, canGrant, normalizeScopes } from '../utils/scopes.js'
 import type { DB } from '../db/index.js'
@@ -59,6 +60,9 @@ export function createApiKeyRoutes(db: DB): Router {
       }
 
       const result = await createApiKeyRecord(db, organizationOf(req), { ...body, scopes })
+      await audit(db, organizationOf(req), {
+        actor: actorOf(req), action: 'key.created', agentId: result.agentId, target: result.id, detail: { name: result.name, scopes },
+      })
       res.status(201).json(result)
     } catch (err) {
       next(err)
@@ -77,6 +81,7 @@ export function createApiKeyRoutes(db: DB): Router {
   router.delete('/:id', async (req, res, next) => {
     try {
       const result = await revokeApiKey(db, organizationOf(req), req.params.id)
+      await audit(db, organizationOf(req), { actor: actorOf(req), action: 'key.revoked', target: result.id })
       res.json(result)
     } catch (err) {
       next(err)

@@ -4,6 +4,7 @@ import { inOrganization } from '../../db/scope.js'
 import { requireOwnDomain } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
+import { fireWebhooks } from '../../services/webhook-service.js'
 import type { DB } from '../../db/index.js'
 import type { Config } from '../../config.js'
 
@@ -29,6 +30,7 @@ export async function handleSendEmail(
     await requireOwnDomain(db, config, organizationId, email.from)
   } catch (err) {
     await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+    await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, reason: 'domain_not_registered' })
     throw err
   }
 
@@ -45,6 +47,7 @@ export async function handleSendEmail(
 
   if (filteredTo.length === 0) {
     await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+    await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, reason: 'unsubscribed' })
     return
   }
 
@@ -75,4 +78,5 @@ export async function handleSendEmail(
     .update(emails)
     .set({ status: 'sent', sesMessageId: result.messageId })
     .where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+  await fireWebhooks(db, organizationId, 'email.sent', { email_id: emailId })
 }

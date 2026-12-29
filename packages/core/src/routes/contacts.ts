@@ -6,6 +6,7 @@ import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
+import { fireWebhooks } from '../services/webhook-service.js'
 import type { DB } from '../db/index.js'
 
 const createContactSchema = z.object({
@@ -52,6 +53,7 @@ export function createContactRoutes(db: DB): Router {
       })
 
       const [created] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.created', { contact_id: id, email: body.email })
       res.status(201).json(created)
     } catch (err) {
       next(err)
@@ -89,6 +91,7 @@ export function createContactRoutes(db: DB): Router {
           properties: item.properties ?? null,
         })
 
+        await fireWebhooks(db, organizationOf(req), 'contact.created', { contact_id: id, email: item.email })
         results.push({ id, email: item.email })
         created++
       }
@@ -173,6 +176,7 @@ export function createContactRoutes(db: DB): Router {
       await db.update(contacts).set(updates).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
 
       const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.updated', { contact_id: existing.id, changed: Object.keys(updates) })
       res.json(updated)
     } catch (err) {
       next(err)
@@ -231,6 +235,7 @@ export function createContactRoutes(db: DB): Router {
       }
 
       const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.unsubscribed', { contact_id: existing.id, ...(topicId ? { topic_id: topicId } : {}) })
       res.json(updated)
     } catch (err) {
       next(err)
@@ -264,6 +269,7 @@ export function createContactRoutes(db: DB): Router {
       }
 
       const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.updated', { contact_id: existing.id, changed: ['unsubscribed'] })
       res.json(updated)
     } catch (err) {
       next(err)

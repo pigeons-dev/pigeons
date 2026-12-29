@@ -17,6 +17,22 @@ export function organizationOf(req: Request): string {
   return apiKeyOf(req).organizationId
 }
 
+/** Who made a request, as the audit log names them. */
+export function actorOf(req: Request): string {
+  return `key:${apiKeyOf(req).id}`
+}
+
+/** The agent behind an agent key, or null for an admin key. */
+export function callingAgent(req: Request): string | null {
+  const key = apiKeyOf(req)
+  return key.kind === 'agent' ? key.agentId : null
+}
+
+/** For endpoints where an operator decides. An agent key is refused, whatever it asks. */
+export function requireAdmin(req: Request): void {
+  if (apiKeyOf(req).kind === 'agent') throw new ForbiddenError('An agent key cannot do that. Use an admin key', 'admin_key_required')
+}
+
 export function isPlatformRequest(req: Request): boolean {
   return (req as any).platform === true
 }

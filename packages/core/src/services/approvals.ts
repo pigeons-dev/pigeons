@@ -1,0 +1,398 @@
+import { randomBytes } from 'node:crypto'
+import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm'
+import type { InferSelectModel } from 'drizzle-orm'
+import { agents, approvalLinks, approvals, jobs, organizations } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { audit } from './audit.js'
+import { createContactRule, isPublicMailDomain } from './contact-rules.js'
+import { domainOf } from './domain-policy.js'
+import { sendEmail } from './email-sender.js'
+import { sendInboxMessage, type Hold, type SendInboxMessageInput } from './inbox-sender.js'
+import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
+import { hashApiKey } from '../utils/crypto.js'
+import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { generateId } from '../utils/id.js'
+import type { DB } from '../db/index.js'
+import type { Config } from '../config.js'
+
+type Approval = InferSelectModel<typeof approvals>
+
+export const MAX_WAIT_HOURS = 72
+/** Messages held within this time of the last email are gathered into the next one */
+const GATHER_MS = 10 * 60 * 1000
+
+/** Silence never means yes: once the time is up, a pending approval counts as expired, whatever the row says. */
+function present(approval: Approval) {
+  const expired = approval.status === 'pending' && approval.expiresAt <= new Date().toISOString()
+  const { notifiedAt: _notifiedAt, ...rest } = approval
+  return { ...rest, status: expired ? ('expired' as const) : approval.status }
+}
+
+export type PresentedApproval = ReturnType<typeof present>
+
+const eventData = (approval: Approval) => ({
+  approval_id: approval.id,
+  agent_id: approval.agentId,
+  inbox_id: approval.inboxId,
+  status: approval.status,
+  ...(approval.messageId ? { message_id: approval.messageId } : {}),
+})
+
+export async function holdMessage(
+  db: DB,
+  organizationId: string,
+  held: {
+    agentId: string
+    inboxId: string
+    hold: Hold
+    input: SendInboxMessageInput & { to: string[] }
+    reason?: string
+    expiresInHours?: number
+    actor: string
+  },
+): Promise<PresentedApproval> {
+  const id = generateId('approval')
+  const hours = Math.min(held.expiresInHours ?? MAX_WAIT_HOURS, MAX_WAIT_HOURS)
+  const expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString()
+  await db.insert(approvals).values({
+    id,
+    organizationId,
+    agentId: held.agentId,
+    inboxId: held.inboxId,
+    why: held.hold.why,
+    recipients: held.hold.recipients,
+    reason: held.reason ?? null,
+    message: held.input,
+    expiresAt,
+  })
+  const approval = await find(db, organizationId, id)
+  await db.insert(jobs).values({
+    id: generateId('job'), organizationId, type: 'approval.expire', payload: { approvalId: id }, runAt: expiresAt,
+  })
+  await scheduleNotice(db, organizationId)
+  await audit(db, organizationId, {
+    actor: held.actor, action: 'message.held', agentId: held.agentId, target: held.hold.recipients.join(', '), detail: { approval: id, why: held.hold.why },
+  })
+  await fireWebhooks(db, organizationId, 'message.held', eventData(approval))
+  return present(approval)
+}
+
+async function find(db: DB, organizationId: string, id: string, agentId?: string): Promise<Approval> {
+  const [approval] = await db
+    .select()
+    .from(approvals)
+    .where(inOrganization(approvals, organizationId, eq(approvals.id, id), agentId ? eq(approvals.agentId, agentId) : undefined))
+    .limit(1)
+  if (!approval) throw new NotFoundError('Approval', id)
+  return approval
+}
+
+/** One approval. With `waitSeconds` the answer comes as soon as there is a decision, or when the time is up. */
+export async function getApproval(
+  db: DB,
+  organizationId: string,
+  id: string,
+  opts: { agentId?: string; waitSeconds?: number; closed?: () => boolean } = {},
+): Promise<PresentedApproval> {
+  const until = Date.now() + Math.min(opts.waitSeconds ?? 0, 30) * 1000
+  for (;;) {
+    const approval = present(await find(db, organizationId, id, opts.agentId))
+    if (approval.status !== 'pending' || Date.now() >= until || opts.closed?.()) return approval
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, until - Date.now())))
+  }
+}
+
+export async function listApprovals(
+  db: DB,
+  organizationId: string,
+  opts: { status?: string; agentId?: string; limit?: number; cursor?: string } = {},
+) {
+  const limit = Math.min(opts.limit || 25, 100)
+  const rows = await db
+    .select()
+    .from(approvals)
+    .where(
+      inOrganization(
+        approvals,
+        organizationId,
+        opts.agentId ? eq(approvals.agentId, opts.agentId) : undefined,
+        opts.status ? eq(approvals.status, opts.status as Approval['status']) : undefined,
+        opts.status === 'pending' ? gt(approvals.expiresAt, new Date().toISOString()) : undefined,
+        afterCursor(approvals, opts.cursor),
+      ),
+    )
+    .orderBy(desc(approvals.createdAt), desc(approvals.id))
+    .limit(limit + 1)
+  const data = rows.slice(0, limit)
+  const hasMore = rows.length > limit
+  return { data: data.map(present), has_more: hasMore, next_cursor: hasMore ? encodeCursor(data[data.length - 1]) : null }
+}
+
+/**
+ * Moves an approval out of `pending`, exactly once. Two people, or two clicks, can decide at the same moment: only
+ * one of the updates finds it still pending.
+ */
+async function settle(
+  db: DB,
+  organizationId: string,
+  id: string,
+  decision: { status: 'approved' | 'rejected' | 'canceled'; by: string; reason?: string | null },
+): Promise<Approval> {
+  const now = new Date().toISOString()
+  const claimed = await db
+    .update(approvals)
+    .set({ status: decision.status, decidedAt: now, decidedBy: decision.by, decisionReason: decision.reason ?? null })
+    .where(inOrganization(approvals, organizationId, eq(approvals.id, id), eq(approvals.status, 'pending'), gt(approvals.expiresAt, now)))
+    .returning()
+  if (claimed.length > 0) return claimed[0]
+  const { status } = present(await find(db, organizationId, id))
+  throw new ConflictError(`This approval is already ${status}`, 'approval_closed')
+}
+
+export type Scope = 'address' | 'domain'
+
+/** Turns "always allow" or "always block" into contact rules for the addresses a message was held for. */
+async function remember(db: DB, approval: Approval, action: 'allow' | 'block', scope: Scope, actor: string) {
+  const targets = new Set(approval.recipients.map((address) => (scope === 'domain' ? domainOf(address) : address)))
+  for (const match of targets) {
+    try {
+      await createContactRule(db, approval.organizationId, approval.agentId, { action, match, direction: 'outbound' }, actor)
+    } catch (err) {
+      // An earlier rule for the same contact already says something, and it stays in charge
+      if (!(err instanceof ConflictError)) throw err
+    }
+  }
+}
+
+export async function approve(
+  db: DB,
+  config: Config,
+  organizationId: string,
+  id: string,
+  decision: { by: string; allow?: Scope; subject?: string; text?: string; html?: string },
+): Promise<PresentedApproval> {
+  const pending = await find(db, organizationId, id)
+  if (decision.allow === 'domain') {
+    const open = pending.recipients.map(domainOf).find(isPublicMailDomain)
+    if (open) throw new ValidationError(`Anyone can have an address at ${open}. Allow the address instead`, 'public_mail_domain')
+  }
+
+  const approval = await settle(db, organizationId, id, { status: 'approved', by: decision.by })
+  const edits = Object.fromEntries(
+    (['subject', 'text', 'html'] as const).filter((field) => decision[field] !== undefined).map((field) => [field, decision[field]]),
+  )
+  const message = { ...approval.message, ...edits }
+  try {
+    const result = await sendInboxMessage(db, config, organizationId, approval.inboxId, message, {
+      actor: decision.by, asAgent: true, approved: true,
+    })
+    if (result.held) throw new Error('An approved message was held again')
+    await db
+      .update(approvals)
+      .set({ messageId: result.message.id, message })
+      .where(inOrganization(approvals, organizationId, eq(approvals.id, id)))
+  } catch (err) {
+    // Nothing was sent, so the person can try again once the cause is fixed
+    await db
+      .update(approvals)
+      .set({ status: 'pending', decidedAt: null, decidedBy: null })
+      .where(inOrganization(approvals, organizationId, eq(approvals.id, id), isNull(approvals.messageId)))
+    throw err
+  }
+  if (decision.allow) await remember(db, approval, 'allow', decision.allow, decision.by)
+  return finish(db, organizationId, id, 'message.approved', decision.by, { edited: Object.keys(edits), allowed: decision.allow })
+}
+
+export async function reject(
+  db: DB,
+  organizationId: string,
+  id: string,
+  decision: { by: string; reason?: string; block?: Scope },
+): Promise<PresentedApproval> {
+  const approval = await settle(db, organizationId, id, { status: 'rejected', by: decision.by, reason: decision.reason })
+  if (decision.block) await remember(db, approval, 'block', decision.block, decision.by)
+  return finish(db, organizationId, id, 'message.rejected', decision.by, { blocked: decision.block })
+}
+
+/** The agent, or an operator, no longer wants the message sent. */
+export async function cancel(db: DB, organizationId: string, id: string, by: string, agentId?: string): Promise<PresentedApproval> {
+  await find(db, organizationId, id, agentId)
+  await settle(db, organizationId, id, { status: 'canceled', by })
+  return finish(db, organizationId, id, 'message.canceled', by, {})
+}
+
+async function finish(db: DB, organizationId: string, id: string, event: WebhookEvent, actor: string, detail: Record<string, unknown>) {
+  const approval = await find(db, organizationId, id)
+  await audit(db, organizationId, {
+    actor, action: event, agentId: approval.agentId, target: approval.recipients.join(', '), detail: { approval: id, ...detail },
+  })
+  await fireWebhooks(db, organizationId, event, eventData(approval))
+  return present(approval)
+}
+
+/** Closes an approval nobody answered. The message is not sent. */
+export async function expireApproval(db: DB, id: string): Promise<void> {
+  const [approval] = await db
+    .select()
+    .from(approvals)
+    // cross-organization: the job names the approval, and everything after this stays in its organization
+    .where(eq(approvals.id, id))
+    .limit(1)
+  if (!approval || approval.status !== 'pending' || approval.expiresAt > new Date().toISOString()) return
+  const closed = await db
+    .update(approvals)
+    .set({ status: 'expired' })
+    .where(inOrganization(approvals, approval.organizationId, eq(approvals.id, id), eq(approvals.status, 'pending')))
+    .returning()
+  if (closed.length > 0) await finish(db, approval.organizationId, id, 'message.expired', 'system', {})
+}
+
+// ---------------------------------------------------------------------------
+// Telling the approver
+// ---------------------------------------------------------------------------
+
+/** Plans one email for everything waiting. The first goes out at once, and later ones are gathered. */
+async function scheduleNotice(db: DB, organizationId: string): Promise<void> {
+  const [organization] = await db
+    .select({ approverEmail: organizations.approverEmail })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1)
+  if (!organization?.approverEmail) return
+
+  const [planned] = await db
+    .select({ id: jobs.id })
+    .from(jobs)
+    .where(inOrganization(jobs, organizationId, eq(jobs.type, 'approval.notify'), eq(jobs.status, 'pending')))
+    .limit(1)
+  if (planned) return
+
+  const [last] = await db
+    .select({ notifiedAt: approvals.notifiedAt })
+    .from(approvals)
+    .where(inOrganization(approvals, organizationId, isNotNull(approvals.notifiedAt)))
+    .orderBy(desc(approvals.notifiedAt))
+    .limit(1)
+  const next = last?.notifiedAt ? new Date(last.notifiedAt).getTime() + GATHER_MS : 0
+  await db.insert(jobs).values({
+    id: generateId('job'),
+    organizationId,
+    type: 'approval.notify',
+    payload: { organizationId },
+    runAt: new Date(Math.max(Date.now(), next)).toISOString(),
+  })
+}
+
+const publicUrl = (config: Config) =>
+  config.baseUrl?.toLowerCase().startsWith('https://') ? config.baseUrl.replace(/\/+$/, '') : null
+
+/** Emails the approver one link to a page with everything that is waiting. */
+export async function notifyApprover(db: DB, config: Config, organizationId: string): Promise<void> {
+  const [organization] = await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1)
+  if (!organization?.approverEmail) return
+  const waiting = await db
+    .select()
+    .from(approvals)
+    .where(
+      inOrganization(
+        approvals,
+        organizationId,
+        eq(approvals.status, 'pending'),
+        isNull(approvals.notifiedAt),
+        gt(approvals.expiresAt, new Date().toISOString()),
+      ),
+    )
+    .orderBy(approvals.createdAt)
+    .limit(50)
+  if (waiting.length === 0) return
+
+  const names = new Map(
+    (
+      await db
+        .select({ id: agents.id, handle: agents.handle })
+        .from(agents)
+        .where(inOrganization(agents, organizationId, inArray(agents.id, waiting.map((approval) => approval.agentId))))
+    ).map((agent) => [agent.id, agent.handle]),
+  )
+
+  const base = publicUrl(config)
+  let link: string | null = null
+  if (base) {
+    const token = randomBytes(32).toString('base64url')
+    await db.insert(approvalLinks).values({
+      id: generateId('approvalLink'),
+      organizationId,
+      tokenHash: hashApiKey(token),
+      approvalIds: waiting.map((approval) => approval.id),
+      sentTo: organization.approverEmail,
+      expiresAt: waiting.map((approval) => approval.expiresAt).sort().at(-1)!,
+    })
+    link = `${base}/v1/a/${token}`
+  }
+
+  const lines = waiting.map(
+    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${approval.message.to.join(', ')}: ${approval.message.subject ?? ''}`,
+  )
+  const first = waiting[0]
+  await sendEmail(config, {
+    from: organization.fromEmail ?? config.fromEmail,
+    to: [organization.approverEmail],
+    subject:
+      waiting.length === 1
+        ? `Approve an email from ${names.get(first.agentId) ?? 'an agent'} to ${first.recipients[0]}?`
+        : `${waiting.length} agent emails are waiting for your approval`,
+    text: [
+      waiting.length === 1 ? 'An agent wants to send this email:' : 'Agents want to send these emails:',
+      '',
+      ...lines,
+      '',
+      link
+        ? `Read and decide: ${link}`
+        : `Read and decide with the CLI:\n${waiting.map((approval) => `  pigeons approvals show ${approval.id}`).join('\n')}`,
+      '',
+      'Nothing is sent unless you approve it. Without an answer, it is dropped.',
+      ...(link ? ['Anyone with this link can decide for you, so do not forward this email.'] : []),
+    ].join('\n'),
+  })
+
+  const now = new Date().toISOString()
+  await db
+    .update(approvals)
+    .set({ notifiedAt: now })
+    .where(inOrganization(approvals, organizationId, inArray(approvals.id, waiting.map((approval) => approval.id))))
+}
+
+/** What an approval link gives access to: the approvals of one email, and who it was sent to. */
+export async function openLink(db: DB, token: string) {
+  const [link] = await db
+    .select()
+    .from(approvalLinks)
+    // cross-organization: the link carries only the token, which belongs to one email
+    .where(and(eq(approvalLinks.tokenHash, hashApiKey(token)), gt(approvalLinks.expiresAt, new Date().toISOString())))
+    .limit(1)
+  if (!link) return null
+  const { organizationId } = link
+  const [organization] = await db
+    .select({ status: organizations.status })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1)
+  if (organization?.status !== 'active') return null
+
+  const rows = await db
+    .select()
+    .from(approvals)
+    .where(inOrganization(approvals, organizationId, inArray(approvals.id, link.approvalIds)))
+    .orderBy(approvals.createdAt)
+  const handles = await db
+    .select({ id: agents.id, handle: agents.handle })
+    .from(agents)
+    .where(inOrganization(agents, organizationId, inArray(agents.id, rows.map((row) => row.agentId))))
+  const handleOf = new Map(handles.map((agent) => [agent.id, agent.handle]))
+  return {
+    organizationId,
+    sentTo: link.sentTo,
+    approvals: rows.map((row) => ({ ...present(row), agent: handleOf.get(row.agentId) ?? 'deleted agent' })),
+  }
+}

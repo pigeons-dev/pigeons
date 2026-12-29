@@ -57,9 +57,20 @@ export const organizations = sqliteTable('organizations', {
   defaultDomain: text('default_domain'),
   /** Sender for email that does not name one. Falls back to PIGEONS_FROM_EMAIL */
   fromEmail: text('from_email'),
+  /** Who is asked, by email, to decide on messages held for approval */
+  approverEmail: text('approver_email'),
+  /** A line added to email sent with an agent key, such as one saying that an AI wrote it */
+  aiNotice: text('ai_notice'),
   metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
   ...timestamps(),
 })
+
+/** Limits on what an agent sends with its own key. A missing one uses the default in services/policy.ts */
+export interface AgentLimits {
+  perRecipientPerHour?: number
+  newRecipientsPerDay?: number
+  turnsPerThreadPerHour?: number
+}
 
 export const agents = sqliteTable(
   'agents',
@@ -76,10 +87,89 @@ export const agents = sqliteTable(
     })
       .notNull()
       .default('active'),
+    /** Who may write to the agent when no contact rule matches */
+    inboundPolicy: text('inbound_policy', { enum: ['allow', 'rules_only'] }).notNull().default('allow'),
+    /** Who the agent may write to, with its own key, when no contact rule matches */
+    outboundPolicy: text('outbound_policy', { enum: ['allow', 'approve_new', 'rules_only'] })
+      .notNull()
+      .default('approve_new'),
+    limits: text('limits', { mode: 'json' }).$type<AgentLimits>(),
     ...timestamps(),
   },
   (table) => [uniqueIndex('agents_organization_handle_unique').on(table.organizationId, table.handle)],
 )
+
+/** Allows or blocks a contact, for one agent or, without an agent, for the whole organization. */
+export const contactRules = sqliteTable('contact_rules', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  agentId: text('agent_id'),
+  channel: text('channel', { enum: ['email'] }).notNull().default('email'),
+  direction: text('direction', { enum: ['inbound', 'outbound', 'both'] }).notNull().default('both'),
+  action: text('action', { enum: ['allow', 'block'] }).notNull(),
+  matchType: text('match_type', { enum: ['address', 'domain'] }).notNull(),
+  match: text('match').notNull(),
+  ...timestamps(),
+}, (table) => [index('contact_rules_match_idx').on(table.organizationId, table.match)])
+
+/** A message an agent wants to send, waiting for a person to decide. */
+export const approvals = sqliteTable('approvals', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  agentId: text('agent_id').notNull(),
+  inboxId: text('inbox_id').notNull(),
+  status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'canceled'] }).notNull().default('pending'),
+  /** Why it was held */
+  why: text('why', { enum: ['new_recipient', 'sender_check_failed'] }).notNull(),
+  /** The addresses it was held for */
+  recipients: text('recipients', { mode: 'json' }).notNull().$type<string[]>(),
+  /** The agent's own explanation */
+  reason: text('reason'),
+  message: text('message', { mode: 'json' }).notNull().$type<HeldMessage>(),
+  expiresAt: text('expires_at').notNull(),
+  notifiedAt: text('notified_at'),
+  decidedAt: text('decided_at'),
+  decidedBy: text('decided_by'),
+  decisionReason: text('decision_reason'),
+  /** The message that was sent, once approved */
+  messageId: text('message_id'),
+  ...timestamps(),
+}, (table) => [index('approvals_organization_status_idx').on(table.organizationId, table.status, table.createdAt)])
+
+/** What the agent asked to send. */
+export interface HeldMessage {
+  to: string[]
+  cc?: string[]
+  subject?: string
+  html?: string
+  text?: string
+  inReplyTo?: string
+  labels?: string[]
+}
+
+/** The link in an approval email. Only a hash of its token is kept. */
+export const approvalLinks = sqliteTable('approval_links', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  tokenHash: text('token_hash').notNull().unique(),
+  approvalIds: text('approval_ids', { mode: 'json' }).notNull().$type<string[]>(),
+  sentTo: text('sent_to').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+/** Who did what and why it was allowed or stopped. Never holds message text. */
+export const auditLog = sqliteTable('audit_log', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  /** `key:<id>`, `person:<email>` or `system` */
+  actor: text('actor').notNull(),
+  action: text('action').notNull(),
+  agentId: text('agent_id'),
+  target: text('target'),
+  detail: text('detail', { mode: 'json' }).$type<Record<string, unknown>>(),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+}, (table) => [index('audit_log_organization_created_idx').on(table.organizationId, table.createdAt)])
 
 export const apiKeys = sqliteTable('api_keys', {
   id: text('id').primaryKey(),
@@ -288,12 +378,24 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   labels: text('labels', { mode: 'json' }).$type<string[]>(),
   headers: text('headers', { mode: 'json' }).$type<Record<string, string>>(),
   authentication: text('authentication', { mode: 'json' }).$type<MessageAuthentication>(),
+  /** How far an inbound sender can be trusted, see services/policy.ts */
+  trust: text('trust', { enum: ['allowed', 'known', 'stranger', 'unverified'] }),
+  /** Things worth knowing before acting on the message, such as text a person would not see */
+  warnings: text('warnings', { mode: 'json' }).$type<string[]>(),
+  /** Sent by a program: an out-of-office reply, a bounce or a mailing list */
+  automatic: integer('automatic', { mode: 'boolean' }).notNull().default(false),
+  /** Stopped by a contact rule. Kept for the operator and never shown to the agent */
+  blocked: integer('blocked', { mode: 'boolean' }).notNull().default(false),
   ...timestamps(),
 })
 
 export const webhooks = sqliteTable('webhooks', {
   id: text('id').primaryKey(),
   ...owner(),
+  /** Only hear about this agent */
+  agentId: text('agent_id'),
+  /** Set when this is the webhookUrl of an inbox */
+  inboxId: text('inbox_id').unique(),
   url: text('url').notNull(),
   events: text('events', { mode: 'json' }).notNull().$type<string[]>(),
   secret: text('secret').notNull(),

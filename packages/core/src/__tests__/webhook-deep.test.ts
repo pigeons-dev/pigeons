@@ -355,7 +355,7 @@ describe('fireWebhooks', () => {
 
   it('handles no matching webhooks gracefully', async () => {
     await expect(
-      fireWebhooks(db, 'org_default', 'totally.unknown.event', { data: true }),
+      fireWebhooks(db, 'org_default', 'totally.unknown.event' as any, { data: true }),
     ).resolves.toBeUndefined()
   })
 })

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import express, { type Express } from 'express'
-import { createAuthMiddleware, requirePlatformKey, requireScopes } from './middleware/auth.js'
+import { createAuthMiddleware, noAgentKeys, requirePlatformKey, requireScopes } from './middleware/auth.js'
 import { errorHandler } from './middleware/error-handler.js'
 import { createIdempotencyMiddleware } from './middleware/idempotency.js'
 import { rateLimit } from './middleware/rate-limit.js'
@@ -8,7 +8,10 @@ import { createEmailRoutes } from './routes/emails.js'
 import { createDomainRoutes } from './routes/domains.js'
 import { createApiKeyRoutes, createOwnApiKeyRoute } from './routes/api-keys.js'
 import { createAgentRoutes } from './routes/agents.js'
-import { createOrganizationRoutes, createOwnOrganizationRoutes } from './routes/organizations.js'
+import { createApprovalPageRoutes } from './routes/approval-page.js'
+import { createApprovalRoutes } from './routes/approvals.js'
+import { createAuditRoutes } from './routes/audit.js'
+import { createOrganizationRoutes, createOwnOrganizationRoutes, createRuleRoutes } from './routes/organizations.js'
 import { createTemplateRoutes } from './routes/templates.js'
 import { createContactRoutes } from './routes/contacts.js'
 import { createSesEventRoutes } from './routes/ses-events.js'
@@ -63,6 +66,9 @@ export function createApp(db: DB, config: Config): Express {
   api.use('/organization', limit(rl.domains), createOwnOrganizationRoutes(db, config))
   api.use('/api-keys/self', limit(rl.inboxes), createOwnApiKeyRoute())
   api.use('/agents', limit(rl.agents ?? rl.inboxes), requireScopes(db, 'agents'), createAgentRoutes(db, config))
+  api.use('/rules', limit(rl.inboxes), requireScopes(db, 'agents'), noAgentKeys, createRuleRoutes(db))
+  api.use('/approvals', limit(rl.inboxes), requireScopes(db, 'approvals'), createApprovalRoutes(db, config))
+  api.use('/audit', limit(rl.inboxes), requireScopes(db, 'audit'), createAuditRoutes(db))
   api.use('/emails', limit(rl.emails), requireScopes(db, 'emails'), createEmailRoutes(db, config))
   api.use('/domains', limit(rl.domains), requireScopes(db, 'domains'), createDomainRoutes(db, config))
   api.use('/api-keys', limit(rl.apiKeys), requireScopes(db, 'api_keys'), createApiKeyRoutes(db))
@@ -79,6 +85,7 @@ export function createApp(db: DB, config: Config): Express {
   // use (mail proxies fetch many pixels, SNS sends bursts) and only stop a flood.
   app.use('/v1/t', createTrackingRoutes(db, config))
   app.use('/v1/u', rateLimit({ windowMs: 60_000, max: 60 }), createUnsubscribeRoutes(db))
+  app.use('/v1/a', rateLimit({ windowMs: 60_000, max: 60 }), createApprovalPageRoutes(db, config))
 
   // SNS sends notifications with Content-Type: text/plain containing JSON
   const snsTextParser = express.json({ type: 'text/plain' })

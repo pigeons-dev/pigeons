@@ -7,6 +7,7 @@ import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { requireOwnDomain, resolveSender } from '../services/domain-policy.js'
+import { fireWebhooks } from '../services/webhook-service.js'
 import { matchAudienceFilter } from '../services/audience-filter.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -194,6 +195,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         runAt: scheduledAt ?? new Date().toISOString(),
       })
 
+      if (!scheduledAt) await fireWebhooks(db, organizationOf(req), 'campaign.sent', { campaign_id: campaign.id, total: eligible.length })
       const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)
       res.json(updated)
     } catch (err) {

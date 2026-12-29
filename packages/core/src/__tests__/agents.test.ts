@@ -149,8 +149,8 @@ describe('an agent key', () => {
   it('uses its own mailbox through either set of endpoints', async () => {
     const body = { to: 'person@example.com', subject: 'From the agent', text: 'Hi' }
     expect((await atlas('POST', '/agents/atlas/messages', body)).status).toBe(201)
-    expect((await atlas('POST', `/inboxes/${inboxId}/messages`, body)).status).toBe(201)
-    expect((await atlas('POST', '/agents/me/messages', body)).data.from).toBe('atlas@example.com')
+    expect((await atlas('POST', `/inboxes/${inboxId}/messages`, { ...body, text: 'Second' })).status).toBe(201)
+    expect((await atlas('POST', '/agents/me/messages', { ...body, text: 'Third' })).data.from).toBe('atlas@example.com')
     expect((await admin('POST', '/agents/me/messages', body)).data.error.code).toBe('agent_key_required')
     expect((await atlas('GET', '/agents/atlas/threads')).status).toBe(200)
     expect((await atlas('GET', '/inboxes')).data.data.map((box: any) => box.id)).toEqual([inboxId])

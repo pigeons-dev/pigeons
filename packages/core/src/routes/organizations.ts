@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { apiKeyOf, organizationOf } from '../middleware/context.js'
+import { actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
 import { createApiKeyRecord } from '../services/api-key-service.js'
 import {
   createOrganization,
@@ -11,6 +11,9 @@ import {
   updateOrganization,
   updateOrganizationSettings,
 } from '../services/organization-service.js'
+import { audit } from '../services/audit.js'
+import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
+import { ruleSchema } from './agents.js'
 import { ForbiddenError, ValidationError } from '../utils/errors.js'
 import { grants } from '../utils/scopes.js'
 import type { DB } from '../db/index.js'
@@ -33,6 +36,8 @@ const updateSchema = z.object({
 const settingsSchema = z.object({
   defaultDomain: z.string().min(1).nullable().optional(),
   fromEmail: z.string().email().nullable().optional(),
+  approverEmail: z.string().email().nullable().optional(),
+  aiNotice: z.string().min(1).max(500).nullable().optional(),
 })
 
 /** `/v1/organizations`: the platform key manages every organization on the server. */
@@ -125,12 +130,50 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
 
   router.patch('/', async (req, res, next) => {
     try {
+      requireAdmin(req)
       const key = apiKeyOf(req)
-      if (key.kind === 'agent') throw new ForbiddenError('An agent key cannot do that. Use an admin key', 'admin_key_required')
-      if (!grants(key.scopes ?? null, 'domains', 'write')) {
-        throw new ForbiddenError("This API key needs the 'domains:write' scope")
+      const body = settingsSchema.parse(req.body)
+      const needs = (resource: 'domains' | 'agents') => {
+        if (grants(key.scopes ?? null, resource, 'write')) return
+        throw new ForbiddenError(`This API key needs the '${resource}:write' scope`)
       }
-      res.json(await updateOrganizationSettings(db, config, key.organizationId, settingsSchema.parse(req.body)))
+      if (body.defaultDomain !== undefined || body.fromEmail !== undefined) needs('domains')
+      // Whoever sets the approver decides who can release held messages
+      if (body.approverEmail !== undefined || body.aiNotice !== undefined) needs('agents')
+      const organization = await updateOrganizationSettings(db, config, key.organizationId, body)
+      await audit(db, key.organizationId, { actor: actorOf(req), action: 'organization.updated', detail: body })
+      res.json(organization)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  return router
+}
+
+/** `/v1/rules`: contact rules for every agent of the organization. */
+export function createRuleRoutes(db: DB): Router {
+  const router = Router()
+
+  router.get('/', async (req, res, next) => {
+    try {
+      res.json(await listContactRules(db, organizationOf(req), null))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/', async (req, res, next) => {
+    try {
+      res.status(201).json(await createContactRule(db, organizationOf(req), null, ruleSchema.parse(req.body), actorOf(req)))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.delete('/:id', async (req, res, next) => {
+    try {
+      res.json(await deleteContactRule(db, organizationOf(req), null, req.params.id, actorOf(req)))
     } catch (err) {
       next(err)
     }

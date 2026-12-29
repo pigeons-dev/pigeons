@@ -5,6 +5,7 @@ import { createApp } from './app.js'
 import { loadConfig } from './config.js'
 import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
+import { pruneAudit } from './services/audit.js'
 import { ensureApiKey } from './services/api-key-service.js'
 import { encryptStoredWebhookSecrets } from './services/webhook-service.js'
 import { configureEncryption } from './utils/secret-box.js'
@@ -43,6 +44,10 @@ async function main() {
 
   const worker = createWorker(db, config)
   worker.start()
+
+  const prune = () => pruneAudit(db, config.auditDays ?? 90).catch((err) => console.error('Could not clear old audit entries:', err))
+  void prune()
+  setInterval(prune, 24 * 60 * 60 * 1000).unref()
 
   const server = app.listen(config.port, () => {
     console.log(`Pigeons is running on port ${config.port}`)

@@ -9,6 +9,8 @@ import { multiConfig, startServer, PLATFORM_KEY } from './helpers/multi-tenant.j
 import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { ORGANIZATION_TABLES } from '../services/organization-service.js'
+import { createApprovalRoutes } from '../routes/approvals.js'
+import { createRuleRoutes } from '../routes/organizations.js'
 import { createAgentRoutes } from '../routes/agents.js'
 import { createApiKeyRoutes } from '../routes/api-keys.js'
 import { createCampaignRoutes } from '../routes/campaigns.js'
@@ -57,10 +59,21 @@ async function fill() {
   expect((await server.call(ownerKey, 'POST', `/sequences/${ids.sequence}/activate`)).status).toBe(200)
   await make(`/sequences/${ids.sequence}/enroll`, { contactId: ids.contact })
 
+  ids.rule = (await make('/agents/atlas/rules', { action: 'allow', match: 'friend.example' })).id
+  ids.organizationRule = (await make('/rules', { action: 'block', match: 'enemy.example' })).id
+  const { data: key } = await server.call(ownerKey, 'POST', '/api-keys', { name: 'k', agent: 'atlas' })
+  const held = await server.call(key.key, 'POST', '/agents/me/messages', { to: 'new@stranger.example', subject: 'S', text: 'T' })
+  expect(held.status).toBe(202)
+  ids.approval = held.data.approvalId
+  await server.db.insert(schema.approvalLinks).values({
+    id: generateId('approvalLink'), organizationId: owner, tokenHash: 'x', approvalIds: [ids.approval], sentTo: 'boss@alpha.example', expiresAt: '2999-01-01',
+  })
+
   const [thread] = await server.db.select().from(schema.threads)
   ids.thread = thread.id
+  ids.delivery = generateId('webhookDelivery')
   await server.db.insert(schema.webhookDeliveries).values({
-    id: generateId('webhookDelivery'), organizationId: owner, webhookId: ids.webhook, eventType: 'email.sent', payload: {},
+    id: ids.delivery, organizationId: owner, webhookId: ids.webhook, eventType: 'email.sent', payload: {},
   })
 }
 
@@ -90,6 +103,8 @@ function routesOf(router: Router): Array<{ method: string; path: string }> {
 const db = null as any
 const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
   { prefix: '/agents', router: createAgentRoutes(db, multiConfig), id: () => [ids.agent, 'atlas'] },
+  { prefix: '/approvals', router: createApprovalRoutes(db, multiConfig), id: () => [ids.approval] },
+  { prefix: '/rules', router: createRuleRoutes(db), id: () => [ids.organizationRule] },
   { prefix: '/api-keys', router: createApiKeyRoutes(db), id: () => [ids.apiKey] },
   { prefix: '/campaigns', router: createCampaignRoutes(db, multiConfig), id: () => [ids.campaign] },
   { prefix: '/contacts', router: createContactRoutes(db), id: () => [ids.contact, 'person@alpha.example'] },
@@ -107,6 +122,7 @@ const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
 function bodyFor(method: string, path: string): unknown {
   if (method === 'GET' || method === 'DELETE') return undefined
   if (path.endsWith('/messages')) return { to: 'z@beta.example', subject: 'S', text: 'T' }
+  if (path.endsWith('/rules')) return { action: 'allow', match: 'x@beta.example' }
   if (path.endsWith('/enroll')) return { contactId: ids.contact }
   if (method === 'PATCH' && path.includes('/threads/')) return { status: 'closed' }
   return method === 'PATCH' ? { name: 'Taken over' } : {}
@@ -130,6 +146,8 @@ describe('another organization', () => {
           .replace(/^\/:\w+/, `/${first}`)
           .replace(':messageId', ids.message)
           .replace(':threadId', ids.thread)
+          .replace(':ruleId', ids.rule)
+          .replace(':deliveryId', ids.delivery)
         expect(url).not.toContain(':')
         const reply = await server.call(otherKey, method, prefix + url, bodyFor(method, path))
         expect(reply.status, `${method} ${url}: ${JSON.stringify(reply.data)}`).toBe(404)
@@ -138,7 +156,7 @@ describe('another organization', () => {
     },
   )
 
-  it.each(['/agents', '/api-keys', '/campaigns', '/contacts', '/domains', '/emails', '/inboxes', '/sequences', '/templates', '/topics', '/webhooks'])(
+  it.each(['/agents', '/approvals', '/audit', '/rules', '/api-keys', '/campaigns', '/contacts', '/domains', '/emails', '/inboxes', '/sequences', '/templates', '/topics', '/webhooks'])(
     'sees none of it in GET %s',
     async (path) => {
       const mine = await server.call(ownerKey, 'GET', path)
@@ -148,6 +166,7 @@ describe('another organization', () => {
       const seen = JSON.stringify(theirs.data)
       for (const id of Object.values(ids)) expect(seen).not.toContain(id)
       expect(seen).not.toContain('alpha.example')
+      expect(seen).not.toContain('enemy.example')
     },
   )
 

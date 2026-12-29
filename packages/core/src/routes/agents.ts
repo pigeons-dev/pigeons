@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express'
 import { z } from 'zod'
-import { apiKeyOf, organizationOf } from '../middleware/context.js'
+import { actorOf, apiKeyOf, organizationOf } from '../middleware/context.js'
 import {
   createAgent,
   deleteAgent,
@@ -9,6 +9,8 @@ import {
   requireMailbox,
   updateAgent,
 } from '../services/agent-service.js'
+import { audit } from '../services/audit.js'
+import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { addMailboxRoutes, labelFilter } from './mailbox.js'
 import type { DB } from '../db/index.js'
@@ -20,12 +22,27 @@ const fields = {
   metadata: z.record(z.string(), z.unknown()),
 }
 
+const policy = z.object({
+  inbound: z.enum(['allow', 'rules_only']).optional(),
+  outbound: z.enum(['allow', 'approve_new', 'rules_only']).optional(),
+})
+const limit = z.number().int().min(0).max(100_000).optional()
+const limits = z.object({ perRecipientPerHour: limit, newRecipientsPerDay: limit, turnsPerThreadPerHour: limit })
+
+export const ruleSchema = z.object({
+  action: z.enum(['allow', 'block']),
+  match: z.string().min(1).max(320),
+  direction: z.enum(['inbound', 'outbound', 'both']).optional(),
+})
+
 const createAgentSchema = z.object({
   handle: z.string(),
   name: z.string().min(1).max(255).optional(),
   description: fields.description.optional(),
   labels: fields.labels.optional(),
   metadata: fields.metadata.optional(),
+  policy: policy.optional(),
+  limits: limits.optional(),
   email: z.string().email().nullable().optional(),
 })
 
@@ -36,6 +53,8 @@ const updateAgentSchema = z.object({
   labels: fields.labels.optional(),
   metadata: fields.metadata.optional(),
   status: z.enum(['active', 'paused']).optional(),
+  policy: policy.optional(),
+  limits: limits.nullable().optional(),
   email: z.string().email().optional(),
 })
 
@@ -78,7 +97,9 @@ export function createAgentRoutes(db: DB, config: Config): Router {
   router.post('/', async (req, res, next) => {
     try {
       const body = createAgentSchema.parse(req.body)
-      res.status(201).json(await createAgent(db, config, organizationOf(req), body))
+      const agent = await createAgent(db, config, organizationOf(req), body)
+      await audit(db, organizationOf(req), { actor: actorOf(req), action: 'agent.created', agentId: agent.id, target: agent.handle })
+      res.status(201).json(agent)
     } catch (err) {
       next(err)
     }
@@ -111,7 +132,13 @@ export function createAgentRoutes(db: DB, config: Config): Router {
   router.patch('/:agent', async (req, res, next) => {
     try {
       const body = updateAgentSchema.parse(req.body)
-      res.json(await updateAgent(db, config, organizationOf(req), agentOf(req), body))
+      const agent = await updateAgent(db, config, organizationOf(req), agentOf(req), body)
+      const { status, policy, limits } = body
+      await audit(db, organizationOf(req), {
+        actor: actorOf(req), action: 'agent.updated', agentId: agent.id, target: agent.handle,
+        detail: { changed: Object.keys(body), status, policy, limits },
+      })
+      res.json(agent)
     } catch (err) {
       next(err)
     }
@@ -119,7 +146,38 @@ export function createAgentRoutes(db: DB, config: Config): Router {
 
   router.delete('/:agent', async (req, res, next) => {
     try {
-      res.json(await deleteAgent(db, organizationOf(req), agentOf(req)))
+      const deleted = await deleteAgent(db, organizationOf(req), agentOf(req))
+      await audit(db, organizationOf(req), { actor: actorOf(req), action: 'agent.deleted', agentId: deleted.id })
+      res.json(deleted)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  // Contact rules. An agent can read the ones that apply to it, and only an admin key can change them.
+  router.get('/:agent/rules', async (req, res, next) => {
+    try {
+      const agent = await getAgent(db, organizationOf(req), agentOf(req))
+      res.json(await listContactRules(db, organizationOf(req), agent.id))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/:agent/rules', async (req, res, next) => {
+    try {
+      const agent = await getAgent(db, organizationOf(req), agentOf(req))
+      const rule = await createContactRule(db, organizationOf(req), agent.id, ruleSchema.parse(req.body), actorOf(req))
+      res.status(201).json(rule)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.delete('/:agent/rules/:ruleId', async (req, res, next) => {
+    try {
+      const agent = await getAgent(db, organizationOf(req), agentOf(req))
+      res.json(await deleteContactRule(db, organizationOf(req), agent.id, req.params.ruleId, actorOf(req)))
     } catch (err) {
       next(err)
     }

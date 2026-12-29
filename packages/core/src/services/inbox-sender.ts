@@ -1,7 +1,10 @@
 import { eq } from 'drizzle-orm'
-import { agents, inboxes, inboxMessages } from '../db/schema.js'
+import { agents, inboxes, inboxMessages, organizations } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
+import { audit } from './audit.js'
 import { requireOwnDomain } from './domain-policy.js'
+import { judgeOutbound, type OutboundVerdict } from './policy.js'
+import { fireWebhooks } from './webhook-service.js'
 import { generateId } from '../utils/id.js'
 import { sendEmail } from './email-sender.js'
 import {
@@ -12,7 +15,7 @@ import {
   incrementThreadCount,
   stripSubjectPrefix,
 } from './threading.js'
-import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -26,95 +29,138 @@ export interface SendInboxMessageInput {
   labels?: string[]
 }
 
+export interface Sender {
+  /** Who is sending, for the audit log */
+  actor: string
+  /** The agent itself, with its own key. Its policy, limits and approvals then apply */
+  asAgent: boolean
+  /** A person approved exactly this message, so it is not held again */
+  approved?: boolean
+}
+
+type Message = typeof inboxMessages.$inferSelect
+export type Hold = Extract<OutboundVerdict, { kind: 'hold' }>
+export type SendResult = { held: false; message: Message } | { held: true; hold: Hold; input: SendInboxMessageInput & { to: string[] } }
+
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
+
+/** Adds the organization's line about AI to a message, once. */
+function withNotice<T extends { text?: string; html?: string }>(message: T, notice: string | null): T {
+  if (!notice) return message
+  const text = message.text && !message.text.includes(notice) ? `${message.text}\n\n${notice}` : message.text
+  let html = message.html
+  if (html && !html.includes(escapeHtml(notice))) {
+    const line = `<p style="color:#6b7280;font-size:12px">${escapeHtml(notice)}</p>`
+    html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${line}</body>`) : html + line
+  }
+  return { ...message, text, html }
+}
+
+/**
+ * Sends a message from a mailbox, or reports that a person has to approve it first. Every message an agent sends
+ * goes through here, whichever endpoint it came from.
+ */
 export async function sendInboxMessage(
   db: DB,
   config: Config,
   organizationId: string,
   inboxId: string,
-  input: SendInboxMessageInput,
-) {
-  const [inbox] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, inboxId))).limit(1)
+  request: SendInboxMessageInput,
+  sender: Sender,
+): Promise<SendResult> {
+  const [inbox] = await db
+    .select()
+    .from(inboxes)
+    .where(inOrganization(inboxes, organizationId, eq(inboxes.id, inboxId)))
+    .limit(1)
   if (!inbox) throw new NotFoundError('Inbox', inboxId)
   if (inbox.status === 'paused') throw new ValidationError('Inbox is paused')
   if (inbox.status === 'archived') throw new ValidationError('Inbox is archived')
-  if (inbox.agentId) {
-    const [agent] = await db
-      .select({ status: agents.status })
-      .from(agents)
-      .where(inOrganization(agents, organizationId, eq(agents.id, inbox.agentId)))
-      .limit(1)
-    if (agent?.status === 'paused') throw new ForbiddenError('This agent is paused', 'agent_paused')
-  }
+  const [agent] = await db
+    .select()
+    .from(agents)
+    .where(inOrganization(agents, organizationId, eq(agents.id, inbox.agentId ?? '')))
+    .limit(1)
+  if (agent?.status === 'paused') throw new ForbiddenError('This agent is paused', 'agent_paused')
   // The domain may have been removed since the mailbox was created
   await requireOwnDomain(db, config, organizationId, inbox.emailAddress)
-  if (!input.html && !input.text) throw new ValidationError('Either html or text is required')
+  if (!request.html && !request.text) throw new ValidationError('Either html or text is required')
 
-  const toArray = Array.isArray(input.to) ? input.to : [input.to]
-  const domain = inbox.emailAddress.split('@')[1]
-
-  let threadId: string
-  let parentReferences: string[] = []
-  let parentMessageId: string | undefined
-  let parentThreadIndex: string | undefined
-  let subject = input.subject ?? ''
-
-  if (input.inReplyTo) {
-    // Replying to an existing message
-    const [parentMsg] = await db
+  let parent: Message | undefined
+  if (request.inReplyTo) {
+    ;[parent] = await db
       .select()
       .from(inboxMessages)
-      .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, input.inReplyTo)))
+      .where(
+        inOrganization(
+          inboxMessages,
+          organizationId,
+          eq(inboxMessages.inboxId, inboxId),
+          eq(inboxMessages.id, request.inReplyTo),
+          eq(inboxMessages.blocked, false),
+        ),
+      )
       .limit(1)
+    if (!parent) throw new NotFoundError('Message', request.inReplyTo)
+  }
+  const subject = request.subject || (parent?.subject ? `Re: ${stripSubjectPrefix(parent.subject)}` : '')
+  if (!subject) throw new ValidationError('Subject is required for new conversations')
 
-    if (!parentMsg) throw new NotFoundError('Message', input.inReplyTo)
+  let notice: string | null = null
+  if (sender.asAgent) {
+    const [organization] = await db
+      .select({ aiNotice: organizations.aiNotice })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1)
+    notice = organization?.aiNotice ?? null
+  }
+  const to = Array.isArray(request.to) ? request.to : [request.to]
+  const input = withNotice({ ...request, to, subject }, notice)
 
-    threadId = parentMsg.threadId!
-    parentMessageId = parentMsg.messageId ?? parentMsg.sesMessageId ?? undefined
-    parentReferences = parentMsg.references ?? []
-
-    if (parentMsg.headers?.['thread-index']) {
-      parentThreadIndex = parentMsg.headers['thread-index']
+  if (agent) {
+    const verdict = await judgeOutbound(
+      db,
+      agent,
+      inboxId,
+      { recipients: [...to, ...(input.cc ?? [])], threadId: parent?.threadId, subject, text: input.text, html: input.html },
+      sender.asAgent && !sender.approved,
+    )
+    if (verdict.kind === 'refuse') {
+      await audit(db, organizationId, {
+        actor: sender.actor, action: 'message.refused', agentId: agent.id, target: to.join(', '), detail: { code: verdict.code },
+      })
+      if (verdict.code === 'turn_limit') {
+        await fireWebhooks(db, organizationId, 'thread.limit_reached', { agent_id: agent.id, inbox_id: inboxId, thread_id: parent?.threadId })
+      }
+      const type = verdict.status === 429 ? 'rate_limit_error' : verdict.status === 409 ? 'conflict' : 'permission_error'
+      throw new AppError(type, verdict.message, verdict.code, verdict.status)
     }
-
-    if (!subject && parentMsg.subject) {
-      const stripped = stripSubjectPrefix(parentMsg.subject)
-      subject = `Re: ${stripped}`
-    }
-  } else {
-    // New conversation
-    const resolved = await resolveThread(db, organizationId, inboxId, {
-      subject: subject || undefined,
-      from: inbox.emailAddress,
-      to: toArray,
-      direction: 'outbound',
-    })
-    threadId = resolved.threadId
+    if (verdict.kind === 'hold') return { held: true, hold: verdict, input }
   }
 
-  // Build threading headers
-  const messageId = generateMessageId(domain, threadId)
-  const references = parentMessageId
-    ? buildReferences(parentReferences, parentMessageId)
-    : [messageId]
-  const threadIndex = generateThreadIndex(parentThreadIndex)
+  const threadId =
+    parent?.threadId ??
+    (await resolveThread(db, organizationId, inboxId, { subject, from: inbox.emailAddress, to, direction: 'outbound' })).threadId
 
+  // Threading headers, so the reply lands in the same conversation in the recipient's mail client
+  const parentMessageId = parent?.messageId ?? parent?.sesMessageId ?? undefined
+  const messageId = generateMessageId(inbox.emailAddress.split('@')[1], threadId)
+  const references = parentMessageId ? buildReferences(parent?.references ?? [], parentMessageId) : [messageId]
   const headers: Record<string, string> = {
     'Message-ID': messageId,
-    'Thread-Index': threadIndex,
+    'Thread-Index': generateThreadIndex(parent?.headers?.['thread-index']),
     'Thread-Topic': stripSubjectPrefix(subject) || subject,
   }
-
   if (parentMessageId) {
     headers['In-Reply-To'] = parentMessageId
     headers['References'] = references.join(' ')
   }
 
-  // Send via SES
-  if (!subject) throw new ValidationError('Subject is required for new conversations')
-
-  const sesResult = await sendEmail(config, {
+  const { messageId: sesMessageId } = await sendEmail(config, {
     from: inbox.emailAddress,
-    to: toArray,
+    to,
     cc: input.cc,
     subject,
     html: input.html,
@@ -122,15 +168,14 @@ export async function sendInboxMessage(
     headers,
   })
 
-  // Store outbound message
   const id = generateId('inboxMessage')
   await db.insert(inboxMessages).values({
-    organizationId: organizationId,
+    organizationId,
     id,
     inboxId,
     direction: 'outbound',
     from: inbox.emailAddress,
-    to: toArray,
+    to,
     cc: input.cc ?? null,
     subject,
     html: input.html ?? null,
@@ -139,18 +184,25 @@ export async function sendInboxMessage(
     messageId,
     inReplyTo: parentMessageId ?? null,
     references,
-    sesMessageId: sesResult.messageId,
+    sesMessageId,
     labels: input.labels ?? null,
     headers,
   })
-
   await incrementThreadCount(db, organizationId, threadId, inbox.emailAddress)
+  await audit(db, organizationId, {
+    actor: sender.actor, action: 'message.sent', agentId: agent?.id, target: to.join(', '), detail: { message: id, thread: threadId },
+  })
+  await fireWebhooks(db, organizationId, 'inbox.message.sent', {
+    ...(agent ? { agent_id: agent.id } : {}),
+    inbox_id: inboxId,
+    message_id: id,
+    thread_id: threadId,
+  })
 
   const [message] = await db
     .select()
     .from(inboxMessages)
     .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, id)))
     .limit(1)
-
-  return message!
+  return { held: false, message: message! }
 }

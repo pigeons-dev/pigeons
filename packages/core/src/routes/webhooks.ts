@@ -1,36 +1,23 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import {
+  WEBHOOK_EVENTS,
   createWebhook,
+  listDeliveries,
+  replayDelivery,
   listWebhooks,
   getWebhook,
   updateWebhook,
   deleteWebhook,
 } from '../services/webhook-service.js'
+import { getAgent } from '../services/agent-service.js'
 import { ValidationError } from '../utils/errors.js'
 import { validateWebhookUrl } from '../utils/url-validation.js'
 import { organizationOf } from '../middleware/context.js'
 import type { DB } from '../db/index.js'
 
-const VALID_WEBHOOK_EVENTS = [
-  'email.sent',
-  'email.delivered',
-  'email.opened',
-  'email.bounced',
-  'email.complained',
-  'email.failed',
-  'inbox.message.received',
-  'inbox.message.sent',
-  'contact.created',
-  'contact.updated',
-  'contact.unsubscribed',
-  'campaign.sent',
-  'campaign.completed',
-  'sequence.step.sent',
-] as const
-
 const webhookEventSchema = z.string().refine(
-  (e) => (VALID_WEBHOOK_EVENTS as readonly string[]).includes(e),
+  (e) => (WEBHOOK_EVENTS as readonly string[]).includes(e),
   { message: 'Invalid webhook event type' },
 )
 
@@ -38,6 +25,8 @@ const createWebhookSchema = z.object({
   url: z.string().url(),
   events: z.array(webhookEventSchema).min(1),
   secret: z.string().min(16).optional(),
+  /** Only hear about this agent, by handle or id */
+  agent: z.string().min(1).optional(),
 })
 
 const updateWebhookSchema = z.object({
@@ -47,7 +36,7 @@ const updateWebhookSchema = z.object({
 })
 
 // Deliveries carry event data and signatures, so new webhook URLs must be encrypted in transit
-function requireHttps(url: string) {
+export function requireHttps(url: string) {
   if (!url.toLowerCase().startsWith('https://')) throw new ValidationError('Webhook URL must use https')
 }
 
@@ -56,10 +45,13 @@ export function createWebhookRoutes(db: DB): Router {
 
   router.post('/', async (req, res, next) => {
     try {
-      const body = createWebhookSchema.parse(req.body)
+      const { agent, ...body } = createWebhookSchema.parse(req.body)
       requireHttps(body.url)
       await validateWebhookUrl(body.url)
-      const result = await createWebhook(db, organizationOf(req), body)
+      const result = await createWebhook(db, organizationOf(req), {
+        ...body,
+        agentId: agent ? (await getAgent(db, organizationOf(req), agent)).id : null,
+      })
       res.status(201).json(result)
     } catch (err) {
       next(err)
@@ -105,6 +97,26 @@ export function createWebhookRoutes(db: DB): Router {
     try {
       const result = await deleteWebhook(db, organizationOf(req), req.params.id)
       res.json(result)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.get('/:id/deliveries', async (req, res, next) => {
+    try {
+      const result = await listDeliveries(db, organizationOf(req), req.params.id, {
+        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        cursor: req.query.cursor as string | undefined,
+      })
+      res.json(result)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/:id/deliveries/:deliveryId/replay', async (req, res, next) => {
+    try {
+      res.status(202).json(await replayDelivery(db, organizationOf(req), req.params.id, req.params.deliveryId))
     } catch (err) {
       next(err)
     }

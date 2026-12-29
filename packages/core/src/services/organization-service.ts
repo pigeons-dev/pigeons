@@ -4,7 +4,11 @@ import {
   DEFAULT_ORGANIZATION_ID,
   agents,
   apiKeys,
+  approvalLinks,
+  approvals,
+  auditLog,
   campaigns,
+  contactRules,
   contacts,
   domains,
   emails,
@@ -37,7 +41,11 @@ import type { Config } from '../config.js'
 export const ORGANIZATION_TABLES = [
   agents,
   apiKeys,
+  approvalLinks,
+  approvals,
+  auditLog,
   campaigns,
+  contactRules,
   contacts,
   domains,
   emails,
@@ -122,7 +130,7 @@ export async function updateOrganizationSettings(
   db: DB,
   config: Config,
   id: string,
-  input: { defaultDomain?: string | null; fromEmail?: string | null },
+  input: { defaultDomain?: string | null; fromEmail?: string | null; approverEmail?: string | null; aiNotice?: string | null },
 ) {
   const settings = { ...input, defaultDomain: input.defaultDomain?.toLowerCase() ?? input.defaultDomain }
   if (settings.defaultDomain && !(await hasDomain(db, id, settings.defaultDomain))) {

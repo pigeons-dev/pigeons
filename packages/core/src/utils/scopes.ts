@@ -17,6 +17,8 @@ export const SCOPE_RESOURCES = [
   'templates',
   'contacts',
   'agents',
+  'approvals',
+  'audit',
   'inboxes',
   'webhooks',
   'campaigns',

@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { organizationOf } from '../middleware/context.js'
+import { actorOf, callingAgent, organizationOf } from '../middleware/context.js'
+import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
+import { ValidationError } from '../utils/errors.js'
 import { getMessage, getThread, listMessages, listThreads, updateThread } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
 import type { DB } from '../db/index.js'
@@ -19,6 +21,10 @@ const sendMessageSchema = z.object({
   text: z.string().optional(),
   inReplyTo: z.string().optional(),
   labels: z.array(z.string()).optional(),
+  /** Shown to the person who approves the message, if it has to be approved */
+  reason: z.string().max(1000).optional(),
+  /** Hours to wait for that approval */
+  expiresInHours: z.number().positive().max(MAX_WAIT_HOURS).optional(),
 })
 
 /** Labels to filter by: `label=a` for one, `labels=a,b` for items that carry every listed label. */
@@ -48,6 +54,8 @@ export function addMailboxRoutes(
         direction: req.query.direction as string | undefined,
         threadId: (req.query.thread_id ?? req.query.threadId) as string | undefined,
         labels: labelFilter(req.query),
+        // Blocked mail is for the operator. An agent is never shown it, even when it asks
+        blocked: !callingAgent(req) && req.query.blocked === 'true',
       })
       res.json(result)
     } catch (err) {
@@ -57,7 +65,9 @@ export function addMailboxRoutes(
 
   router.get(`${base}/messages/:messageId`, async (req, res, next) => {
     try {
-      const result = await getMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string)
+      const result = await getMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string, {
+        includeBlocked: !callingAgent(req),
+      })
       res.json(result)
     } catch (err) {
       next(err)
@@ -66,9 +76,31 @@ export function addMailboxRoutes(
 
   router.post(`${base}/messages`, async (req, res, next) => {
     try {
-      const body = sendMessageSchema.parse(req.body)
-      const result = await sendInboxMessage(db, config, organizationOf(req), await mailbox(req), body)
-      res.status(201).json(result)
+      const { reason, expiresInHours, ...message } = sendMessageSchema.parse(req.body)
+      const organizationId = organizationOf(req)
+      const inboxId = await mailbox(req)
+      const agentId = callingAgent(req)
+      const result = await sendInboxMessage(db, config, organizationId, inboxId, message, {
+        actor: actorOf(req),
+        asAgent: agentId !== null,
+      })
+      if (!result.held) {
+        res.status(201).json(result.message)
+        return
+      }
+      if (!agentId) throw new ValidationError('Only messages sent with an agent key can be held')
+      const approval = await holdMessage(db, organizationId, {
+        agentId, inboxId, hold: result.hold, input: result.input, reason, expiresInHours, actor: actorOf(req),
+      })
+      res.status(202).json({
+        status: 'held',
+        approvalId: approval.id,
+        message:
+          approval.why === 'sender_check_failed'
+            ? `Not sent yet: mail from ${approval.recipients.join(', ')} failed its sender check, so a person has to approve this reply.`
+            : `Not sent yet: this agent has not talked to ${approval.recipients.join(', ')} before, so a person has to approve this message.`,
+        expiresAt: approval.expiresAt,
+      })
     } catch (err) {
       next(err)
     }

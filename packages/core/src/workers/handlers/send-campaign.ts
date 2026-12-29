@@ -5,6 +5,7 @@ import { resolveSender } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
+import { fireWebhooks } from '../../services/webhook-service.js'
 import type { DB } from '../../db/index.js'
 import { renderForContact, renderTemplate } from '../../services/template-renderer.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
@@ -27,6 +28,9 @@ export async function handleSendCampaign(
 
   if (campaign.status === 'cancelled' || campaign.status === 'paused') return
   const { organizationId } = campaign
+  if (campaign.status === 'scheduled') {
+    await fireWebhooks(db, organizationId, 'campaign.sent', { campaign_id: campaignId, total: contactIds.length })
+  }
 
   let template: { subject: string; body: string } | null = null
   if (campaign.templateId) {
@@ -110,9 +114,11 @@ export async function handleSendCampaign(
 
         await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
         stats.sent++
+        await fireWebhooks(db, organizationId, 'email.sent', { email_id: emailId, campaign_id: campaignId })
       } catch {
         await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
         stats.failed++
+        await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, campaign_id: campaignId })
       }
 
       await db.update(campaigns).set({ stats }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
@@ -124,4 +130,5 @@ export async function handleSendCampaign(
     completedAt: new Date().toISOString(),
     stats,
   }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
+  await fireWebhooks(db, organizationId, 'campaign.completed', { campaign_id: campaignId, stats })
 }

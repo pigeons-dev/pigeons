@@ -3,6 +3,10 @@ import { v4 as uuidv4 } from 'uuid'
 const PREFIXES = {
   organization: 'org',
   agent: 'agt',
+  contactRule: 'rul',
+  approval: 'apr',
+  approvalLink: 'apl',
+  auditEntry: 'aud',
   email: 'msg',
   domain: 'dom',
   apiKey: 'key',

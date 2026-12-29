@@ -13,6 +13,7 @@ import { resolveSender } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
+import { fireWebhooks } from '../../services/webhook-service.js'
 import type { DB } from '../../db/index.js'
 import { renderForContact } from '../../services/template-renderer.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
@@ -147,8 +148,12 @@ export async function handleProcessSequenceStep(
       await db.update(sequenceSteps).set({
         stats: { ...stepStats, sent: stepStats.sent + 1 },
       }).where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, step.id)))
+      const event = { email_id: emailId, sequence_id: sequence.id, step_id: step.id, contact_id: contact.id }
+      await fireWebhooks(db, organizationId, 'email.sent', event)
+      await fireWebhooks(db, organizationId, 'sequence.step.sent', event)
     } catch {
       await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+      await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, sequence_id: sequence.id, step_id: step.id })
     }
   }
 

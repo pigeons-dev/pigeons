@@ -1,9 +1,12 @@
 import { simpleParser, type ParsedMail } from 'mailparser'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { eq } from 'drizzle-orm'
-import { DEFAULT_ORGANIZATION_ID, inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
+import { DEFAULT_ORGANIZATION_ID, agents, inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
+import { audit } from './audit.js'
 import { isMultiTenant, organizationForAddress } from './domain-policy.js'
+import { isAutomatic, warningsFor } from './message-checks.js'
+import { judgeInbound, verification } from './policy.js'
 import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
@@ -53,7 +56,7 @@ export async function processInboundEmail(
   db: DB,
   config: Config,
   notification: SesNotification,
-): Promise<{ organizationId: string; agentId: string | null; messageId: string; inboxId: string; threadId: string; duplicate?: boolean } | null> {
+): Promise<{ organizationId: string; agentId: string | null; messageId: string; inboxId: string; threadId: string | null; blocked: boolean; duplicate?: boolean } | null> {
   const { mail, receipt } = notification
 
   if (receipt.spamVerdict?.status === 'FAIL') return null
@@ -122,14 +125,14 @@ export async function processInboundEmail(
 
   // SNS delivers at least once, and an old notification can be replayed. Store each message only once.
   const [existing] = await db
-    .select({ id: inboxMessages.id, threadId: inboxMessages.threadId })
+    .select({ id: inboxMessages.id, threadId: inboxMessages.threadId, blocked: inboxMessages.blocked })
     .from(inboxMessages)
     .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inbox.id),
         eq(inboxMessages.direction, 'inbound'),
         eq(inboxMessages.sesMessageId, mail.messageId)))
     .limit(1)
-  if (existing?.threadId) {
-    return { organizationId, agentId, messageId: existing.id, inboxId: inbox.id, threadId: existing.threadId, duplicate: true }
+  if (existing) {
+    return { organizationId, agentId, messageId: existing.id, inboxId: inbox.id, threadId: existing.threadId, blocked: existing.blocked, duplicate: true }
   }
 
   // Resolve or create thread
@@ -143,13 +146,25 @@ export async function processInboundEmail(
   const fromEmail = extractEmail(parsed.from?.text ?? mail.source)
   const toEmails = destination
 
-  const { threadId } = await resolveThread(db, organizationId, inbox.id, {
+  const [agent] = await db
+    .select()
+    .from(agents)
+    .where(inOrganization(agents, organizationId, eq(agents.id, agentId ?? '')))
+    .limit(1)
+  const { trust, blocked } = agent
+    ? await judgeInbound(db, agent, inbox.id, { from: fromEmail, authentication })
+    : { trust: null, blocked: false }
+
+  // Blocked mail joins no conversation, so nothing of it can reach the agent through a thread
+  const thread = blocked ? null : await resolveThread(db, organizationId, inbox.id, {
     inReplyTo,
     references,
     subject: parsed.subject,
     from: fromEmail,
     to: toEmails,
   })
+
+  const threadId = thread?.threadId ?? null
 
   // Extract reply content
   const extractedText = parsed.text ? extractTextReply(parsed.text) : null
@@ -168,6 +183,8 @@ export async function processInboundEmail(
       s3Key: `${key}/attachments/${safeName}`,
     }
   })
+
+  const headers = headersToRecord(parsed.headers)
 
   // Store message
   const messageId = generateId('inboxMessage')
@@ -191,13 +208,27 @@ export async function processInboundEmail(
     sesMessageId: mail.messageId,
     attachments: attachments.length > 0 ? attachments : null,
     rawMimePath: `${bucket}/${key}`,
-    headers: headersToRecord(parsed.headers),
+    headers,
     authentication,
+    trust,
+    blocked,
+    automatic: parsed.headers.has('list') || isAutomatic(headers, fromEmail),
+    warnings: warningsFor({
+      html,
+      text: parsed.text ?? null,
+      subject: parsed.subject ?? null,
+      from: fromEmail,
+      replyTo: parsed.replyTo ? extractEmails(parsed.replyTo.text) : [],
+      senderCheckFailed: verification(authentication) === 'failed',
+    }),
   })
 
-  await incrementThreadCount(db, organizationId, threadId, fromEmail)
+  if (threadId) await incrementThreadCount(db, organizationId, threadId, fromEmail)
+  if (blocked) {
+    await audit(db, organizationId, { actor: 'system', action: 'message.blocked', agentId, target: fromEmail, detail: { message: messageId, trust } })
+  }
 
-  return { organizationId, agentId, messageId, inboxId: inbox.id, threadId }
+  return { organizationId, agentId, messageId, inboxId: inbox.id, threadId, blocked }
 }
 
 async function findInboxForAddress(db: DB, config: Config, addresses: string[]) {

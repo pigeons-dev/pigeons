@@ -3,6 +3,7 @@ import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleForAddress } from './agent-service.js'
 import { requireOwnDomain } from './domain-policy.js'
+import { syncInboxWebhook } from './webhook-service.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
@@ -140,8 +141,10 @@ export async function deleteInbox(db: DB, organizationId: string, id: string) {
 
   await db
     .update(inboxes)
-    .set({ status: 'archived' as const, catchAll: false, agentId: null })
+    .set({ status: 'archived' as const, catchAll: false, agentId: null, webhookUrl: null })
     .where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
+
+  await syncInboxWebhook(db, organizationId, existing, null)
 
   return { id, deleted: true }
 }
@@ -189,12 +192,12 @@ export async function listMessages(
   db: DB,
   organizationId: string,
   inboxId: string,
-  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[] } = {},
+  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[]; blocked?: boolean } = {},
 ) {
   await getInbox(db, organizationId, inboxId)
 
   const limit = Math.min(opts.limit ?? 25, 100)
-  const conditions = [eq(inboxMessages.inboxId, inboxId)]
+  const conditions = [eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.blocked, opts.blocked ?? false)]
 
   if (opts.cursor) conditions.push(lt(inboxMessages.createdAt, opts.cursor))
   if (opts.direction) conditions.push(eq(inboxMessages.direction, opts.direction as 'inbound' | 'outbound'))
@@ -221,13 +224,13 @@ export async function listMessages(
   }
 }
 
-export async function getMessage(db: DB, organizationId: string, inboxId: string, messageId: string) {
+export async function getMessage(db: DB, organizationId: string, inboxId: string, messageId: string, opts: { includeBlocked?: boolean } = {}) {
   await getInbox(db, organizationId, inboxId)
 
   const [message] = await db
     .select()
     .from(inboxMessages)
-    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, messageId)))
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, messageId), opts.includeBlocked ? undefined : eq(inboxMessages.blocked, false)))
     .limit(1)
 
   if (!message) throw new NotFoundError('Message', messageId)

@@ -5,7 +5,7 @@ import { inOrganization } from '../db/scope.js'
 import { hashApiKey, sameSecret } from '../utils/crypto.js'
 import { AuthError, ForbiddenError } from '../utils/errors.js'
 import { grants, scopedInboxIds, type ScopeResource } from '../utils/scopes.js'
-import { isPlatformRequest, type ApiKeyRow } from './context.js'
+import { isPlatformRequest, requireAdmin, type ApiKeyRow } from './context.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -79,6 +79,8 @@ export function requireScopes(db: DB, resource: ScopeResource) {
           ;(req as any).scopedAgentId = key.agentId
           return next()
         }
+        // The approval routes show an agent only its own approvals and never let it decide one
+        if (resource === 'approvals') return next()
         if (resource === 'inboxes') {
           const mailboxes = await db
             .select({ id: inboxes.id })
@@ -121,5 +123,15 @@ export function requirePlatformKey(config: Pick<Config, 'platformKey'>) {
         'platform_key_required',
       ),
     )
+  }
+}
+
+/** For endpoints about the whole organization that share a scope agents also have. */
+export function noAgentKeys(req: Request, _res: Response, next: NextFunction) {
+  try {
+    requireAdmin(req)
+    next()
+  } catch (err) {
+    next(err)
   }
 }

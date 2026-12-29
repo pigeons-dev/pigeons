@@ -47,7 +47,7 @@ export async function startServer(config: Config) {
     return { status: res.status, data: text ? JSON.parse(text) : null }
   }
 
-  return { db, call, defaultKey, close: () => server.close() }
+  return { db, call, url: `http://127.0.0.1:${port}`, defaultKey, close: () => server.close() }
 }
 
 const max = 1_000_000

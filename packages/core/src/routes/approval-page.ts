@@ -1,0 +1,164 @@
+import express, { Router } from 'express'
+import { approve, openLink, reject, type PresentedApproval, type Scope } from '../services/approvals.js'
+import { isPublicMailDomain } from '../services/contact-rules.js'
+import { domainOf } from '../services/domain-policy.js'
+import { AppError } from '../utils/errors.js'
+import type { DB } from '../db/index.js'
+import type { Config } from '../config.js'
+
+type Shown = PresentedApproval & { agent: string }
+
+const escape = (value: unknown) =>
+  String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+
+const STYLE = `
+:root { color-scheme: light dark; --bg: #f6f9fc; --card: #fff; --text: #1f2937; --soft: #6b7280; --line: #e5e7eb; --main: #656ee8; --no: #b42318; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0f1115; --card: #191c22; --text: #e5e7eb; --soft: #9ca3af; --line: #2d323b; --main: #7c84f0; --no: #f97066; } }
+* { box-sizing: border-box; }
+body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--bg); margin: 0; padding: 24px 16px 64px; }
+main { max-width: 640px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+article { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin: 0 0 20px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0 0 16px; }
+dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; }
+.why { background: var(--bg); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; }
+pre, iframe, textarea, input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; font: inherit; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; margin: 0 0 12px; max-height: 420px; overflow: auto; }
+iframe { height: 360px; background: #fff; margin: 0 0 12px; }
+textarea { min-height: 180px; padding: 10px; } input[type=text] { padding: 9px 10px; margin: 0 0 10px; }
+button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; padding: 11px 16px; cursor: pointer; width: 100%; margin: 0 0 8px; }
+button.main { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; } button.no { color: var(--no); }
+button:focus-visible, summary:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+summary { cursor: pointer; color: var(--soft); padding: 8px 0; } .soft { color: var(--soft); font-size: 14px; }
+`
+
+function page(title: string, body: string): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>${escape(title)}</title><style>${STYLE}</style></head>
+<body><main><h1>${escape(title)}</h1>${body}</main></body></html>`
+}
+
+const OUTCOME: Record<string, string> = {
+  approved: 'Approved and sent.',
+  rejected: 'Rejected. It was not sent.',
+  expired: 'The time ran out. It was not sent.',
+  canceled: 'Withdrawn. It was not sent.',
+}
+
+const deadline = (time: string) =>
+  `${new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
+
+function card(approval: Shown, note?: string): string {
+  const { message } = approval
+  const details = `<dl><dt>Agent</dt><dd>${escape(approval.agent)}</dd><dt>To</dt><dd>${escape(message.to.join(', '))}</dd>${
+    message.cc?.length ? `<dt>Cc</dt><dd>${escape(message.cc.join(', '))}</dd>` : ''
+  }<dt>Subject</dt><dd>${escape(message.subject)}</dd></dl>`
+  if (approval.status !== 'pending') return `<article>${details}<p>${OUTCOME[approval.status]}</p></article>`
+
+  const button = (label: string, decision: string, kind = '') =>
+    `<button class="${kind}" name="decision" value="${decision}">${label}</button>`
+  const people = approval.recipients
+  const domains = [...new Set(people.map(domainOf))]
+  const who = people.length === 1 ? escape(people[0]) : 'these people'
+  const why =
+    approval.why === 'sender_check_failed'
+      ? `Mail from ${escape(people.join(', '))} failed its sender check, so the address may be forged and this reply may reach someone who never wrote.`
+      : `This agent has not talked to ${escape(people.join(', '))} before.`
+  // What the recipient will see: the HTML version when there is one, in a frame that can run and load nothing
+  const content = message.html
+    ? `<iframe sandbox title="The message" srcdoc="${escape(message.html)}"></iframe>${
+        message.text ? `<details><summary>Plain text version</summary><pre>${escape(message.text)}</pre></details>` : ''
+      }`
+    : `<pre>${escape(message.text)}</pre>`
+
+  return `<article>${note ? `<p class="why">${escape(note)}</p>` : ''}${details}
+<p class="why">${why}${approval.reason ? `<br><b>The agent says:</b> ${escape(approval.reason)}` : ''}</p>${content}
+<form method="post"><input type="hidden" name="id" value="${escape(approval.id)}">
+${button('Approve and send', 'approve', 'main')}
+${button(`Approve, and always allow ${who}`, 'allow_address')}
+${domains.some(isPublicMailDomain) ? '' : button(`Approve, and always allow everyone at ${escape(domains.join(', '))}`, 'allow_domain')}
+${button('Reject', 'reject', 'no')}
+</form>
+${
+  message.html
+    ? ''
+    : `<details><summary>Edit before sending</summary><form method="post"><input type="hidden" name="id" value="${escape(approval.id)}">
+<label>Subject<input type="text" name="subject" value="${escape(message.subject)}"></label>
+<label>Message<textarea name="text">${escape(message.text)}</textarea></label>
+${button('Send the edited message', 'approve', 'main')}</form></details>`
+}
+<details><summary>Reject with a reason, or for good</summary><form method="post"><input type="hidden" name="id" value="${escape(approval.id)}">
+<label>Reason, which the agent can read (optional)<input type="text" name="reason" maxlength="1000"></label>
+${button('Reject with this reason', 'reject', 'no')}${button(`Reject, and never allow ${who}`, 'block_address', 'no')}</form></details>
+<p class="soft">Without an answer by ${escape(deadline(approval.expiresAt))} it is not sent.</p></article>`
+}
+
+/**
+ * The page behind the link in an approval email. The random token in the address is the proof, so there is no API
+ * key. Opening the page changes nothing and it runs no script: mail scanners open links, and only a pressed
+ * button decides.
+ */
+export function createApprovalPageRoutes(db: DB, config: Config): Router {
+  const router = Router()
+
+  router.use((_req, res, next) => {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    )
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Cache-Control', 'no-store')
+    next()
+  })
+
+  const missing = () => page('Link not found', '<p>This approval link is not valid any more. Nothing was sent.</p>')
+
+  const show = (approvals: Shown[], notes: Record<string, string> = {}) => {
+    const waiting = approvals.filter((approval) => approval.status === 'pending').length
+    const title = waiting === 0 ? 'Nothing left to decide' : waiting === 1 ? 'Send this email?' : `${waiting} emails to decide`
+    return page(title, approvals.map((approval) => card(approval, notes[approval.id])).join(''))
+  }
+
+  router.get('/:token', async (req, res, next) => {
+    try {
+      const link = await openLink(db, req.params.token)
+      res.status(link ? 200 : 404).type('html').send(link ? show(link.approvals) : missing())
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/:token', express.urlencoded({ extended: false, limit: '1mb' }), async (req, res, next) => {
+    try {
+      const link = await openLink(db, req.params.token)
+      const { id, decision, subject, text, reason } = (req.body ?? {}) as Record<string, string | undefined>
+      if (!link || !link.approvals.some((approval) => approval.id === id)) {
+        res.status(404).type('html').send(missing())
+        return
+      }
+
+      const by = `person:${link.sentTo}`
+      const notes: Record<string, string> = {}
+      const allow: Record<string, Scope | undefined> = { approve: undefined, allow_address: 'address', allow_domain: 'domain' }
+      try {
+        if (decision && decision in allow) {
+          await approve(db, config, link.organizationId, id!, { by, allow: allow[decision], ...(subject ? { subject } : {}), ...(text ? { text } : {}) })
+        } else if (decision === 'reject' || decision === 'block_address') {
+          await reject(db, link.organizationId, id!, { by, reason: reason || undefined, block: decision === 'block_address' ? 'address' : undefined })
+        } else {
+          notes[id!] = 'Choose one of the buttons.'
+        }
+      } catch (err) {
+        if (!(err instanceof AppError)) console.error('Approval failed:', err)
+        notes[id!] = err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.'
+      }
+      const updated = await openLink(db, req.params.token)
+      res.type('html').send(updated ? show(updated.approvals, notes) : missing())
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  return router
+}
