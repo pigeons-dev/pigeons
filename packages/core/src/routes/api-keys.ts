@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { actorOf, apiKeyOf, isPlatformRequest, organizationOf } from '../middleware/context.js'
-import { createApiKeyRecord, listApiKeys, revokeApiKey } from '../services/api-key-service.js'
+import { ENVIRONMENT_KEY, createApiKeyRecord, listApiKeys, revokeApiKey } from '../services/api-key-service.js'
 import { audit } from '../services/audit.js'
 import { ForbiddenError, ValidationError } from '../utils/errors.js'
 import { SCOPE_RESOURCES, canGrant, normalizeScopes } from '../utils/scopes.js'
@@ -59,7 +59,11 @@ export function createApiKeyRoutes(db: DB): Router {
         throw new ForbiddenError('This API key cannot create a key with more access than it has')
       }
 
-      const result = await createApiKeyRecord(db, organizationOf(req), { ...body, scopes })
+      if (body.name === ENVIRONMENT_KEY) throw new ValidationError(`'${ENVIRONMENT_KEY}' is the name of the key from PIGEONS_API_KEY. Choose another name`)
+      // Nor one that lasts longer
+      const ends = apiKeyOf(req).expiresAt
+      const expiresAt = ends && (!body.expiresAt || new Date(body.expiresAt) > new Date(ends)) ? ends : body.expiresAt
+      const result = await createApiKeyRecord(db, organizationOf(req), { ...body, scopes, expiresAt })
       await audit(db, organizationOf(req), {
         actor: actorOf(req), action: 'key.created', agentId: result.agentId, target: result.id, detail: { name: result.name, scopes },
       })

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, ne } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, apiKeys } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { getAgent } from './agent-service.js'
@@ -6,6 +6,9 @@ import { generateApiKey, hashApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
+
+/** The name of the key that is set with PIGEONS_API_KEY. The server manages it, and no other key gets this name */
+export const ENVIRONMENT_KEY = 'Environment API key'
 
 /**
  * Makes sure the Default organization has an API key to start with. With PIGEONS_API_KEY, that key is registered and nothing
@@ -19,12 +22,19 @@ export async function ensureApiKey(
   const organizationId = DEFAULT_ORGANIZATION_ID
   if (presetKey) {
     const hash = hashApiKey(presetKey)
+    // A key in the environment is replaced by changing it there, for example after it leaked. The one before must
+    // then stop working, or changing it would protect nothing.
+    const replaced = await db
+      .delete(apiKeys)
+      .where(inOrganization(apiKeys, organizationId, eq(apiKeys.name, ENVIRONMENT_KEY), ne(apiKeys.hash, hash)))
+      .returning({ id: apiKeys.id })
+    if (replaced.length > 0) console.log(`Removed ${replaced.length} earlier API key(s) from PIGEONS_API_KEY, which was changed`)
     const [known] = await db.select({ id: apiKeys.id }).from(apiKeys).where(inOrganization(apiKeys, organizationId, eq(apiKeys.hash, hash))).limit(1)
     if (!known) {
       await db.insert(apiKeys).values({
         organizationId: organizationId,
         id: generateId('apiKey'),
-        name: 'Environment API key',
+        name: ENVIRONMENT_KEY,
         prefix: presetKey.slice(0, 12),
         hash,
         scopes: null,
