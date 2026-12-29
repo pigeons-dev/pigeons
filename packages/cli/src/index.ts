@@ -10,7 +10,10 @@ import { emailsCommand } from './commands/emails.js'
 import { domainsCommand } from './commands/domains.js'
 import { templatesCommand } from './commands/templates.js'
 import { contactsCommand } from './commands/contacts.js'
+import { agentCommand } from './commands/agents.js'
 import { inboxesCommand } from './commands/inboxes.js'
+import { keyCommand } from './commands/keys.js'
+import { orgCommand } from './commands/organizations.js'
 import { webhooksCommand } from './commands/webhooks.js'
 import { campaignsCommand } from './commands/campaigns.js'
 import { sequencesCommand } from './commands/sequences.js'
@@ -43,12 +46,15 @@ program.addCommand(emailsCommand)
 program.addCommand(domainsCommand)
 program.addCommand(templatesCommand)
 program.addCommand(contactsCommand)
+program.addCommand(agentCommand)
 program.addCommand(inboxesCommand)
 program.addCommand(webhooksCommand)
 program.addCommand(campaignsCommand)
 program.addCommand(sequencesCommand)
 program.addCommand(topicsCommand)
 program.addCommand(statusCommand)
+program.addCommand(keyCommand)
+program.addCommand(orgCommand)
 program.addCommand(setupCommand)
 
 program.parse()
