@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, gte, sql } from 'drizzle-orm'
 import {
   sequenceEnrollments,
   sequenceSteps,
@@ -99,7 +99,20 @@ export async function handleProcessSequenceStep(
     }
   }
 
-  if (step.type === 'email') {
+  // After a restart the step is run again. Whoever was written to for it already only moves on to the next one
+  const [before] =
+    step.type === 'email'
+      ? await db
+          .select({ id: emails.id })
+          .from(emails)
+          .where(
+            inOrganization(emails, organizationId, gte(emails.createdAt, enrollment.enrolledAt), sql`json_extract(${emails.to}, '$[0]') = ${contact.email}`,
+              sql`json_extract(${emails.tags}, '$[0]') = 'sequence'`, sql`json_extract(${emails.tags}, '$[2]') = ${step.id}`),
+          )
+          .limit(1)
+      : []
+
+  if (step.type === 'email' && !before) {
     const data = (step.templateData as Record<string, unknown> | null) ?? {}
 
     let template: { subject: string; body: string } | undefined

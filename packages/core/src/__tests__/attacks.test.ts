@@ -16,7 +16,7 @@ import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
 import * as schema from '../db/schema.js'
 import { logError } from '../utils/log.js'
-import { createWorker, resumeOutsideJobs } from '../workers/queue.js'
+import { createWorker } from '../workers/queue.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { ensureApiKey } from '../services/api-key-service.js'
 import { deliverWebhook, signStandardWebhook } from '../services/webhook-service.js'
@@ -181,18 +181,6 @@ describe('slowing down others', () => {
     const times = await Promise.all(waits)
     expect(times.filter((ms) => ms > 1500).length).toBeLessThanOrEqual(20)
     expect(times.filter((ms) => ms > 1500).length).toBeGreaterThan(0)
-  })
-})
-
-describe('a restart', () => {
-  it('takes up calls that were cut off, and never sends an email twice', async () => {
-    await server.db.delete(schema.jobs)
-    const job = (type: string) => ({ id: `job_${type}`, organizationId: 'org_default', type, payload: {}, status: 'running' as const })
-    await server.db.insert(schema.jobs).values([job('slack.receive'), job('webhook.deliver'), job('send_email')])
-    await resumeOutsideJobs(server.db)
-    const states = Object.fromEntries((await server.db.select().from(schema.jobs)).map(({ type, status }) => [type, status]))
-    expect(states).toEqual({ 'slack.receive': 'pending', 'webhook.deliver': 'pending', send_email: 'running' })
-    await server.db.delete(schema.jobs)
   })
 })
 

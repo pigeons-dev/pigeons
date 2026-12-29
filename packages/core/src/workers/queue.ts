@@ -1,5 +1,5 @@
-import { and, asc, eq, inArray, lte, notInArray, type SQL } from 'drizzle-orm'
-import { jobs, organizations } from '../db/schema.js'
+import { and, asc, eq, inArray, lte, notInArray, sql, type SQL } from 'drizzle-orm'
+import { emails, jobs, organizations } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleSendEmail } from './handlers/send-email.js'
 import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
@@ -10,12 +10,15 @@ import { checkReceived } from '../services/slack/messages.js'
 import { postNotice } from '../services/slack/notices.js'
 import { handleSendCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
+import { fireWebhooks } from '../services/webhook-service.js'
+import { StoppedError } from './stopped.js'
 import type { DB } from '../db/index.js'
 import { logError } from '../utils/log.js'
 import { configureEncryption } from '../utils/secret-box.js'
 import type { Config } from '../config.js'
 
-type JobHandler = (db: DB, config: Config, payload: Record<string, unknown>) => Promise<void>
+/** `stopped` says whether the server is going down, for a job that is long enough to be asked */
+type JobHandler = (db: DB, config: Config, payload: Record<string, unknown>, stopped: () => boolean) => Promise<void>
 
 const handlers: Record<string, JobHandler> = {
   send_email: handleSendEmail,
@@ -53,12 +56,22 @@ const TURN = 10
 type Job = typeof jobs.$inferSelect
 
 /**
- * Takes up calls that a stopped server left unfinished. They are safe to repeat: receivers know a delivery by its id.
- * Sending email is not among them, because it may have gone out.
+ * Takes up what the last run left unfinished, after a crash or a restart that did not wait. Runs before the worker.
+ *
+ * Every job is safe to run again: whoever is called knows a call by its id, a campaign goes on after the last person it
+ * wrote to, and an email that is no longer waiting is not sent. Only for an email that was on its way to SES in that
+ * moment nobody can say whether it went out. It is not sent again, and the operator is told.
  */
-export async function resumeOutsideJobs(db: DB): Promise<void> {
+export async function resumeJobs(db: DB): Promise<void> {
+  const cut = await db
+    .update(emails)
+    .set({ status: 'failed' })
+    // cross-organization: startup over every organization. One that waits for another try has a job that says so
+    .where(and(eq(emails.status, 'sending'), sql`not exists (select 1 from ${jobs} where ${jobs.type} = 'send_email' and ${jobs.status} = 'pending' and json_extract(${jobs.payload}, '$.emailId') = ${emails.id})`))
+    .returning({ id: emails.id, organizationId: emails.organizationId })
+  for (const email of cut) await fireWebhooks(db, email.organizationId, 'email.failed', { email_id: email.id, reason: 'interrupted' })
   // cross-organization: startup over every organization
-  await db.update(jobs).set({ status: 'pending' }).where(and(eq(jobs.status, 'running'), inArray(jobs.type, [...OUTSIDE, ...AGENTS])))
+  await db.update(jobs).set({ status: 'pending' }).where(eq(jobs.status, 'running'))
 }
 
 export function createWorker(db: DB, config: Config) {
@@ -105,9 +118,14 @@ export function createWorker(db: DB, config: Config) {
       return
     }
     try {
-      await handler(db, config, job.payload as Record<string, unknown>)
+      await handler(db, config, job.payload as Record<string, unknown>, () => !running)
       await mark(job, { status: 'completed', completedAt: new Date().toISOString() })
     } catch (err) {
+      if (err instanceof StoppedError) {
+        // The next start goes on with it. It did not fail, so this was no attempt
+        await mark(job, { status: 'pending', attempts: job.attempts })
+        return
+      }
       const error = err instanceof Error ? err.message : String(err)
       const attempts = job.attempts + 1
       if (attempts >= job.maxAttempts) {
@@ -119,41 +137,61 @@ export function createWorker(db: DB, config: Config) {
     }
   }
 
-  /** Calls `round` again and again, with a pause in between, until the worker stops. */
-  function repeat(round: () => Promise<void>) {
+  /** Jobs that are being carried out, so that stopping can wait for them */
+  const underWay = new Set<Promise<unknown>>()
+  const follow = <T>(job: Promise<T>): Promise<T> => {
+    const ended = job.catch(() => {}).finally(() => underWay.delete(ended))
+    underWay.add(ended)
+    return job
+  }
+
+  /** Calls `round` again and again until the worker stops: at once when it found work, otherwise after a pause. */
+  function repeat(round: () => Promise<boolean>) {
     const next = async () => {
       if (!running) return
-      await round().catch((err) => logError('Worker poll error', err))
+      const busy = await round().catch((err) => {
+        logError('Worker poll error', err)
+        return false
+      })
       if (!running) return
       const timer = setTimeout(() => {
         timers.delete(timer)
         void next()
-      }, config.workerPollInterval)
+      }, busy ? 0 : config.workerPollInterval)
       timers.add(timer)
     }
     void next()
   }
 
   async function ownJobs() {
-    for (const job of await due(notInArray(jobs.type, [...OUTSIDE, ...AGENTS, ...BULK]), TURN)) await run(job)
+    const found = await due(notInArray(jobs.type, [...OUTSIDE, ...AGENTS, ...BULK]), TURN)
+    for (const job of found) {
+      if (!running) return false
+      await follow(run(job))
+    }
+    return found.length > 0
   }
+
+  const open = () => running
 
   /** A lane whose jobs run beside each other, up to `max` at once and `each` for one organization. */
   function beside(types: string[], max: number, each: number) {
     const running = new Map<string, number>()
     let total = 0
     return async function round() {
-      if (total >= max) return
+      let started = false
+      if (total >= max) return started
       const busy = [...running].filter(([, count]) => count >= each).map(([id]) => id)
       for (const job of await due(inArray(jobs.type, types), each, busy)) {
         const mine = running.get(job.organizationId) ?? 0
-        if (total >= max) return
+        if (total >= max || !open()) return started
         if (mine >= each) continue
+        started = true
         total++
         running.set(job.organizationId, mine + 1)
         // Marked before the next round reads the list, so no job is started twice
         await mark(job, { status: 'running' })
-        void run(job)
+        void follow(run(job))
           .catch((err) => logError('Worker error', err))
           .finally(() => {
             total--
@@ -162,6 +200,7 @@ export function createWorker(db: DB, config: Config) {
             else running.delete(job.organizationId)
           })
       }
+      return started
     }
   }
 
@@ -173,10 +212,12 @@ export function createWorker(db: DB, config: Config) {
       repeat(beside(AGENTS, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
       repeat(beside(BULK, MAX_BULK, 1))
     },
-    stop() {
+    /** Starts nothing more. Resolves when what is under way has ended, so that no email is cut off on its way */
+    async stop(): Promise<void> {
       running = false
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+      await Promise.all(underWay)
     },
   }
 }

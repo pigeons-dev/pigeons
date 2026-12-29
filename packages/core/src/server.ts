@@ -17,7 +17,7 @@ import { dropUnchecked } from './services/slack/messages.js'
 import { createSlackConnections } from './services/slack/sockets.js'
 import { encryptStoredWebhookSecrets } from './services/webhook-service.js'
 import { configureEncryption } from './utils/secret-box.js'
-import { createWorker, resumeOutsideJobs } from './workers/queue.js'
+import { createWorker, resumeJobs } from './workers/queue.js'
 
 async function main() {
   // `npx @pigeons/core` picks up a .env in the current directory; variables already set win
@@ -48,7 +48,7 @@ async function main() {
   if (outsideKeys.unreadable > 0) {
     console.warn(`${outsideKeys.unreadable} key(s) for agents on other servers cannot be decrypted, so tasks for them will fail. Set the key they were encrypted with.`)
   }
-  await resumeOutsideJobs(db)
+  await resumeJobs(db)
   await resumeSyncs(db)
 
   const apiKeyInfo = await ensureApiKey(db, config.apiKey)
@@ -80,11 +80,16 @@ async function main() {
   })
   void warnWithoutAccountSuppression(config)
 
+  let closing = false
   const shutdown = () => {
+    if (closing) process.exit(1)
+    closing = true
     console.log('Shutting down...')
-    worker.stop()
     void slack.stop()
-    server.close(() => process.exit(0))
+    const answered = new Promise<void>((resolve) => server.close(() => resolve()))
+    // What is on its way to SES or to someone's server is waited for, but not for ever
+    const patience = new Promise<void>((resolve) => setTimeout(resolve, 8000))
+    void Promise.all([answered, Promise.race([worker.stop(), patience])]).then(() => process.exit(0))
     // Agents that wait for a task or a decision hold their request open, and ask again when it is cut
     setTimeout(() => server.closeAllConnections(), 5000).unref()
   }

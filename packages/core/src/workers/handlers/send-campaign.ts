@@ -1,4 +1,4 @@
-import { eq, notInArray } from 'drizzle-orm'
+import { eq, inArray, notInArray, sql } from 'drizzle-orm'
 import { campaigns, contacts, emails, templates } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
@@ -9,6 +9,7 @@ import { formatSender } from '../../utils/address.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import { fireWebhooks } from '../../services/webhook-service.js'
+import { StoppedError } from '../stopped.js'
 import type { DB } from '../../db/index.js'
 import { renderForContact, renderTemplate } from '../../services/template-renderer.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
@@ -20,9 +21,10 @@ export async function handleSendCampaign(
   db: DB,
   config: Config,
   payload: Record<string, unknown>,
+  stopped: () => boolean = () => false,
 ): Promise<void> {
   const campaignId = payload.campaignId as string
-  const contactIds = payload.contactIds as string[]
+  let contactIds = payload.contactIds as string[]
   if (!campaignId) throw new Error('Missing campaignId in job payload')
 
   // cross-organization: the job names the campaign, and everything after this stays in its organization
@@ -51,6 +53,18 @@ export async function handleSendCampaign(
   const from = formatSender(campaign.fromName, fromEmail)
   const stats = { ...campaign.stats }
 
+  // A restart may have cut this short. Everyone up to the last person written to has had their turn
+  const addresses = db
+    .select({ to: sql<string>`json_extract(${emails.to}, '$[0]')` })
+    .from(emails)
+    .where(inOrganization(emails, organizationId, sql`json_extract(${emails.tags}, '$[0]') = 'campaign'`, sql`json_extract(${emails.tags}, '$[1]') = ${campaignId}`))
+  const written = await db.select({ id: contacts.id }).from(contacts).where(inOrganization(contacts, organizationId, inArray(contacts.email, addresses)))
+  if (written.length > 0) {
+    const had = new Set(written.map(({ id }) => id))
+    const last = contactIds.reduce((found, id, at) => (had.has(id) ? at : found), -1)
+    contactIds = contactIds.slice(last + 1)
+  }
+
   for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {
     const [fresh] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId))).limit(1)
     if (fresh?.status === 'cancelled' || fresh?.status === 'paused') return
@@ -64,6 +78,7 @@ export async function handleSendCampaign(
     )
 
     for (const contact of batchContacts) {
+      if (stopped()) throw new StoppedError()
       if (!contact || contact.unsubscribed || contact.bounced || contact.complained) {
         stats.failed++
         continue
