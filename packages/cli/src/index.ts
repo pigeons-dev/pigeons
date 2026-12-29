@@ -13,6 +13,7 @@ import { contactsCommand } from './commands/contacts.js'
 import { agentCommand } from './commands/agents.js'
 import { approvalsCommand } from './commands/approvals.js'
 import { listenCommand } from './commands/listen.js'
+import { a2aCommand } from './commands/a2a.js'
 import { slackCommand } from './commands/slack.js'
 import { taskCommand } from './commands/tasks.js'
 import { auditCommand } from './commands/audit.js'
@@ -56,6 +57,7 @@ program.addCommand(agentCommand)
 program.addCommand(approvalsCommand)
 program.addCommand(taskCommand)
 program.addCommand(slackCommand)
+program.addCommand(a2aCommand)
 program.addCommand(listenCommand)
 program.addCommand(inboxesCommand)
 program.addCommand(webhooksCommand)

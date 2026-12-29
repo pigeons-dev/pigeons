@@ -1,7 +1,6 @@
-import { createInterface } from 'node:readline'
-import { Writable } from 'node:stream'
 import { Command } from 'commander'
 import { resolveConfig } from '../config.js'
+import { askSecret } from '../ask.js'
 import { createClient } from '../client.js'
 import { run } from '../run.js'
 import { waitForDecision } from './approvals.js'
@@ -34,23 +33,6 @@ interface Connection {
 const api = () => createClient(resolveConfig())
 const at = (agent: string) => `/v1/agents/${encodeURIComponent(agent)}/slack`
 const list = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean)
-
-/** Asks for a token without showing it. Tokens are not options, because other programs can read a command line. */
-function askSecret(question: string): Promise<string> {
-  process.stdout.write(question)
-  const silent = new Writable({ write: (_chunk, _encoding, done) => done() })
-  const reader = createInterface({ input: process.stdin, output: silent, terminal: Boolean(process.stdin.isTTY) })
-  return new Promise((resolve, reject) => {
-    let answered = false
-    reader.once('line', (line) => {
-      answered = true
-      process.stdout.write('\n')
-      reader.close()
-      resolve(line.trim())
-    })
-    reader.once('close', () => answered || reject(new Error('Nothing was entered')))
-  })
-}
 
 function show(connection: Connection) {
   console.log(`Status:    ${connection.status.replace('_', ' ')}${connection.error ? ` (${connection.error})` : ''}`)

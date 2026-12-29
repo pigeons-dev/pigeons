@@ -13,6 +13,7 @@ export interface Task {
   to: { id: string; handle: string | null }
   state: TaskState
   summary: string
+  trust: 'internal' | 'external'
   messages: Array<{ role: 'sender' | 'receiver'; text: string | null; data: unknown; state: TaskState | null }>
 }
 
@@ -61,7 +62,7 @@ taskCommand
     run(async (opts) => {
       const { data } = await api().get(`/v1/agents/${encodeURIComponent(opts.as)}/directory`)
       if (data.length === 0) console.log('No agents to give tasks to')
-      for (const agent of data) console.log(`${agent.handle.padEnd(25)} ${agent.description ?? agent.name}`)
+      for (const agent of data) console.log(`${agent.handle.padEnd(25)} ${agent.trust === 'external' ? '(outside) ' : ''}${agent.description ?? agent.name}`)
     }),
   )
 
@@ -112,6 +113,7 @@ taskCommand
       const task = await api().get<Task>(at(opts, id))
       console.log(`State:   ${task.state}`)
       console.log(`Context: ${task.contextId}`)
+      if (task.trust === 'external') console.log('Outside: the other agent is not one of yours')
       for (const message of task.messages.filter((m) => m.text || m.data)) {
         console.log(`\n${message.role === 'sender' ? task.from.handle : task.to.handle}:`)
         printContent(message)
