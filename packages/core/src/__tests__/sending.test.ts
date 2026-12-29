@@ -218,6 +218,21 @@ describe('an organization whose mail comes back too often', () => {
     await admin('POST', '/organization/sending/resume')
   })
 
+  it('is warned only when there is something to warn about, and once a day', async () => {
+    const warnings = async () => (await admin('GET', '/audit?action=sending.warning&limit=100')).data.data.length
+    const row = await sentOne()
+    const before = await warnings()
+    // One in a hundred bounces, which is normal
+    await record(server, 'org_default', { recipients: 1000, bounces: 9 })
+    await report(server, row.sesMessageId, bounce(['w1@elsewhere.example']))
+    expect(await warnings()).toBe(before)
+    await record(server, 'org_default', { recipients: 1000, bounces: 29 })
+    await report(server, row.sesMessageId, bounce(['w2@elsewhere.example']))
+    await report(server, row.sesMessageId, bounce(['w3@elsewhere.example']))
+    expect(await warnings()).toBe(before + 1)
+    expect((await admin('GET', '/organization/sending')).data.status).toBe('active')
+  })
+
   it('cannot water down its bounces with mail to its own domains', async () => {
     const row = await sentOne()
     // 100,000 messages to itself, 200 to others, and 20 of those bounced
