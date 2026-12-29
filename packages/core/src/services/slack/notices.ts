@@ -76,7 +76,8 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   const [agent] = await db.select({ handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, eq(agents.id, approval.agentId))).limit(1)
   const title = `${agent?.handle ?? 'An agent'} wants to write to ${to}${message.cc?.length ? `, with a copy to ${message.cc.join(', ')}` : ''}`
   const text = message.text ?? ''
-  const blocks: any[] = [plain(message.subject ? `${title}\nSubject: ${message.subject}` : title)]
+  const head = message.subject ? `${title}\nSubject: ${message.subject.replace(/\s+/g, ' ')}` : title
+  const blocks: any[] = [plain(head)]
 
   if (approval.status !== 'pending') {
     if (!approval.slackNotice) return
@@ -92,11 +93,11 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   if (approval.why === 'outside_workspace') blocks.push(plain('People outside your workspace can read this.'))
   if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
   if (approval.why === 'sender_not_confirmed') blocks.push(plain('Nobody could confirm that the mail from this address really came from there.'))
-  // Nobody approves here what they cannot read here
-  const readable = !message.html && text.length <= MAX_SHOWN
+  // Nobody approves here what they cannot read here, and that includes everyone it goes to
+  const readable = !message.html && text.length <= MAX_SHOWN && head.length <= MAX_SHOWN
   blocks.push(plain(readable ? text : `${text.slice(0, MAX_SHOWN)}${text.length > MAX_SHOWN ? '...' : ''}`))
   if (!readable) {
-    blocks.push(plain(`${message.html ? 'People will see an HTML version that Slack cannot show.' : 'The message is longer than this.'} Read and approve it with: pigeons approvals show ${id}`))
+    blocks.push(plain(`${message.html ? 'People will see an HTML version that Slack cannot show.' : 'The message or its list of recipients is longer than this.'} Read and approve it with: pigeons approvals show ${id}`))
   }
   blocks.push({
     type: 'actions',

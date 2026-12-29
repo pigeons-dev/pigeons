@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import {
@@ -76,7 +77,7 @@ export function createInboxRoutes(db: DB, config: Config): Router {
   router.get('/', async (req, res, next) => {
     try {
       const result = await listInboxes(db, organizationOf(req), {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
         status: req.query.status as string | undefined,
         labels: labelFilter(req.query),

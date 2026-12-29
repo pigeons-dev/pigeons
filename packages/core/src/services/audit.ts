@@ -1,7 +1,7 @@
 import { desc, eq, lt } from 'drizzle-orm'
 import { auditLog } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 
@@ -32,7 +32,7 @@ export async function listAudit(
   organizationId: string,
   opts: { limit?: number; cursor?: string; agentId?: string; action?: string } = {},
 ) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const rows = await db
     .select()
     .from(auditLog)

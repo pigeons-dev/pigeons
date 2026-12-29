@@ -344,11 +344,14 @@ describe('the approval email', () => {
       }
     }
     expect((await press(path, { id: held.data.approvalId })).text).toContain('Choose one of the buttons')
+    expect((await press(path, { id: held.data.approvalId, decision: 'toString' })).text).toContain('Choose one of the buttons')
     expect(ses.sent).toHaveLength(0)
 
     expect((await press(path, { id: held.data.approvalId, decision: 'approve' })).text).toContain('Approved and sent')
     expect(ses.sent).toHaveLength(1)
     expect((await admin('GET', `/approvals/${held.data.approvalId}`)).data.decidedBy).toBe('person:boss@example.com')
+    // The agent learns that a person decided, not who: it has no business writing to them
+    expect((await bot.call('GET', `/approvals/${held.data.approvalId}`)).data.decidedBy).toBe('person')
     expect((await press(path, { id: held.data.approvalId, decision: 'approve' })).text).toContain('Approved and sent')
     expect(ses.sent).toHaveLength(1)
   })

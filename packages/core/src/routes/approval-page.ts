@@ -148,8 +148,8 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
       const notes: Record<string, string> = {}
       const allow: Record<string, Scope | undefined> = { approve: undefined, allow_address: 'address', allow_domain: 'domain' }
       try {
-        if (decision && decision in allow) {
-          await approve(db, config, link.organizationId, id!, { by, allow: allow[decision], ...(subject ? { subject } : {}), ...(text ? { text } : {}) })
+        if (decision && Object.hasOwn(allow, decision)) {
+          await approve(db, config, link.organizationId, id!, { by, allow: allow[decision], ...(subject ? { subject: subject.replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, 998) } : {}), ...(text ? { text } : {}) })
         } else if (decision === 'reject' || decision === 'block_address') {
           await reject(db, link.organizationId, id!, { by, reason: reason || undefined, block: decision === 'block_address' ? 'address' : undefined })
         } else {

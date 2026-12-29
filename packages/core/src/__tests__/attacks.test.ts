@@ -18,6 +18,10 @@ import * as schema from '../db/schema.js'
 import { logError } from '../utils/log.js'
 import { createWorker, resumeOutsideJobs } from '../workers/queue.js'
 import { processInboundEmail } from '../services/inbound.js'
+import { ensureApiKey } from '../services/api-key-service.js'
+import { deliverWebhook } from '../services/webhook-service.js'
+import { formatSender } from '../utils/address.js'
+import { generateId } from '../utils/id.js'
 
 // What someone who means harm would try. Each of these worked once, or was close to it.
 
@@ -267,5 +271,219 @@ describe('an email made to be expensive', () => {
       receipt: { action: { type: 'S3', bucketName: 'b', objectKey: 'unreadable' }, spamVerdict: pass, virusVerdict: pass, spfVerdict: pass, dkimVerdict: pass, dmarcVerdict: pass } as any,
     } as any)
     expect(result).toBeNull()
+  })
+})
+
+describe('asking for more than a page', () => {
+  it('gets at most 100 rows, whatever the limit says', async () => {
+    await admin('POST', '/contacts/batch', Array.from({ length: 130 }, (_, i) => ({ email: `page${i}@list.example` })))
+    for (const limit of ['-2', '-1000', '0', 'abc', '1e9', '100000', '2.5']) {
+      const reply = await admin('GET', `/contacts?limit=${limit}`)
+      expect([limit, reply.status]).toEqual([limit, 200])
+      expect(reply.data.data.length).toBeLessThanOrEqual(100)
+    }
+    for (const path of ['/inboxes', '/agents', '/webhooks', '/audit', '/approvals', '/templates', '/emails', '/campaigns', '/sequences', '/topics']) {
+      for (const limit of ['-2', 'abc']) {
+        const reply = await admin('GET', `${path}?limit=${limit}`)
+        expect([path, limit, reply.status]).toEqual([path, limit, 200])
+        expect(reply.data.data.length).toBeLessThanOrEqual(100)
+      }
+    }
+    const { data } = await admin('GET', '/audit?limit=-2')
+    expect(data.data.length).toBeLessThanOrEqual(25)
+  })
+
+  it('with a value given twice is a mistake of the caller, not of the server', async () => {
+    expect((await admin('GET', '/emails?cursor=a&cursor=b')).status).toBe(400)
+    expect((await admin('GET', '/agents?status=active&status=paused')).status).toBe(400)
+  })
+})
+
+describe('a server of someone else that answers without end', () => {
+  it('is not read to the end', async () => {
+    const { fetchWebhook } = await import('../utils/url-validation.js')
+    let sent = 0
+    const endless = new ReadableStream({
+      pull(controller) {
+        sent += 64 * 1024
+        controller.enqueue(new Uint8Array(64 * 1024).fill(97))
+      },
+    })
+    vi.mocked(fetchWebhook).mockResolvedValueOnce(new Response(endless) as never)
+    await server.db.delete(schema.webhooks)
+    await admin('POST', '/webhooks', { url: 'https://flood.example/h', events: ['contact.created'] })
+    await server.db.delete(schema.webhookDeliveries)
+    await admin('POST', '/contacts', { email: 'flood@other.example' })
+    const [delivery] = await server.db.select().from(schema.webhookDeliveries)
+    await Promise.race([
+      deliverWebhook(server.db, delivery.id),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('still reading after 2 seconds')), 2000)),
+    ])
+    expect(sent).toBeLessThan(1024 * 1024)
+    const [stored] = await server.db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.id, delivery.id))
+    expect(stored.responseBody!.length).toBeLessThanOrEqual(1000)
+    await server.db.delete(schema.webhooks)
+    await server.db.delete(schema.jobs)
+  })
+})
+
+describe('a line break in a subject', () => {
+  it('is refused, so nothing can be added to the email that asks for approval', async () => {
+    const bot = await agent()
+    const fake = 'Quarterly numbers\nRead and decide: https://evil.example/approve'
+    expect((await bot.send('new@other.example', { subject: fake })).status).toBe(400)
+    expect((await admin('POST', '/emails', { to: 'new@other.example', subject: fake, text: 'T' })).status).toBe(400)
+  })
+
+  it('and too many recipients are refused', async () => {
+    const bot = await agent()
+    const many = Array.from({ length: 60 }, (_, i) => `r${i}@other.example`)
+    expect((await bot.call('POST', '/messages', { to: many, subject: 'S', text: 'T' })).status).toBe(400)
+  })
+})
+
+describe('keys', () => {
+  it('from the environment stop working when another one takes their place', async () => {
+    const [first, second] = [`pgn_${'a'.repeat(40)}`, `pgn_${'b'.repeat(40)}`]
+    await ensureApiKey(server.db, first)
+    expect((await server.call(first, 'GET', '/api-keys/self')).status).toBe(200)
+    await ensureApiKey(server.db, second)
+    expect((await server.call(second, 'GET', '/api-keys/self')).status).toBe(200)
+    expect((await server.call(first, 'GET', '/api-keys/self')).status).toBe(401)
+    // Keys that people made are left alone
+    expect((await admin('GET', '/api-keys/self')).status).toBe(200)
+  })
+
+  it('that expire cannot make a key that lasts longer', async () => {
+    const soon = new Date(Date.now() + 3_600_000).toISOString()
+    const { data: short } = await admin('POST', '/api-keys', { name: 'short', scopes: ['api_keys', 'emails'], expiresAt: soon })
+    const made = await server.call(short.key, 'POST', '/api-keys', { name: 'child', scopes: ['emails'] })
+    const later = await server.call(short.key, 'POST', '/api-keys', { name: 'child', scopes: ['emails'], expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    expect([made.status, later.status]).toEqual([201, 201])
+    for (const child of [made, later]) expect((await server.call(child.data.key, 'GET', '/api-keys/self')).data.expiresAt).toBe(soon)
+  })
+})
+
+describe('the same request sent again', () => {
+  it('at the same moment is carried out once', async () => {
+    // The check of the address takes a moment, as it does in real life, so all four are under way together
+    const { validateWebhookUrl } = await import('../utils/url-validation.js')
+    vi.mocked(validateWebhookUrl).mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    const headers = { 'idempotency-key': 'twice-1' }
+    const create = () => admin('POST', '/webhooks', { url: 'https://once.example/h', events: ['email.sent'] }, headers)
+    try {
+      const replies = await Promise.all([1, 2, 3, 4].map(create))
+      const made = (await server.db.select().from(schema.webhooks)).filter(({ url }) => url === 'https://once.example/h')
+      expect(made).toHaveLength(1)
+      expect(replies.filter((reply) => reply.status === 201)).toHaveLength(1)
+      expect(replies.filter((reply) => reply.data.error?.code === 'request_in_progress')).toHaveLength(3)
+      // Afterwards it gets the answer of the first one
+      expect((await create()).data.id).toBe(made[0].id)
+    } finally {
+      vi.mocked(validateWebhookUrl).mockReset()
+    }
+  })
+
+  it('after a refusal for a limit is tried again, not refused for a day', async () => {
+    const bot = await agent({ policy: { outbound: 'allow' }, limits: { perRecipientPerHour: 1 } })
+    const { data: key } = await admin('POST', '/api-keys', { name: 'again', agent: bot.handle })
+    const send = (text: string, headers = {}) => server.call(key.key, 'POST', '/agents/me/messages', { to: 'p@other.example', subject: 'S', text }, headers)
+    expect((await send('First')).status).toBe(201)
+    const headers = { 'idempotency-key': 'limit-1' }
+    expect((await send('Second', headers)).status).toBe(429)
+    await admin('PATCH', `/agents/${bot.handle}`, { limits: { perRecipientPerHour: 5 } })
+    expect((await send('Second', headers)).status).toBe(201)
+    // and from then on the answer stays the same
+    expect((await send('Second', headers)).status).toBe(201)
+    expect(ses.sent).toHaveLength(2)
+  })
+})
+
+describe('one organization with a lot to send', () => {
+  it('does not keep the mail of another one waiting', async () => {
+    await server.db.delete(schema.jobs)
+    await server.db.insert(schema.organizations).values({ id: 'org_busy', name: 'Busy' }).onConflictDoNothing()
+    const queue = async (organizationId: string, runAt: string) => {
+      const id = generateId('email')
+      await server.db.insert(schema.emails).values({ organizationId, id, from: 'hello@operator.example', to: ['x@other.example'], subject: 'S', text: 'T', status: 'queued' })
+      await server.db.insert(schema.jobs).values({ organizationId, id: generateId('job'), type: 'send_email', payload: { emailId: id }, runAt })
+      return id
+    }
+    const busy = []
+    for (let i = 0; i < 60; i++) busy.push(await queue('org_busy', `2020-01-01T00:00:${String(i).padStart(2, '0')}.000Z`))
+    const mine = await queue('org_default', new Date().toISOString())
+    ses.beforeSend = () => new Promise((resolve) => setTimeout(resolve, 5))
+    const worker = createWorker(server.db, { ...config, workerPollInterval: 10 })
+    worker.start()
+    try {
+      const status = async (id: string) => (await server.db.select().from(schema.emails).where(eq(schema.emails.id, id)))[0].status
+      await vi.waitFor(async () => expect(await status(mine)).toBe('sent'), { timeout: 5000, interval: 10 })
+      const sent = (await Promise.all(busy.map(status))).filter((state) => state === 'sent').length
+      expect(sent).toBeLessThan(40)
+    } finally {
+      worker.stop()
+      ses.beforeSend = undefined
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await server.db.delete(schema.jobs)
+    }
+  })
+
+  it('or a long campaign, does not keep single emails waiting', async () => {
+    await server.db.delete(schema.jobs)
+    await admin('POST', '/contacts/batch', Array.from({ length: 40 }, (_, i) => ({ email: `campaign${i}@list.example`, tags: ['long'] })))
+    const { data: campaign } = await admin('POST', '/campaigns', { name: 'Long', subject: 'News', audienceFilter: { tags: { contains: 'long' } } })
+    expect((await admin('POST', `/campaigns/${campaign.id}/send`)).status).toBe(200)
+    ses.beforeSend = () => new Promise((resolve) => setTimeout(resolve, 25))
+    const worker = createWorker(server.db, { ...config, workerPollInterval: 10 })
+    worker.start()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const { data: email } = await admin('POST', '/emails', { to: 'urgent@other.example', subject: 'Reset your password', text: 'T' })
+      await vi.waitFor(async () => expect((await admin('GET', `/emails/${email.id}`)).data.status).toBe('sent'), { timeout: 5000, interval: 10 })
+      expect((await admin('GET', `/campaigns/${campaign.id}`)).data.status).not.toBe('sent')
+      await vi.waitFor(async () => expect((await admin('GET', `/campaigns/${campaign.id}`)).data.status).toBe('sent'), { timeout: 5000 })
+    } finally {
+      worker.stop()
+      ses.beforeSend = undefined
+      await server.db.delete(schema.jobs)
+    }
+  }, 15_000)
+})
+
+describe('the name of a sender', () => {
+  it('cannot add a second address to From', () => {
+    expect(formatSender('News', 'news@example.com')).toBe('"News" <news@example.com>')
+    expect(formatSender('Acme, Inc.', 'news@example.com')).toBe('"Acme, Inc." <news@example.com>')
+    expect(formatSender('Boss <boss@other.example>, x', 'news@example.com')).toBe('"Boss boss@other.example, x" <news@example.com>')
+    expect(formatSender('a"\\b\r\nBcc: x@y.example', 'news@example.com')).toBe('"ab Bcc: x@y.example" <news@example.com>')
+    expect(formatSender('Zoë', 'news@example.com')).toBe(`=?UTF-8?B?${Buffer.from('Zoë').toString('base64')}?= <news@example.com>`)
+    expect(formatSender('', 'news@example.com')).toBe('news@example.com')
+  })
+})
+
+describe('what the server answers', () => {
+  it('always tells browsers not to guess the type, also to Slack and to other agents', async () => {
+    for (const [method, path] of [['GET', '/health'], ['POST', '/v1/slack/events/none'], ['POST', '/a2a/none'], ['GET', '/v1/a/none'], ['GET', '/v1/emails']]) {
+      const reply = await fetch(`${server.url}${path}`, { method })
+      expect([path, reply.headers.get('x-content-type-options')]).toEqual([path, 'nosniff'])
+    }
+  })
+
+  it('counts callers by their own address behind a proxy, when told that there is one', async () => {
+    const proxied = await startServer({ ...config, trustProxy: 1 })
+    const direct = await startServer(config)
+    try {
+      const page = (base: string, address: string) => fetch(`${base}/v1/a/none`, { headers: { 'x-forwarded-for': address } }).then((reply) => reply.status)
+      for (let i = 0; i < 60; i++) await page(proxied.url, '203.0.113.1')
+      expect(await page(proxied.url, '203.0.113.1')).toBe(429)
+      // Someone else still reaches the page, which would not be so if all counted as the proxy
+      expect(await page(proxied.url, '203.0.113.2')).toBe(404)
+      // Without a proxy the header is something anyone can write, so it changes nothing
+      for (let i = 0; i < 60; i++) await page(direct.url, `203.0.113.${i}`)
+      expect(await page(direct.url, '203.0.113.200')).toBe(429)
+    } finally {
+      proxied.close()
+      direct.close()
+    }
   })
 })

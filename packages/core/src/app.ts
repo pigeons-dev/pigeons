@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import express, { type Express } from 'express'
 import { createAuthMiddleware, noAgentKeys, requirePlatformKey, requireScopes } from './middleware/auth.js'
 import { errorHandler } from './middleware/error-handler.js'
+import { ValidationError } from './utils/errors.js'
 import { createIdempotencyMiddleware } from './middleware/idempotency.js'
 import { rateLimit } from './middleware/rate-limit.js'
 import { createEmailRoutes } from './routes/emails.js'
@@ -40,6 +41,16 @@ export function createApp(db: DB, config: Config): Express {
 
   const app = express()
   app.disable('x-powered-by')
+  // Behind a proxy every caller would otherwise count as the proxy, and share one limit
+  if (config.trustProxy) app.set('trust proxy', config.trustProxy)
+
+  // First, so that every answer carries them, also those to Slack and to agents on other servers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('X-XSS-Protection', '0')
+    next()
+  })
 
   // Before the JSON parser: Slack signs the exact bytes it sent
   app.use('/v1/slack', rateLimit({ windowMs: 1000, max: 200 }), createSlackEventRoutes(db, config))
@@ -47,13 +58,6 @@ export function createApp(db: DB, config: Config): Express {
   app.use('/a2a', createA2aRoutes(db, config))
 
   app.use(express.json({ limit: '1mb' }))
-
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('X-Frame-Options', 'DENY')
-    res.setHeader('X-XSS-Protection', '0')
-    next()
-  })
 
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', version })
@@ -64,6 +68,11 @@ export function createApp(db: DB, config: Config): Express {
 
   const api = express.Router()
   api.use(auth)
+  // A value given twice arrives as a list, which no endpoint expects
+  api.use((req, _res, next) => {
+    const twice = Object.entries(req.query).find(([, value]) => typeof value !== 'string')
+    next(twice ? new ValidationError(`Give '${twice[0]}' only once`) : undefined)
+  })
   api.use(idempotency)
 
   const defaults: NonNullable<Config['rateLimits']> = { emails: 100, domains: 10, apiKeys: 10, templates: 50, contacts: 50, inboxes: 50, webhooks: 10, campaigns: 50, sequences: 50, topics: 20 }

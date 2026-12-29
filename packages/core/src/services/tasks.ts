@@ -6,7 +6,7 @@ import { audit } from './audit.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
 import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { oneAtATime } from '../utils/one-at-a-time.js'
@@ -405,7 +405,7 @@ export async function listTasks(
   agentId: string,
   opts: { role?: Role; state?: TaskState; trust?: 'internal' | 'external'; contextId?: string; limit?: number; cursor?: string } & Wait = {},
 ) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const [sent, received] = [eq(tasks.fromAgentId, agentId), eq(tasks.toAgentId, agentId)]
   const rows = await poll(
     opts,

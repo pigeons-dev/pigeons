@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { eq, desc, lt } from 'drizzle-orm'
@@ -104,7 +105,7 @@ export function createContactRoutes(db: DB): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 25, 100)
+      const limit = pageSize(req.query.limit)
       const cursor = req.query.cursor as string | undefined
       const tag = req.query.tag as string | undefined
 

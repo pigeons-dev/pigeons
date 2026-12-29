@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { callingAgent, actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
@@ -55,7 +56,7 @@ export function createOrganizationRoutes(db: DB, config: Config): Router {
   router.get('/', async (req, res, next) => {
     try {
       const result = await listOrganizations(db, {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
         externalId: req.query.external_id as string | undefined,
       })

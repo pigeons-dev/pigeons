@@ -3,9 +3,10 @@ import { eq, desc, lt } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { decryptSecret, encryptSecret } from '../utils/secret-box.js'
+import { readStart } from '../utils/read-limited.js'
 import { validateWebhookUrl, fetchWebhook } from '../utils/url-validation.js'
 import type { DB } from '../db/index.js'
 
@@ -115,7 +116,7 @@ export async function listWebhooks(
   organizationId: string,
   opts: { limit?: number; cursor?: string } = {},
 ) {
-  const limit = Math.min(opts.limit ?? 25, 100)
+  const limit = pageSize(opts.limit)
   const conditions = []
   if (opts.cursor) conditions.push(lt(webhooks.createdAt, opts.cursor))
 
@@ -304,7 +305,7 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
       .update(webhookDeliveries)
       .set({
         responseStatus: response.status,
-        responseBody: (await response.text()).slice(0, 1000),
+        responseBody: (await readStart(response as never, 4000)).slice(0, 1000),
         attempts: delivery.attempts + 1,
       })
       .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
@@ -383,7 +384,7 @@ export async function listDeliveries(
   opts: { limit?: number; cursor?: string } = {},
 ) {
   await getWebhook(db, organizationId, webhookId)
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const rows = await db
     .select()
     .from(webhookDeliveries)

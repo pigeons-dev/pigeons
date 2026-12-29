@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { actorOf, apiKeyOf, organizationOf } from '../middleware/context.js'
@@ -116,7 +117,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
       const status = req.query.status as string | undefined
       if (status && status !== 'active' && status !== 'paused') throw new ValidationError(`Invalid status: ${status}`)
       const result = await listAgents(db, organizationOf(req), {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
         status,
         labels: labelFilter(req.query),

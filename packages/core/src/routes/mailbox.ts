@@ -1,8 +1,10 @@
+import { pageSize } from '../utils/cursor.js'
 import { z } from 'zod'
 import type { Request, Router } from 'express'
 import { actorOf, callingAgent, organizationOf } from '../middleware/context.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { ValidationError } from '../utils/errors.js'
+import { addresses, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
 import { getMessage, getThread, listMessages, listThreads, presentMessage, updateThread } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
 import type { DB } from '../db/index.js'
@@ -14,9 +16,9 @@ const updateThreadSchema = z.object({
 })
 
 const sendMessageSchema = z.object({
-  to: z.union([z.string().email(), z.array(z.string().email())]),
-  cc: z.array(z.string().email()).optional(),
-  subject: z.string().min(1).optional(),
+  to: oneOrMoreAddresses,
+  cc: addresses.optional(),
+  subject: subjectLine.optional(),
   html: z.string().optional(),
   text: z.string().optional(),
   inReplyTo: z.string().optional(),
@@ -49,7 +51,7 @@ export function addMailboxRoutes(
   router.get(`${base}/messages`, async (req, res, next) => {
     try {
       const result = await listMessages(db, organizationOf(req), await mailbox(req), {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
         direction: req.query.direction as string | undefined,
         threadId: (req.query.thread_id ?? req.query.threadId) as string | undefined,
@@ -113,7 +115,7 @@ export function addMailboxRoutes(
   router.get(`${base}/threads`, async (req, res, next) => {
     try {
       const result = await listThreads(db, organizationOf(req), await mailbox(req), {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
         status: req.query.status as string | undefined,
       })

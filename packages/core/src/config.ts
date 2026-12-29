@@ -52,7 +52,12 @@ const configSchema = z.object({
   snsTopicArns: z.array(z.string()).optional(),
   /** Where Slack's API is. Only changed in tests */
   slackApiUrl: z.string().url().optional(),
-  openTracking: z.coerce.boolean().default(false),
+  openTracking: z.boolean().default(false),
+  /**
+   * How many proxies stand in front of the server (PIGEONS_TRUST_PROXY). They name the caller in X-Forwarded-For.
+   * Without one, anyone could write that header, so it is only read when this is set.
+   */
+  trustProxy: z.coerce.number().int().min(0).max(10).optional(),
   baseUrl: z.string().optional(),
   rateLimits: z.object({
     emails: z.number(),
@@ -94,7 +99,9 @@ export function loadConfig(): Config {
     inboundS3KeyPrefix: process.env.PIGEONS_INBOUND_S3_KEY_PREFIX,
     snsTopicArns: process.env.PIGEONS_SNS_TOPIC_ARNS?.split(',').map((arn) => arn.trim()).filter(Boolean),
     slackApiUrl: process.env.PIGEONS_SLACK_API_URL || undefined,
-    openTracking: process.env.PIGEONS_OPEN_TRACKING,
+    // Only these mean yes. Any text used to, and so did "false"
+    openTracking: ['true', '1', 'yes', 'on'].includes((process.env.PIGEONS_OPEN_TRACKING ?? '').trim().toLowerCase()),
+    trustProxy: process.env.PIGEONS_TRUST_PROXY || undefined,
     baseUrl: process.env.PIGEONS_BASE_URL,
   })
 

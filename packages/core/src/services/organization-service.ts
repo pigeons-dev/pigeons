@@ -35,7 +35,7 @@ import { inOrganization } from '../db/scope.js'
 import { createApiKeyRecord } from './api-key-service.js'
 import { hasDomain, requireOwnDomain } from './domain-policy.js'
 import { awsClientConfig } from '../utils/aws.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
@@ -110,7 +110,7 @@ export async function createOrganization(
 }
 
 export async function listOrganizations(db: DB, opts: { limit?: number; cursor?: string; externalId?: string } = {}) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const rows = await db
     .select()
     .from(organizations)

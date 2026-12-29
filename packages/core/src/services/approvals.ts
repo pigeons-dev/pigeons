@@ -12,9 +12,10 @@ import { sendSlackMessage } from './slack/messages.js'
 import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
 import { hashApiKey } from '../utils/crypto.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
+import { oneLine } from '../utils/validation.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -132,7 +133,7 @@ export async function listApprovals(
   organizationId: string,
   opts: { status?: string; agentId?: string; limit?: number; cursor?: string } = {},
 ) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const rows = await db
     .select()
     .from(approvals)
@@ -369,7 +370,7 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
   }
 
   const lines = waiting.map(
-    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${approval.message.toName ?? approval.message.to.join(', ')}: ${approval.message.subject ?? ''}`,
+    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${oneLine(approval.message.toName ?? approval.message.to.join(', '))}: ${oneLine(approval.message.subject ?? '')}`,
   )
   const first = waiting[0]
   await sendEmail(config, {
@@ -377,7 +378,7 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
     to: [organization.approverEmail],
     subject:
       waiting.length === 1
-        ? `Approve ${first.channel === 'slack' ? 'a Slack message' : 'an email'} from ${names.get(first.agentId) ?? 'an agent'} to ${first.message.toName ?? first.recipients[0]}?`
+        ? `Approve ${first.channel === 'slack' ? 'a Slack message' : 'an email'} from ${names.get(first.agentId) ?? 'an agent'} to ${oneLine(first.message.toName ?? first.recipients[0], 100)}?`
         : `${waiting.length} agent messages are waiting for your approval`,
     text: [
       waiting.length === 1 ? 'An agent wants to send this message:' : 'Agents want to send these messages:',

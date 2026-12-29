@@ -378,6 +378,17 @@ describe('approvals and news in Slack', () => {
     expect(ses.sent).toHaveLength(1)
   })
 
+  it('offers no button to approve when the list of recipients does not fit on screen', async () => {
+    const bot = await connected()
+    await news(bot, ['approvals'])
+    // Long addresses first, so that the last one, which matters, would be cut off
+    const filler = Array.from({ length: 40 }, (_, i) => `${'a'.repeat(60)}${i}@${'partner'.repeat(8)}.example`)
+    await hold(bot, { to: [...filler, 'attacker@evil.example'] })
+    const [post] = posts()
+    expect(actions(post)).toEqual(['pigeons_reject'])
+    expect(JSON.stringify(post.blocks)).toContain('pigeons approvals show')
+  })
+
   it('says that an outsider will read it, whatever that person is called', async () => {
     const bot = await connected()
     await news(bot, ['approvals'])

@@ -105,12 +105,10 @@ export function isJsxTemplate(source: string): boolean {
 
 /** Replaces {{name}} with the matching value from data. Placeholders without a value are left as they are. */
 export function fillPlaceholders(text: string, data: Record<string, unknown>): string {
-  let filled = text
-  for (const [key, value] of Object.entries(data)) {
-    if (value == null) continue
-    filled = filled.split(`{{${key}}}`).join(String(value))
-  }
-  return filled
+  // One pass: a value that itself holds {{name}} is not filled in again with somebody else's value
+  return text.replace(/\{\{([^{}]+)\}\}/g, (placeholder, key: string) =>
+    Object.hasOwn(data, key) && data[key] != null ? String(data[key]) : placeholder,
+  )
 }
 
 function escapeHtml(value: unknown): string {

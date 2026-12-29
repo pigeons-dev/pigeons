@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { eq, desc, lt, inArray } from 'drizzle-orm'
 import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
@@ -88,7 +89,7 @@ export async function listInboxes(
   organizationId: string,
   opts: { limit?: number; cursor?: string; status?: string; labels?: string[]; ids?: string[] } = {},
 ) {
-  const limit = Math.min(opts.limit ?? 25, 100)
+  const limit = pageSize(opts.limit)
   const conditions = []
 
   if (opts.ids) conditions.push(inArray(inboxes.id, opts.ids))
@@ -201,7 +202,7 @@ export async function listMessages(
 ) {
   await getInbox(db, organizationId, inboxId)
 
-  const limit = Math.min(opts.limit ?? 25, 100)
+  const limit = pageSize(opts.limit)
   const conditions = [eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.blocked, opts.blocked ?? false)]
 
   if (opts.cursor) conditions.push(lt(inboxMessages.createdAt, opts.cursor))
@@ -250,7 +251,7 @@ export async function listThreads(
 ) {
   await getInbox(db, organizationId, inboxId)
 
-  const limit = Math.min(opts.limit ?? 25, 100)
+  const limit = pageSize(opts.limit)
   const conditions = [eq(threads.inboxId, inboxId)]
 
   if (opts.cursor) conditions.push(lt(threads.lastMessageAt, opts.cursor))

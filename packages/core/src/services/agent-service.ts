@@ -6,7 +6,7 @@ import { requireOwnDomain } from './domain-policy.js'
 import { DEFAULT_LIMITS } from './policy.js'
 import { disconnectSlack } from './slack/apps.js'
 import { closeTasksOf } from './tasks.js'
-import { afterCursor, encodeCursor } from '../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
@@ -183,7 +183,7 @@ export async function listAgents(
   organizationId: string,
   opts: { limit?: number; cursor?: string; status?: string; labels?: string[] } = {},
 ) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const matching = []
   let cursor = opts.cursor
   let exhausted = false

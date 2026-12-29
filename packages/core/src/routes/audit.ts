@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { organizationOf } from '../middleware/context.js'
 import { getAgent } from '../services/agent-service.js'
@@ -16,7 +17,7 @@ export function createAuditRoutes(db: DB): Router {
         await listAudit(db, organizationOf(req), {
           agentId,
           action: req.query.action as string | undefined,
-          limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+          limit: pageSize(req.query.limit),
           cursor: req.query.cursor as string | undefined,
         }),
       )

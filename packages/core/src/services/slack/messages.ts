@@ -6,7 +6,7 @@ import { audit } from '../audit.js'
 import { DEFAULT_LIMITS } from '../policy.js'
 import { fireWebhooks } from '../webhook-service.js'
 import type { Hold } from '../inbox-sender.js'
-import { afterCursor, encodeCursor } from '../../utils/cursor.js'
+import { afterCursor, encodeCursor, pageSize } from '../../utils/cursor.js'
 import { isUniqueViolation } from '../../utils/db-errors.js'
 import { AppError, ConflictError, ForbiddenError, NotFoundError, UnprocessableError, ValidationError } from '../../utils/errors.js'
 import { oneAtATime } from '../../utils/one-at-a-time.js'
@@ -190,7 +190,7 @@ export async function listSlackMessages(
     closed?: () => boolean
   } = {},
 ) {
-  const limit = Math.min(opts.limit || 25, 100)
+  const limit = pageSize(opts.limit)
   const until = Date.now() + Math.min(opts.waitSeconds ?? 0, 30) * 1000
   for (;;) {
     const rows = await db

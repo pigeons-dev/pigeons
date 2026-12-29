@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import {
@@ -61,7 +62,7 @@ export function createWebhookRoutes(db: DB): Router {
   router.get('/', async (req, res, next) => {
     try {
       const result = await listWebhooks(db, organizationOf(req), {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
       })
       res.json(result)
@@ -105,7 +106,7 @@ export function createWebhookRoutes(db: DB): Router {
   router.get('/:id/deliveries', async (req, res, next) => {
     try {
       const result = await listDeliveries(db, organizationOf(req), req.params.id, {
-        limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
+        limit: pageSize(req.query.limit),
         cursor: req.query.cursor as string | undefined,
       })
       res.json(result)

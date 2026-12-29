@@ -66,24 +66,30 @@ export async function unsubscribeByToken(db: DB, token: string, topicId?: string
       .limit(1)
   }
 
+  let changed = false
   if (topic) {
     const current = (contact.unsubscribedTopics ?? []) as string[]
     if (!current.includes(topic.id)) {
+      changed = true
       await db
         .update(contacts)
         .set({ unsubscribedTopics: [...current, topic.id] })
         .where(inOrganization(contacts, contact.organizationId, eq(contacts.id, contact.id)))
     }
   } else if (!contact.unsubscribed) {
+    changed = true
     await db
       .update(contacts)
       .set({ unsubscribed: true, unsubscribedAt: new Date().toISOString() })
       .where(inOrganization(contacts, contact.organizationId, eq(contacts.id, contact.id)))
   }
 
-  await fireWebhooks(db, contact.organizationId, 'contact.unsubscribed', {
-    contact_id: contact.id,
-    ...(topic ? { topic_id: topic.id } : {}),
-  })
+  // The link can be opened any number of times, by anyone who has the email. Only the first time is news
+  if (changed) {
+    await fireWebhooks(db, contact.organizationId, 'contact.unsubscribed', {
+      contact_id: contact.id,
+      ...(topic ? { topic_id: topic.id } : {}),
+    })
+  }
   return true
 }

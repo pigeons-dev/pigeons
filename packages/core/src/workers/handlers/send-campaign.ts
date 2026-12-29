@@ -3,6 +3,7 @@ import { campaigns, contacts, emails, templates } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
+import { formatSender } from '../../utils/address.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
 import { fireWebhooks } from '../../services/webhook-service.js'
@@ -45,7 +46,7 @@ export async function handleSendCampaign(
 
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
   const fromEmail = await resolveSender(db, config, organizationId, campaign.fromEmail)
-  const from = campaign.fromName ? `${campaign.fromName} <${fromEmail}>` : fromEmail
+  const from = formatSender(campaign.fromName, fromEmail)
   const stats = { ...campaign.stats }
 
   for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {

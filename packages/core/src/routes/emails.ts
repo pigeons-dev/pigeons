@@ -1,3 +1,4 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { eq, desc, lt } from 'drizzle-orm'
@@ -6,6 +7,7 @@ import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { addresses, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
 import { renderTemplate, interpolateSubject } from '../services/template-renderer.js'
 import { resolveSender } from '../services/domain-policy.js'
 import { shouldTrackOpens } from '../services/open-tracking.js'
@@ -14,10 +16,10 @@ import type { Config } from '../config.js'
 
 const sendEmailSchema = z.object({
   from: z.string().email().optional(),
-  to: z.union([z.string().email(), z.array(z.string().email())]),
-  cc: z.array(z.string().email()).optional(),
-  bcc: z.array(z.string().email()).optional(),
-  subject: z.string().min(1).optional(),
+  to: oneOrMoreAddresses,
+  cc: addresses.optional(),
+  bcc: addresses.optional(),
+  subject: subjectLine.optional(),
   html: z.string().optional(),
   text: z.string().optional(),
   templateId: z.string().optional(),
@@ -205,7 +207,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 25, 100)
+      const limit = pageSize(req.query.limit)
       const cursor = req.query.cursor as string | undefined
       const status = req.query.status as string | undefined
 
