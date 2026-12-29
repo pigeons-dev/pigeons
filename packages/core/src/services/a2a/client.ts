@@ -12,13 +12,16 @@ export interface Endpoint {
 }
 
 const TIMEOUT_MS = 10_000
+/** An agent that answers a message at once, instead of making a task of it, does its work during the call */
+const ANSWER_MS = 60_000
 const MAX_BYTES = 2 * 1024 * 1024
 
 /** What went wrong with a call, and whether the other side can have received it. */
 export class CallError extends Error {
   constructor(
     message: string,
-    public readonly kind: 'not_sent' | 'refused' | 'unknown' | 'not_found',
+    /** `denied`: the key is no longer accepted */
+    public readonly kind: 'not_sent' | 'refused' | 'unknown' | 'not_found' | 'denied',
   ) {
     super(message)
   }
@@ -91,7 +94,7 @@ function secureUrl(value: unknown, what: string): URL {
   return url
 }
 
-async function call(endpoint: Endpoint, key: string | null, rpc: string, http: { method: string; path: string }, params: Record<string, unknown>): Promise<any> {
+async function call(endpoint: Endpoint, key: string | null, rpc: string, http: { method: string; path: string }, params: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<any> {
   const body = { ...params, ...(endpoint.tenant ? { tenant: endpoint.tenant } : {}) }
   const jsonRpc = endpoint.binding === 'JSONRPC'
   const get = !jsonRpc && http.method === 'GET'
@@ -109,7 +112,7 @@ async function call(endpoint: Endpoint, key: string | null, rpc: string, http: {
         ...(key ? (endpoint.keyHeader ? { [endpoint.keyHeader]: key } : { authorization: `Bearer ${key}` }) : {}),
       },
       ...(get ? {} : { body: JSON.stringify(jsonRpc ? { jsonrpc: '2.0', id: 1, method: rpc, params: body } : body) }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
     const code = String((err as any)?.cause?.code ?? (err as any)?.code ?? '')
@@ -120,24 +123,48 @@ async function call(endpoint: Endpoint, key: string | null, rpc: string, http: {
     await response.body?.cancel().catch(() => {})
     throw new CallError(`it answered ${response.status}`, 'not_sent')
   }
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => {})
+    throw new CallError('it does not accept our key', 'denied')
+  }
   try {
     answer = await readJson(response)
   } catch {
-    throw new CallError(`it answered ${response.status} without a readable result`, response.ok ? 'unknown' : 'refused')
+    // An error page of a proxy does not say whether the server behind it got the call
+    throw new CallError(`it answered ${response.status} without a readable result`, response.ok || response.status >= 500 ? 'unknown' : 'refused')
   }
   const error = answer?.error
   if (error || !response.ok) {
     const missing = error?.code === -32001 || response.status === 404
-    throw new CallError(pick(error?.message, 300) ?? `it answered ${response.status}`, missing ? 'not_found' : 'refused')
+    throw new CallError(pick(error?.message, 300) ?? `it answered ${response.status}`, missing ? 'not_found' : response.status === 403 ? 'denied' : 'refused')
   }
   return jsonRpc ? answer.result : answer
+}
+
+/**
+ * Makes sure that the other server is there, right before a message goes to it. A proxy in front of a server that is
+ * being restarted answers the message itself, and the answer does not say whether the message got through. Reading the
+ * card changes nothing over there, so when that fails, the message can wait and be sent later.
+ */
+export async function requireReachable(cardUrl: string): Promise<void> {
+  let status: number
+  try {
+    const response = await fetchWebhook(cardUrl, {
+      headers: { accept: 'application/json', 'cache-control': 'no-cache', 'A2A-Version': A2A_VERSION }, signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    status = response.status
+    await response.body?.cancel().catch(() => {})
+  } catch (err) {
+    throw new CallError(String((err as any)?.cause?.code ?? (err as any)?.code ?? '') || 'no answer', 'not_sent')
+  }
+  if (status >= 500 || status === 429) throw new CallError(`it answered ${status}`, 'not_sent')
 }
 
 /** Gives the other agent a message, and does not wait for its work. */
 export async function sendMessage(endpoint: Endpoint, key: string | null, message: A2aMessage): Promise<{ task?: A2aTask; message?: A2aMessage }> {
   const result = await call(endpoint, key, 'SendMessage', { method: 'POST', path: '/message:send' }, {
     message, configuration: { acceptedOutputModes: ['text/plain', 'application/json'], returnImmediately: true },
-  })
+  }, ANSWER_MS)
   if (!result?.task?.id && !result?.message) throw new CallError('it answered with neither a task nor a message', 'unknown')
   return result
 }

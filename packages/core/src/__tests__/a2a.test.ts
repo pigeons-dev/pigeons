@@ -21,7 +21,8 @@ vi.mock('../utils/url-validation.js', async (original) => {
       const { host, pathname, search } = new URL(url)
       net.seen.push({ url, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined })
       if (init.body) await net.onSend?.()
-      if (net.broken) throw Object.assign(new Error('fetch failed'), { cause: { code: net.broken } })
+      // ECONNRESET cuts off a message that is under way, so what is only read before it still works
+      if (net.broken && (init.body || net.broken !== 'ECONNRESET')) throw Object.assign(new Error('fetch failed'), { cause: { code: net.broken } })
       if (!net.ports[host]) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ENOTFOUND' } })
       return fetch(`http://127.0.0.1:${net.ports[host]}${pathname}${search}`, { ...init, redirect: 'manual' })
     },
@@ -56,7 +57,7 @@ async function pigeons(name: string, base: Config = singleConfig) {
       return { id: data.id as string, handle, call, at: `/agents/${handle}/a2a`, url: `https://${name}/a2a/${data.id}`, card: `https://${name}/a2a/${data.id}/.well-known/agent-card.json` }
     },
     /** Runs the background jobs that are due, now or within the next minutes. */
-    async work(aheadSeconds = 0) {
+    async work(aheadSeconds = 0, timeout = 4000) {
       const ahead = new Date(Date.now() + aheadSeconds * 1000).toISOString()
       const all = await server.db.select().from(schema.jobs)
       for (const job of all) if (job.status === 'pending' && job.runAt <= ahead) await server.db.update(schema.jobs).set({ runAt: '2020-01-01' }).where(eq(schema.jobs.id, job.id))
@@ -65,7 +66,7 @@ async function pigeons(name: string, base: Config = singleConfig) {
       await vi.waitFor(async () => {
         const jobs = await server.db.select().from(schema.jobs)
         if (jobs.some((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')) throw new Error('busy')
-      }, { timeout: 30_000, interval: 10 })
+      }, { timeout: Math.max(timeout, 30_000), interval: 10 })
       worker.stop()
     },
   }
@@ -165,6 +166,7 @@ describe('two Pigeons servers', () => {
   it('limit an outside caller, and let either side end the contact', async () => {
     const { atlas, billing, give, arrived } = await pair({ to: { limits: { tasksPerAgentPerHour: 1 } } })
     const task = (await give()).data
+    await one.work()
     const refused = (await give('Too many')).data
     await one.work()
     expect(await arrived()).toHaveLength(1)
@@ -626,6 +628,9 @@ describe('another server that answers', () => {
   let http: HttpServer
   let binding = 'JSONRPC'
   let answer: (method: string, body: any) => { status?: number; body?: unknown } = () => ({})
+  /** What a proxy answers for a server that is not there, or 0 */
+  let down = 0
+  let delay = 0
   const heard: Array<{ method: string; path: string; query: string; headers: any; body: any }> = []
   const text = (value: string) => ({ parts: [{ text: value }] })
   const task = (state: string, more: Record<string, unknown> = {}) => ({ id: 'remote-1', contextId: 'c-1', status: { state: `TASK_STATE_${state}` }, ...more })
@@ -633,6 +638,7 @@ describe('another server that answers', () => {
   beforeAll(async () => {
     const app = express()
     app.use(express.json({ type: () => true }))
+    app.use((_req, res, next) => void (down ? res.status(down).send('<html>Gone</html>') : next()))
     app.get('/card', (_req, res) => void res.json({
       name: 'Scripted', description: 'Says what it is told', version: '1', capabilities: {}, defaultInputModes: ['text/plain'], defaultOutputModes: ['text/plain'], skills: [],
       supportedInterfaces: [{ url: `https://${host}/api`, protocolBinding: binding, protocolVersion: '1.0', ...(binding === 'JSONRPC' ? {} : { tenant: 'acme co' }) }],
@@ -642,7 +648,7 @@ describe('another server that answers', () => {
       heard.push({ method, path: req.path, query: req.url.split('?')[1] ?? '', headers: req.headers, body: req.body })
       const { status = 200, body } = answer(method, req.body)
       const failed = status >= 300 || (body as any)?.error
-      res.status(status).send(typeof body === 'string' ? body : JSON.stringify(req.body?.jsonrpc && !failed ? { jsonrpc: '2.0', id: 1, result: body } : body ?? {}))
+      setTimeout(() => res.status(status).send(typeof body === 'string' ? body : JSON.stringify(req.body?.jsonrpc && !failed ? { jsonrpc: '2.0', id: 1, result: body } : body ?? {})), method === 'SendMessage' ? delay : 0)
     })
     http = await new Promise((resolve) => {
       const server = app.listen(0, '127.0.0.1', () => resolve(server))
@@ -652,6 +658,8 @@ describe('another server that answers', () => {
   afterAll(() => http.close())
   beforeEach(() => {
     binding = 'JSONRPC'
+    down = 0
+    delay = 0
     heard.length = 0
     answer = () => ({ body: { task: task('SUBMITTED') } })
   })
@@ -696,6 +704,51 @@ describe('another server that answers', () => {
     await one.work()
     expect((await page.see()).state).toBe('failed')
     expect((await page.see()).messages.at(-1).text).not.toContain('Go away')
+  })
+
+  it('behind a proxy that says it is gone gets the message once it is back, and only once', async () => {
+    // What nginx or Cloudflare answers for a server that is being restarted. Nothing has arrived there
+    for (const status of [502, 503, 504, 521, 530]) {
+      heard.length = 0
+      answer = () => ({ body: { task: task('WORKING') } })
+      const { see } = await give()
+      down = status
+      await one.work()
+      expect([status, (await see()).state, heard.length]).toEqual([status, 'submitted', 0])
+      down = 0
+      await one.work(10)
+      expect([status, (await see()).state, heard.filter(({ method }) => method === 'SendMessage').length]).toEqual([status, 'working', 1])
+    }
+  })
+
+  it('whose proxy fails while it takes the message may have it, so it is not sent again', async () => {
+    answer = () => ({ status: 502, body: '<html>Bad Gateway</html>' })
+    const { see } = await give()
+    await one.work()
+    await one.work(4000)
+    expect(await lastText(see)).toEqual(['failed', 'The other server did not answer. The agent there may have received this, so it was not sent again'])
+    expect(heard.filter(({ method }) => method === 'SendMessage')).toHaveLength(1)
+  })
+
+  it('may think for longer than ten seconds before it answers a message', async () => {
+    // Agents that answer at once instead of making a task do their thinking during the call
+    delay = 12_000
+    answer = () => ({ body: { message: { messageId: 'm', role: 'ROLE_AGENT', ...text('Thought about it') } } })
+    const { see } = await give()
+    await one.work(0, 20_000)
+    expect(await lastText(see)).toEqual(['completed', 'Thought about it'])
+  })
+
+  it('that no longer accepts our key ends the task, instead of being asked for a week', async () => {
+    for (const refusal of [{ status: 401, body: 'No' }, { status: 403, body: { error: { code: 403, message: 'Not you' } } }]) {
+      answer = () => ({ body: { task: task('WORKING') } })
+      const { see } = await give()
+      await one.work()
+      expect((await see()).state).toBe('working')
+      answer = () => refusal
+      await one.work(60)
+      expect(await lastText(see)).toEqual(['failed', 'The other server no longer accepts the key of our agent. The operator has to ask for a new one'])
+    }
   })
 
   it('that forgot the task, or says nothing for a week, does not leave ours open for ever', async () => {

@@ -4,7 +4,7 @@ import { taskMessages, tasks } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { FINISHED, WORKER_STATES, addTaskMessage, planSync, type OutsideAgent, type WorkerState } from '../tasks.js'
 import { ConflictError } from '../../utils/errors.js'
-import { CallError, cancelRemoteTask, fetchTask, sendMessage } from './client.js'
+import { CallError, cancelRemoteTask, fetchTask, requireReachable, sendMessage } from './client.js'
 import { contactById, credentialOf } from './contacts.js'
 import { contentOf, fromWireState, partsOf, type A2aMessage, type A2aTask } from './protocol.js'
 import type { DB } from '../../db/index.js'
@@ -13,6 +13,7 @@ import type { DB } from '../../db/index.js'
 const ASK_AFTER = [2, 3, 5, 10, 20, 30, 60]
 /** Seconds between attempts to reach a server that does not answer at all */
 const RETRY_AFTER = [5, 15, 60, 300, 900, 1800, 3600]
+const KEY_REFUSED = 'The other server no longer accepts the key of our agent. The operator has to ask for a new one'
 /** Without any news for this long, a task is given up */
 const MAX_SILENCE_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -104,14 +105,15 @@ export async function syncTask(db: DB, payload: { organizationId: string; taskId
       await fail(db, task, contact, 'The connection was cut while this was sent. The other agent may have received it')
       return
     }
-    // Marked first: after a crash nobody knows whether it arrived, and it must not be sent twice
-    await mark(message.id, 'sending')
     const outgoing: A2aMessage = {
       messageId: message.id, role: 'ROLE_USER', parts: partsOf(message),
       ...(task.remoteTaskId ? { taskId: task.remoteTaskId } : {}),
       ...(task.remoteContextId ? { contextId: task.remoteContextId } : {}),
     }
     try {
+      if (contact.cardUrl) await requireReachable(contact.cardUrl)
+      // Marked first: after a crash nobody knows whether it arrived, and it must not be sent twice
+      await mark(message.id, 'sending')
       const reply = await sendMessage(endpoint, key, outgoing)
       await mark(message.id, 'sent')
       if (reply.message) {
@@ -133,7 +135,8 @@ export async function syncTask(db: DB, payload: { organizationId: string; taskId
         db, task, contact,
         err.kind === 'unknown'
           ? 'The other server did not answer. The agent there may have received this, so it was not sent again'
-          : err.kind === 'not_sent' ? `The other server cannot be reached: ${err.message}` : `The other agent refused this: ${err.message}`,
+          : err.kind === 'not_sent' ? `The other server cannot be reached: ${err.message}`
+          : err.kind === 'denied' ? KEY_REFUSED : `The other agent refused this: ${err.message}`,
       )
       return
     }
@@ -151,8 +154,8 @@ export async function syncTask(db: DB, payload: { organizationId: string; taskId
     await apply(db, task, contact, await fetchTask(endpoint, key, task.remoteTaskId))
   } catch (err) {
     if (!(err instanceof CallError)) throw err
-    if (err.kind === 'not_found') {
-      await fail(db, task, contact, 'The other server does not know this task any more')
+    if (err.kind === 'not_found' || err.kind === 'denied') {
+      await fail(db, task, contact, err.kind === 'denied' ? KEY_REFUSED : 'The other server does not know this task any more')
       return
     }
   }

@@ -34,7 +34,9 @@ const handlers: Record<string, JobHandler> = {
  * Jobs that call servers of other people. Such a server can take its time on purpose, so these run beside the rest,
  * several at once, and each organization gets only a share of the places.
  */
-const OUTSIDE = ['webhook.deliver', 'a2a.sync', 'slack.receive', 'slack.notice']
+const OUTSIDE = ['webhook.deliver', 'slack.receive', 'slack.notice']
+/** Agents on other servers can take a minute to answer, so they have places of their own and hold up nothing else */
+const AGENTS = ['a2a.sync']
 const MAX_OUTSIDE = 40
 const MAX_OUTSIDE_PER_ORGANIZATION = 8
 
@@ -56,7 +58,7 @@ type Job = typeof jobs.$inferSelect
  */
 export async function resumeOutsideJobs(db: DB): Promise<void> {
   // cross-organization: startup over every organization
-  await db.update(jobs).set({ status: 'pending' }).where(and(eq(jobs.status, 'running'), inArray(jobs.type, OUTSIDE)))
+  await db.update(jobs).set({ status: 'pending' }).where(and(eq(jobs.status, 'running'), inArray(jobs.type, [...OUTSIDE, ...AGENTS])))
 }
 
 export function createWorker(db: DB, config: Config) {
@@ -133,7 +135,7 @@ export function createWorker(db: DB, config: Config) {
   }
 
   async function ownJobs() {
-    for (const job of await due(notInArray(jobs.type, [...OUTSIDE, ...BULK]), TURN)) await run(job)
+    for (const job of await due(notInArray(jobs.type, [...OUTSIDE, ...AGENTS, ...BULK]), TURN)) await run(job)
   }
 
   /** A lane whose jobs run beside each other, up to `max` at once and `each` for one organization. */
@@ -168,6 +170,7 @@ export function createWorker(db: DB, config: Config) {
       running = true
       repeat(ownJobs)
       repeat(beside(OUTSIDE, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
+      repeat(beside(AGENTS, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
       repeat(beside(BULK, MAX_BULK, 1))
     },
     stop() {
