@@ -83,7 +83,12 @@ function textResult(data: unknown): { content: { type: 'text'; text: string }[] 
 
 /** Builds an API path, encoding every id so a value like "../api-keys" cannot reach another endpoint. */
 function path(strings: TemplateStringsArray, ...values: string[]): string {
-  return strings.reduce((out, part, i) => out + part + (i < values.length ? encodeURIComponent(values[i]) : ''), '')
+  return strings.reduce((out, part, i) => {
+    if (i >= values.length) return out + part
+    // Encoding does not help with these: an address treats `..` the same however it is written
+    if (['', '.', '..'].includes(values[i])) throw new Error(`'${values[i]}' is not a valid id`)
+    return out + part + encodeURIComponent(values[i])
+  }, '')
 }
 
 /** The mailbox a tool works on: the agent's own, or the one named by an agent or an inbox id. */
