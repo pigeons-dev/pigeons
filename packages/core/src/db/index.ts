@@ -1,9 +1,10 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
-import { createClient } from '@libsql/client'
+import { createClient, type Client, type InStatement, type ResultSet } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import * as schema from './schema.js'
 import type { Config } from '../config.js'
+import { logError } from '../utils/log.js'
 
 export type DB = LibSQLDatabase<typeof schema>
 
@@ -35,6 +36,45 @@ export function createDatabase(config: Config): DB {
     }
   }
   const client = createClient({ url })
+  return drizzle(url.startsWith('file:') && !url.includes(':memory:') ? steady(client) : client, { schema })
+}
 
-  return drizzle(client, { schema })
+/** How long a statement waits for another program that is using the file */
+const BUSY_MS = 5000
+
+/** Refusals that say something about the statement, and leave the connection as it was */
+const ABOUT_THE_STATEMENT = /^SQLITE_(CONSTRAINT|ERROR|MISMATCH|RANGE|TOOBIG)/
+
+/**
+ * Makes it safe to share the file with other programs: a backup, or a person who looks into it.
+ *
+ * SQLite as it comes does not wait for them. A write that finds the file locked fails, and the library keeps it half
+ * done. Everything written after it is then answered with success, is seen by this server, and is lost when it stops,
+ * because SQLite stores nothing until that first write is finished. So a statement waits for its turn, readers and
+ * writers do not block each other (WAL), and after a failure like that the connection is opened anew.
+ */
+function steady(client: Client): Client {
+  const [execute, batch] = [client.execute.bind(client), client.batch.bind(client)] as [(statement: InStatement) => Promise<ResultSet>, Client['batch']]
+  // Statements of a file are carried out at once and in the order they are given, so these come before any other
+  const settle = () => {
+    for (const setting of [`PRAGMA busy_timeout = ${BUSY_MS}`, 'PRAGMA journal_mode = WAL']) {
+      execute(setting).catch((err) => logError('A setting of the database was refused', err))
+    }
+  }
+  const guarded = <Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) => async (...args: Args): Promise<Result> => {
+    try {
+      return await run(...args)
+    } catch (err) {
+      if (!ABOUT_THE_STATEMENT.test(String((err as { code?: unknown }).code))) {
+        // Nothing else is under way on it: a statement is finished before the next one is begun
+        await client.reconnect()
+        settle()
+      }
+      throw err
+    }
+  }
+  settle()
+  client.execute = guarded(execute) as Client['execute']
+  client.batch = guarded(batch) as Client['batch']
+  return client
 }
