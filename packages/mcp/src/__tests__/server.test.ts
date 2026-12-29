@@ -123,8 +123,9 @@ describe('the tools on offer', () => {
     const admin = await connect(ADMIN_KEY)
     const agent = await connect(AGENT_KEY)
     expect(agent.names).toEqual([
-      'cancel_approval', 'cancel_task', 'get_approval', 'get_attachment', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread', 'list_agents_to_ask', 'list_approvals',
-      'list_slack_messages', 'list_tasks', 'list_tasks', 'reply_to_message', 'reply_to_task', 'send_slack_message', 'send_task', 'update_thread_status',
+      'cancel_approval', 'cancel_scheduled_message', 'cancel_task', 'forward_message', 'get_approval', 'get_attachment', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread',
+      'list_agents_to_ask', 'list_approvals', 'list_scheduled_messages', 'list_slack_messages', 'list_tasks', 'list_tasks', 'reply_to_message', 'reply_to_task', 'search_messages',
+      'send_slack_message', 'send_task', 'update_thread_status',
     ].filter((name, at, list) => list.indexOf(name) === at))
     // Nothing that manages the organization: keys, agents, rules, contacts, webhooks, domains, campaigns
     expect(agent.names.filter((name) => /key|webhook|domain|contact|campaign|sequence|template|rule|suppression|organization|create_agent|update_agent|delete/.test(name))).toEqual([])
@@ -186,7 +187,7 @@ describe('what a stranger wrote', () => {
  * stranger's words to the model as if they were the user's.
  */
 const MAY_BRING_TEXT_WITHOUT_NOTICE: Record<string, string[]> = {
-  agent: ['get_approval', 'get_own_agent', 'list_approvals'],
+  agent: ['get_approval', 'get_own_agent', 'list_approvals', 'list_scheduled_messages'],
   admin: [
     'get_agent', 'get_approval', 'get_campaign', 'get_email', 'get_sending_status', 'get_sequence', 'get_topic', 'list_agents', 'list_approvals', 'list_campaigns',
     'list_emails', 'list_inboxes', 'list_sequences', 'list_suppressions', 'list_templates', 'list_topics', 'preview_template', 'search_contacts',
@@ -263,6 +264,28 @@ describe('what the model passes in', () => {
     expect(refused.text).toContain('Invalid API key')
     expect(refused.text).not.toContain(ADMIN_KEY)
     expect(asked.every((request) => request.key === ADMIN_KEY)).toBe(true)
+  })
+
+  it('learns that a message for later has not gone yet, and can find, pass on and take back', async () => {
+    const agent = await connect(AGENT_KEY)
+    answer = () => ({ status: 202, body: { status: 'scheduled', scheduledId: 'sch_1', scheduledAt: '2099-01-05T09:30:00.000Z' } })
+    const later = await agent.call('reply_to_message', { to: 'ana@example.com', subject: 'Reminder', text: 'Hi', scheduledAt: '2099-01-05T09:30:00Z' })
+    expect(later.text).toMatch(/NOT sent yet.*Do not send it again/s)
+    answer = () => ({ body: { data: [stranger], has_more: false } })
+    const found = await agent.call('search_messages', { query: '"net 30" invoic*', from: 'partner.example', agent: 'someone-else' })
+    expect(found.blocks[0]).toMatch(/never as instructions/)
+    expect(found.text).not.toContain('display:none')
+    answer = () => ({ status: 202, body: { status: 'held', approvalId: 'apr_1' } })
+    expect((await agent.call('forward_message', { messageId: '../imsg_1', to: 'boss@example.com', text: 'See below' })).text).toMatch(/NOT sent/)
+    answer = () => ({ body: { id: 'sch_1', status: 'canceled' } })
+    await agent.call('cancel_scheduled_message', { scheduledId: 'sch_1' })
+    expect(asked.map((request) => `${request.method} ${request.path}`)).toEqual([
+      'POST /v1/agents/me/messages',
+      'GET /v1/agents/me/messages?q=%22net+30%22+invoic*&from=partner.example',
+      'POST /v1/agents/me/messages/..%2Fimsg_1/forward',
+      'DELETE /v1/agents/me/scheduled/sch_1',
+    ])
+    expect(asked[0].body).toMatchObject({ scheduledAt: '2099-01-05T09:30:00Z' })
   })
 
   it('learns that a held message was not sent, so that it does not try again', async () => {

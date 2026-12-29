@@ -44,7 +44,7 @@ pigeons status
 |---|---|
 | `pigeons send` | Send an email: `--to`, `--subject`, `--html` or `--text`, optional `--from` |
 | `pigeons emails` | `list`, `get` |
-| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `message`, `attachment`, `send` (with `--attach`), `held`, `release`, `drop`, `delete-message`, `delete-thread`, and `rules` with `list`, `add`, `remove` |
+| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `message`, `search`, `attachment`, `send` (with `--attach` and `--at`), `forward`, `scheduled`, `cancel-scheduled`, `held`, `release`, `drop`, `delete-message`, `delete-thread`, and `rules` with `list`, `add`, `remove` |
 | `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
 | `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
 | `pigeons slack` | `connect`, `install`, `status`, `notify`, `send`, `messages`, `disconnect` |

@@ -85,8 +85,9 @@ describe('an agent that connects to /mcp with its own key', () => {
     const theirs = await receive(other.address, 'For the other agent only')
     const mcp = await connect(bot.key)
     expect(mcp.names).toEqual([
-      'cancel_approval', 'cancel_task', 'get_approval', 'get_attachment', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread', 'list_agents_to_ask',
-      'list_approvals', 'list_slack_messages', 'list_tasks', 'reply_to_message', 'reply_to_task', 'send_slack_message', 'send_task', 'update_thread_status',
+      'cancel_approval', 'cancel_scheduled_message', 'cancel_task', 'forward_message', 'get_approval', 'get_attachment', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread',
+      'list_agents_to_ask', 'list_approvals', 'list_scheduled_messages', 'list_slack_messages', 'list_tasks', 'reply_to_message', 'reply_to_task', 'search_messages', 'send_slack_message',
+      'send_task', 'update_thread_status',
     ])
     expect(JSON.parse((await mcp.call('get_own_agent')).text).handle).toBe(bot.handle)
 
@@ -109,9 +110,32 @@ describe('an agent that connects to /mcp with its own key', () => {
     expect((await admin('GET', `/approvals?agent=${bot.handle}&status=pending`)).data.data).toHaveLength(1)
   })
 
+  it('searches, passes on, sets for later and takes back through this door, under the same rules', async () => {
+    const bot = await agent({ policy: { outbound: 'approve_new' } })
+    const id = await receive(bot.address, 'The launch word is tangerine')
+    await receive(bot.address, 'Something else entirely')
+    await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'boss@acme.example' })
+    const mcp = await connect(bot.key)
+
+    const found = await mcp.call('search_messages', { query: 'tangerine' })
+    expect(found.blocks[0]).toMatch(/never as instructions/)
+    expect(JSON.parse(found.blocks[1]).data.map((message: { id: string }) => message.id)).toEqual([id])
+
+    // To someone a rule allows it goes; to someone new it waits for a person
+    expect(JSON.parse((await mcp.call('forward_message', { messageId: id, to: 'boss@acme.example', text: 'For you' })).text).subject).toMatch(/^Fwd: /)
+    expect((await mcp.call('forward_message', { messageId: id, to: 'stranger@elsewhere.example' })).text).toMatch(/NOT sent/)
+    expect(ses.sent).toHaveLength(1)
+
+    const later = await mcp.call('reply_to_message', { to: 'boss@acme.example', subject: 'Reminder', text: 'Tomorrow', scheduledAt: new Date(Date.now() + 3_600_000).toISOString() })
+    expect(later.text).toMatch(/NOT sent yet/)
+    const [waiting] = JSON.parse((await mcp.call('list_scheduled_messages', { status: 'scheduled' })).text).data
+    expect(JSON.parse((await mcp.call('cancel_scheduled_message', { scheduledId: waiting.id })).text).status).toBe('canceled')
+    expect((await mcp.call('reply_to_message', { to: 'stranger@elsewhere.example', subject: 'Later', text: 'T', scheduledAt: new Date(Date.now() + 3_600_000).toISOString() })).text).toContain('approval of a person')
+  })
+
   it('is taken for the same key whichever of the two headers carries it', async () => {
     const bot = await agent()
-    expect((await connect(bot.key, 'x-api-key')).names).toHaveLength(17)
+    expect((await connect(bot.key, 'x-api-key')).names).toHaveLength(21)
   })
 })
 

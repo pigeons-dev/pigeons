@@ -21,6 +21,12 @@ const at = (agent: string) => `/v1/agents/${encodeURIComponent(agent)}`
 /** "all" means the organization's own rules, which apply to every agent. */
 const rulesAt = (agent: string) => (agent === 'all' ? '/v1/rules' : `${at(agent)}/rules`)
 const list = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean)
+/** A time as it was typed, as the moment it means. Without a zone it is taken in the zone of this machine */
+function moment(typed: string): string {
+  const time = new Date(typed)
+  if (Number.isNaN(time.getTime())) throw new Error(`'${typed}' is not a time. Write it like 2027-01-05T09:30:00Z`)
+  return time.toISOString()
+}
 
 function show(agent: Agent) {
   console.log(`Handle:      ${agent.handle}`)
@@ -177,6 +183,71 @@ for (const [what, path] of [['message', 'messages'], ['thread', 'threads']] as c
 }
 
 agentCommand
+  .command('search <agent> <words...>')
+  .description('Find messages of an agent by what they say, who they are from and when. "two words" in quotes have to stand together, and invoic* also finds invoice')
+  .option('--from <address>', 'Only mail from this address, or from an address that holds this text, such as a domain')
+  .option('--after <time>', 'Only mail after this day or moment, such as 2027-01-05')
+  .option('--before <time>', 'Only mail before this day or moment')
+  .option('--limit <n>', 'Max results', '25')
+  .action(
+    run(async (agent: string, words: string[], opts) => {
+      const params = new URLSearchParams({ q: words.join(' '), limit: opts.limit })
+      for (const name of ['from', 'after', 'before']) if (opts[name]) params.set(name, opts[name])
+      const result = await api().get(`${at(agent)}/messages?${params}`)
+      if (result.data.length === 0) console.log('Nothing found')
+      for (const message of result.data) {
+        console.log(`${message.direction === 'inbound' ? '←' : '→'} ${message.id}  ${String(message.createdAt).slice(0, 10)}  ${String(message.direction === 'inbound' ? message.from : (message.to ?? []).join(', ')).padEnd(30)} ${message.subject ?? ''}`)
+      }
+      if (result.has_more) console.log('\n  ... more results available')
+    }),
+  )
+
+agentCommand
+  .command('forward <agent> <messageId>')
+  .description('Pass a message on to someone else, with its files. It goes the way of any message the agent sends')
+  .requiredOption('--to <addresses>', 'Recipient, or several separated by commas', list)
+  .option('--text <text>', 'What to say about it, above the message')
+  .option('--no-attachments', 'Leave the files of the message behind')
+  .option('--reason <reason>', 'Shown to the person who approves the message, if it has to be approved')
+  .action(
+    run(async (agent: string, messageId: string, { attachments, ...rest }) => {
+      const result = await api().post(`${at(agent)}/messages/${encodeURIComponent(messageId)}/forward`, { ...rest, ...(attachments === false ? { includeAttachments: false } : {}) })
+      if (result.status === 'held') {
+        console.log(`⏸ ${result.message}`)
+        console.log(`  Approval: ${result.approvalId}`)
+      } else console.log(`✓ Passed on as ${result.id}`)
+      if (result.attachmentsLeftOut?.length) console.log(`  Left behind, because it cannot be sent: ${result.attachmentsLeftOut.join(', ')}`)
+    }),
+  )
+
+agentCommand
+  .command('scheduled <agent>')
+  .description('List the messages of an agent that wait for their time, and what became of earlier ones')
+  .option('--status <status>', 'scheduled, sent, held, canceled or failed')
+  .option('--limit <n>', 'Max results', '25')
+  .action(
+    run(async (agent: string, opts) => {
+      const params = new URLSearchParams({ limit: opts.limit })
+      if (opts.status) params.set('status', opts.status)
+      const result = await api().get(`${at(agent)}/scheduled?${params}`)
+      if (result.data.length === 0) console.log('Nothing is scheduled')
+      for (const row of result.data) {
+        console.log(`${row.id}  ${row.scheduledAt}  ${String(row.status).padEnd(9)} ${(row.message.to ?? []).join(', ').padEnd(30)} ${row.message.subject ?? ''}${row.error ? `  (${row.error})` : ''}`)
+      }
+    }),
+  )
+
+agentCommand
+  .command('cancel-scheduled <agent> <scheduledId>')
+  .description('Take a message back before its time')
+  .action(
+    run(async (agent: string, scheduledId: string) => {
+      const canceled = await api().delete(`${at(agent)}/scheduled/${encodeURIComponent(scheduledId)}`)
+      console.log(`✓ ${canceled.id} will not be sent`)
+    }),
+  )
+
+agentCommand
   .command('attachment <agent> <messageId> <attachmentId>')
   .description('Save a file of a message. The message lists its files with their ids, see pigeons agent message')
   .option('--out <file>', 'Where to write it. The name it was sent under, in this folder, when left out')
@@ -213,13 +284,19 @@ agentCommand
   .option('--html <html>', 'HTML body')
   .option('--in-reply-to <messageId>', 'Message to reply to')
   .option('--attach <file>', 'A file to send along. Give it again for more files: 10 at most, 10 MB together', collect)
+  .option('--at <time>', 'Send it at this time instead of now, such as 2027-01-05T09:30:00Z. Up to 30 days ahead')
   .option('--reason <reason>', 'Shown to the person who approves the message, if it has to be approved')
   .option('--wait', 'Wait for that approval. Exits with 0 sent, 10 rejected, 11 no answer yet, 12 expired')
   .option('--timeout <seconds>', 'How long to wait', '3600')
   .action(
-    run(async (agent: string, { wait, timeout, attach, ...message }) => {
+    run(async (agent: string, { wait, timeout, attach, at: scheduledAt, ...message }) => {
       const attachments = attachmentsFrom(attach)
-      const result = await api().post(`${at(agent)}/messages`, attachments ? { ...message, attachments } : message)
+      const result = await api().post(`${at(agent)}/messages`, { ...message, ...(attachments ? { attachments } : {}), ...(scheduledAt ? { scheduledAt: moment(scheduledAt) } : {}) })
+      if (result.status === 'scheduled') {
+        console.log(`⏲ Not sent yet: it goes out at ${result.scheduledAt}`)
+        console.log(`  Take it back with: pigeons agent cancel-scheduled ${agent} ${result.scheduledId}`)
+        return
+      }
       if (result.status !== 'held') {
         console.log(`✓ Sent ${result.id} from ${result.from}${attachments ? ` with ${attachments.length} file(s)` : ''}`)
         return
