@@ -1,7 +1,9 @@
 import { simpleParser, type ParsedMail } from 'mailparser'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
-import { and, eq } from 'drizzle-orm'
-import { inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
+import { eq } from 'drizzle-orm'
+import { DEFAULT_ORGANIZATION_ID, inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { isMultiTenant, organizationForAddress } from './domain-policy.js'
 import { generateId } from '../utils/id.js'
 import { resolveThread, incrementThreadCount } from './threading.js'
 import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
@@ -51,7 +53,7 @@ export async function processInboundEmail(
   db: DB,
   config: Config,
   notification: SesNotification,
-): Promise<{ messageId: string; inboxId: string; threadId: string; duplicate?: boolean } | null> {
+): Promise<{ organizationId: string; agentId: string | null; messageId: string; inboxId: string; threadId: string; duplicate?: boolean } | null> {
   const { mail, receipt } = notification
 
   if (receipt.spamVerdict?.status === 'FAIL') return null
@@ -110,26 +112,24 @@ export async function processInboundEmail(
 
   // Route to inbox by matching destination addresses
   const destination = mail.destination.map((d) => d.toLowerCase())
-  const inbox = await findInboxForAddress(db, destination)
+  const inbox = await findInboxForAddress(db, config, destination)
 
   if (!inbox) return null
 
   if (inbox.status === 'paused') return null
 
+  const { organizationId, agentId } = inbox
+
   // SNS delivers at least once, and an old notification can be replayed. Store each message only once.
   const [existing] = await db
     .select({ id: inboxMessages.id, threadId: inboxMessages.threadId })
     .from(inboxMessages)
-    .where(
-      and(
-        eq(inboxMessages.inboxId, inbox.id),
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inbox.id),
         eq(inboxMessages.direction, 'inbound'),
-        eq(inboxMessages.sesMessageId, mail.messageId),
-      ),
-    )
+        eq(inboxMessages.sesMessageId, mail.messageId)))
     .limit(1)
   if (existing?.threadId) {
-    return { messageId: existing.id, inboxId: inbox.id, threadId: existing.threadId, duplicate: true }
+    return { organizationId, agentId, messageId: existing.id, inboxId: inbox.id, threadId: existing.threadId, duplicate: true }
   }
 
   // Resolve or create thread
@@ -143,7 +143,7 @@ export async function processInboundEmail(
   const fromEmail = extractEmail(parsed.from?.text ?? mail.source)
   const toEmails = destination
 
-  const { threadId } = await resolveThread(db, inbox.id, {
+  const { threadId } = await resolveThread(db, organizationId, inbox.id, {
     inReplyTo,
     references,
     subject: parsed.subject,
@@ -172,6 +172,7 @@ export async function processInboundEmail(
   // Store message
   const messageId = generateId('inboxMessage')
   await db.insert(inboxMessages).values({
+    organizationId,
     id: messageId,
     inboxId: inbox.id,
     direction: 'inbound',
@@ -194,30 +195,37 @@ export async function processInboundEmail(
     authentication,
   })
 
-  await incrementThreadCount(db, threadId, fromEmail)
+  await incrementThreadCount(db, organizationId, threadId, fromEmail)
 
-  return { messageId, inboxId: inbox.id, threadId }
+  return { organizationId, agentId, messageId, inboxId: inbox.id, threadId }
 }
 
-async function findInboxForAddress(db: DB, addresses: string[]) {
+async function findInboxForAddress(db: DB, config: Config, addresses: string[]) {
   // Exact match first
   for (const addr of addresses) {
     const [inbox] = await db
       .select()
       .from(inboxes)
+      // cross-organization: the address is unique on the server and says whose mail this is
       .where(eq(inboxes.emailAddress, addr))
       .limit(1)
     if (inbox) return inbox
   }
 
-  // Catch-all fallback
-  const [catchAll] = await db
-    .select()
-    .from(inboxes)
-    .where(eq(inboxes.catchAll, true))
-    .limit(1)
+  // Catch-all fallback. It only catches mail for domains of its own organization, never another one's.
+  for (const addr of addresses) {
+    const owner = await organizationForAddress(db, addr)
+    const organizationId = owner ?? (isMultiTenant(config) ? null : DEFAULT_ORGANIZATION_ID)
+    if (!organizationId) continue
+    const [catchAll] = await db
+      .select()
+      .from(inboxes)
+      .where(inOrganization(inboxes, organizationId, eq(inboxes.catchAll, true)))
+      .limit(1)
+    if (catchAll) return catchAll
+  }
 
-  return catchAll ?? null
+  return null
 }
 
 function extractEmail(text: string): string {

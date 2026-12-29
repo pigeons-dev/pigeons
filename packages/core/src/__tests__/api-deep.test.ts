@@ -62,6 +62,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -172,6 +173,7 @@ describe('auth edge cases', () => {
     const { full, prefix, hash } = generateApiKey()
     const keyId = generateId('apiKey')
     await db.insert(schema.apiKeys).values({
+      organizationId: 'org_default',
       id: keyId,
       name: 'Expired Key',
       prefix,
@@ -190,6 +192,7 @@ describe('auth edge cases', () => {
     const { full, prefix, hash } = generateApiKey()
     const keyId = generateId('apiKey')
     await db.insert(schema.apiKeys).values({
+      organizationId: 'org_default',
       id: keyId,
       name: 'Track Usage Key',
       prefix,

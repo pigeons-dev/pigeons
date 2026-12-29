@@ -16,6 +16,7 @@ export const SCOPE_RESOURCES = [
   'api_keys',
   'templates',
   'contacts',
+  'agents',
   'inboxes',
   'webhooks',
   'campaigns',

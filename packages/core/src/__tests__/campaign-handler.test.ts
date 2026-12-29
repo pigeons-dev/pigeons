@@ -33,6 +33,7 @@ vi.mock('../services/email-sender.js', () => ({
 async function createCampaign(overrides: Partial<typeof schema.campaigns.$inferInsert> = {}) {
   const id = generateId('campaign')
   await db.insert(schema.campaigns).values({
+    organizationId: 'org_default',
     id,
     name: 'Test Campaign',
     subject: 'Test Subject',
@@ -45,6 +46,7 @@ async function createCampaign(overrides: Partial<typeof schema.campaigns.$inferI
 async function createContact(overrides: Partial<typeof schema.contacts.$inferInsert> = {}) {
   const id = generateId('contact')
   await db.insert(schema.contacts).values({
+    organizationId: 'org_default',
     id,
     email: `${id}@example.com`,
     ...overrides,
@@ -191,6 +193,7 @@ describe('handleSendCampaign', () => {
   it('uses template subject and body when templateId is set', async () => {
     const tplId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: tplId,
       slug: `tpl-${Date.now()}`,
       name: 'Campaign Template',
@@ -241,6 +244,7 @@ describe('handleSendCampaign unsubscribe links', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `unsub-${templateId}`,
       name: 'Newsletter',
@@ -274,6 +278,7 @@ describe('handleSendCampaign unsubscribe links', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `jsx-${templateId}`,
       name: 'JSX newsletter',

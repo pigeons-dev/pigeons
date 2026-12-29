@@ -1,5 +1,7 @@
-import { eq, and } from 'drizzle-orm'
-import { inboxes, inboxMessages } from '../db/schema.js'
+import { eq } from 'drizzle-orm'
+import { agents, inboxes, inboxMessages } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { requireOwnDomain } from './domain-policy.js'
 import { generateId } from '../utils/id.js'
 import { sendEmail } from './email-sender.js'
 import {
@@ -10,7 +12,7 @@ import {
   incrementThreadCount,
   stripSubjectPrefix,
 } from './threading.js'
-import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -27,13 +29,24 @@ export interface SendInboxMessageInput {
 export async function sendInboxMessage(
   db: DB,
   config: Config,
+  organizationId: string,
   inboxId: string,
   input: SendInboxMessageInput,
 ) {
-  const [inbox] = await db.select().from(inboxes).where(eq(inboxes.id, inboxId)).limit(1)
+  const [inbox] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, inboxId))).limit(1)
   if (!inbox) throw new NotFoundError('Inbox', inboxId)
   if (inbox.status === 'paused') throw new ValidationError('Inbox is paused')
   if (inbox.status === 'archived') throw new ValidationError('Inbox is archived')
+  if (inbox.agentId) {
+    const [agent] = await db
+      .select({ status: agents.status })
+      .from(agents)
+      .where(inOrganization(agents, organizationId, eq(agents.id, inbox.agentId)))
+      .limit(1)
+    if (agent?.status === 'paused') throw new ForbiddenError('This agent is paused', 'agent_paused')
+  }
+  // The domain may have been removed since the mailbox was created
+  await requireOwnDomain(db, config, organizationId, inbox.emailAddress)
   if (!input.html && !input.text) throw new ValidationError('Either html or text is required')
 
   const toArray = Array.isArray(input.to) ? input.to : [input.to]
@@ -50,9 +63,7 @@ export async function sendInboxMessage(
     const [parentMsg] = await db
       .select()
       .from(inboxMessages)
-      .where(
-        and(eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, input.inReplyTo)),
-      )
+      .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, input.inReplyTo)))
       .limit(1)
 
     if (!parentMsg) throw new NotFoundError('Message', input.inReplyTo)
@@ -71,7 +82,7 @@ export async function sendInboxMessage(
     }
   } else {
     // New conversation
-    const resolved = await resolveThread(db, inboxId, {
+    const resolved = await resolveThread(db, organizationId, inboxId, {
       subject: subject || undefined,
       from: inbox.emailAddress,
       to: toArray,
@@ -114,6 +125,7 @@ export async function sendInboxMessage(
   // Store outbound message
   const id = generateId('inboxMessage')
   await db.insert(inboxMessages).values({
+    organizationId: organizationId,
     id,
     inboxId,
     direction: 'outbound',
@@ -132,12 +144,12 @@ export async function sendInboxMessage(
     headers,
   })
 
-  await incrementThreadCount(db, threadId, inbox.emailAddress)
+  await incrementThreadCount(db, organizationId, threadId, inbox.emailAddress)
 
   const [message] = await db
     .select()
     .from(inboxMessages)
-    .where(eq(inboxMessages.id, id))
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, id)))
     .limit(1)
 
   return message!

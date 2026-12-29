@@ -36,6 +36,7 @@ beforeAll(async () => {
   db = drizzle(client, { schema })
   await migrate(db, { migrationsFolder: 'drizzle' })
   await db.insert(schema.inboxes).values({
+    organizationId: 'org_default',
     id: generateId('inbox'),
     name: 'Support',
     emailAddress: 'support@mail.example.com',

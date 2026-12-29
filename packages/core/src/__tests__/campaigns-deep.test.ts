@@ -37,6 +37,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -100,6 +101,7 @@ function uniqueEmail() {
 async function seedContact(overrides: Partial<typeof schema.contacts.$inferInsert> = {}) {
   const id = generateId('contact')
   await db.insert(schema.contacts).values({
+    organizationId: 'org_default',
     id,
     email: uniqueEmail(),
     ...overrides,

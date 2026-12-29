@@ -32,13 +32,14 @@ vi.mock('../services/email-sender.js', () => ({
 
 async function createSequence(status = 'active') {
   const id = generateId('sequence')
-  await db.insert(schema.sequences).values({ id, name: 'Test Seq', status: status as any })
+  await db.insert(schema.sequences).values({ organizationId: 'org_default', id, name: 'Test Seq', status: status as any })
   return id
 }
 
 async function createStep(sequenceId: string, position: number, overrides: Partial<typeof schema.sequenceSteps.$inferInsert> = {}) {
   const id = generateId('sequenceStep')
   await db.insert(schema.sequenceSteps).values({
+    organizationId: 'org_default',
     id,
     sequenceId,
     position,
@@ -51,13 +52,14 @@ async function createStep(sequenceId: string, position: number, overrides: Parti
 
 async function createContact(overrides: Partial<typeof schema.contacts.$inferInsert> = {}) {
   const id = generateId('contact')
-  await db.insert(schema.contacts).values({ id, email: `${id}@example.com`, ...overrides })
+  await db.insert(schema.contacts).values({ organizationId: 'org_default', id, email: `${id}@example.com`, ...overrides })
   return id
 }
 
 async function createEnrollment(sequenceId: string, contactId: string, stepId: string) {
   const id = generateId('sequenceEnrollment')
   await db.insert(schema.sequenceEnrollments).values({
+    organizationId: 'org_default',
     id,
     sequenceId,
     contactId,
@@ -422,6 +424,7 @@ describe('handleProcessSequenceStep templates', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `seq-jsx-${templateId}`,
       name: 'Onboarding',

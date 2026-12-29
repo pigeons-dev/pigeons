@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { eq, or, and, inArray } from 'drizzle-orm'
+import { eq, or, inArray } from 'drizzle-orm'
 import { inboxMessages, threads } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 
@@ -83,6 +84,7 @@ export function extractThreadIdFromMessageId(messageId: string): string | null {
 
 export async function resolveThread(
   db: DB,
+  organizationId: string,
   inboxId: string,
   opts: {
     inReplyTo?: string
@@ -107,7 +109,7 @@ export async function resolveThread(
         const [existing] = await db
           .select()
           .from(threads)
-          .where(and(eq(threads.id, threadId), eq(threads.inboxId, inboxId)))
+          .where(inOrganization(threads, organizationId, eq(threads.id, threadId), eq(threads.inboxId, inboxId)))
           .limit(1)
         if (existing) return { threadId, isNew: false }
       }
@@ -117,15 +119,11 @@ export async function resolveThread(
     const matches = await db
       .select({ threadId: inboxMessages.threadId })
       .from(inboxMessages)
-      .where(
-        and(
-          eq(inboxMessages.inboxId, inboxId),
+      .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId),
           or(
             inArray(inboxMessages.messageId, candidateIds),
             inArray(inboxMessages.sesMessageId, candidateIds),
-          ),
-        ),
-      )
+          )))
       .limit(1)
 
     if (matches.length > 0 && matches[0].threadId) {
@@ -145,7 +143,7 @@ export async function resolveThread(
       const allThreads = await db
         .select()
         .from(threads)
-        .where(eq(threads.inboxId, inboxId))
+        .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId)))
 
       for (const t of allThreads) {
         if (!t.subject || stripSubjectPrefix(t.subject) !== normalized) continue
@@ -165,6 +163,7 @@ export async function resolveThread(
   ]
 
   await db.insert(threads).values({
+    organizationId: organizationId,
     id: threadId,
     inboxId,
     subject: opts.subject ?? null,
@@ -177,10 +176,11 @@ export async function resolveThread(
 
 export async function incrementThreadCount(
   db: DB,
+  organizationId: string,
   threadId: string,
   participantEmail?: string,
 ) {
-  const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1)
+  const [thread] = await db.select().from(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId))).limit(1)
   if (!thread) return
 
   const participants = thread.participants ?? []
@@ -195,5 +195,5 @@ export async function incrementThreadCount(
       lastMessageAt: new Date().toISOString(),
       participants,
     })
-    .where(eq(threads.id, threadId))
+    .where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
 }

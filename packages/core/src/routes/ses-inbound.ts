@@ -35,7 +35,8 @@ export function createSesInboundRoutes(db: DB, config: Config): Router {
           if (result) {
             // SNS can deliver the same notification more than once
             if (!result.duplicate) {
-              await fireWebhooks(db, 'inbox.message.received', {
+              await fireWebhooks(db, result.organizationId, 'inbox.message.received', {
+                ...(result.agentId ? { agent_id: result.agentId } : {}),
                 inbox_id: result.inboxId,
                 message_id: result.messageId,
                 thread_id: result.threadId,

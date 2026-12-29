@@ -50,6 +50,13 @@
       "when": 1797456759771,
       "tag": "0006_special_marvex",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798504944379,
+      "tag": "0007_organizations_and_agents",
+      "breakpoints": true
     }
   ]
 }

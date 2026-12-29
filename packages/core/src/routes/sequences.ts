@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, and, lt } from 'drizzle-orm'
+import { eq, desc, lt } from 'drizzle-orm'
 import { sequences, sequenceSteps, sequenceEnrollments, contacts, jobs } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
@@ -44,6 +46,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const id = generateId('sequence')
 
       await db.insert(sequences).values({
+        organizationId: organizationOf(req),
         id,
         name: body.name,
         trigger: body.trigger ?? null,
@@ -53,6 +56,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         for (let i = 0; i < body.steps.length; i++) {
           const step = body.steps[i]
           await db.insert(sequenceSteps).values({
+            organizationId: organizationOf(req),
             id: generateId('sequenceStep'),
             sequenceId: id,
             position: i,
@@ -67,8 +71,8 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         }
       }
 
-      const [created] = await db.select().from(sequences).where(eq(sequences.id, id)).limit(1)
-      const steps = await db.select().from(sequenceSteps).where(eq(sequenceSteps.sequenceId, id)).orderBy(sequenceSteps.position)
+      const [created] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, id))).limit(1)
+      const steps = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, id))).orderBy(sequenceSteps.position)
       res.status(201).json({ ...created, steps })
     } catch (err) {
       next(err)
@@ -85,11 +89,10 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       if (cursor) conditions.push(lt(sequences.createdAt, cursor))
       if (status) conditions.push(eq(sequences.status, status as any))
 
-      const where = conditions.length > 0 ? and(...conditions) : undefined
       const data = await db
         .select()
         .from(sequences)
-        .where(where)
+        .where(inOrganization(sequences, organizationOf(req), ...conditions))
         .orderBy(desc(sequences.createdAt))
         .limit(limit + 1)
 
@@ -111,7 +114,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [sequence] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!sequence) throw new NotFoundError('Sequence', req.params.id)
@@ -119,7 +122,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const steps = await db
         .select()
         .from(sequenceSteps)
-        .where(eq(sequenceSteps.sequenceId, sequence.id))
+        .where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, sequence.id)))
         .orderBy(sequenceSteps.position)
 
       res.json({ ...sequence, steps })
@@ -135,7 +138,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [existing] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Sequence', req.params.id)
@@ -148,14 +151,15 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       if (body.trigger !== undefined) updates.trigger = body.trigger
 
       if (Object.keys(updates).length > 0) {
-        await db.update(sequences).set(updates).where(eq(sequences.id, existing.id))
+        await db.update(sequences).set(updates).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, existing.id)))
       }
 
       if (body.steps) {
-        await db.delete(sequenceSteps).where(eq(sequenceSteps.sequenceId, existing.id))
+        await db.delete(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, existing.id)))
         for (let i = 0; i < body.steps.length; i++) {
           const step = body.steps[i]
           await db.insert(sequenceSteps).values({
+            organizationId: organizationOf(req),
             id: generateId('sequenceStep'),
             sequenceId: existing.id,
             position: i,
@@ -170,8 +174,8 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         }
       }
 
-      const [updated] = await db.select().from(sequences).where(eq(sequences.id, existing.id)).limit(1)
-      const steps = await db.select().from(sequenceSteps).where(eq(sequenceSteps.sequenceId, existing.id)).orderBy(sequenceSteps.position)
+      const [updated] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, existing.id))).limit(1)
+      const steps = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, existing.id))).orderBy(sequenceSteps.position)
       res.json({ ...updated, steps })
     } catch (err) {
       next(err)
@@ -183,7 +187,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [sequence] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!sequence) throw new NotFoundError('Sequence', req.params.id)
@@ -194,15 +198,15 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const steps = await db
         .select()
         .from(sequenceSteps)
-        .where(eq(sequenceSteps.sequenceId, sequence.id))
+        .where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, sequence.id)))
 
       if (steps.length === 0) {
         throw new ValidationError('Sequence must have at least one step')
       }
 
-      await db.update(sequences).set({ status: 'active' }).where(eq(sequences.id, sequence.id))
+      await db.update(sequences).set({ status: 'active' }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
 
-      const [updated] = await db.select().from(sequences).where(eq(sequences.id, sequence.id)).limit(1)
+      const [updated] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id))).limit(1)
       res.json({ ...updated, steps })
     } catch (err) {
       next(err)
@@ -214,7 +218,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [sequence] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!sequence) throw new NotFoundError('Sequence', req.params.id)
@@ -222,9 +226,9 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         throw new ValidationError('Only active sequences can be paused')
       }
 
-      await db.update(sequences).set({ status: 'paused' }).where(eq(sequences.id, sequence.id))
+      await db.update(sequences).set({ status: 'paused' }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
 
-      const [updated] = await db.select().from(sequences).where(eq(sequences.id, sequence.id)).limit(1)
+      const [updated] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -238,7 +242,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [sequence] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!sequence) throw new NotFoundError('Sequence', req.params.id)
@@ -249,7 +253,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [contact] = await db
         .select()
         .from(contacts)
-        .where(eq(contacts.id, contactId))
+        .where(inOrganization(contacts, organizationOf(req), eq(contacts.id, contactId)))
         .limit(1)
 
       if (!contact) throw new NotFoundError('Contact', contactId)
@@ -257,12 +261,13 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const steps = await db
         .select()
         .from(sequenceSteps)
-        .where(eq(sequenceSteps.sequenceId, sequence.id))
+        .where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, sequence.id)))
         .orderBy(sequenceSteps.position)
         .limit(1)
 
       const enrollmentId = generateId('sequenceEnrollment')
       await db.insert(sequenceEnrollments).values({
+        organizationId: organizationOf(req),
         id: enrollmentId,
         sequenceId: sequence.id,
         contactId,
@@ -272,10 +277,11 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const currentStats = sequence.stats
       await db.update(sequences).set({
         stats: { ...currentStats, enrolled: currentStats.enrolled + 1, active: currentStats.active + 1 },
-      }).where(eq(sequences.id, sequence.id))
+      }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
 
       if (steps[0]) {
         await db.insert(jobs).values({
+          organizationId: organizationOf(req),
           id: generateId('job'),
           type: 'process_sequence_step',
           payload: { enrollmentId, stepId: steps[0].id },
@@ -285,7 +291,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [enrollment] = await db
         .select()
         .from(sequenceEnrollments)
-        .where(eq(sequenceEnrollments.id, enrollmentId))
+        .where(inOrganization(sequenceEnrollments, organizationOf(req), eq(sequenceEnrollments.id, enrollmentId)))
         .limit(1)
 
       res.status(201).json(enrollment)
@@ -299,7 +305,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const [sequence] = await db
         .select()
         .from(sequences)
-        .where(eq(sequences.id, req.params.id))
+        .where(inOrganization(sequences, organizationOf(req), eq(sequences.id, req.params.id)))
         .limit(1)
 
       if (!sequence) throw new NotFoundError('Sequence', req.params.id)
@@ -315,7 +321,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       const data = await db
         .select()
         .from(sequenceEnrollments)
-        .where(and(...conditions))
+        .where(inOrganization(sequenceEnrollments, organizationOf(req), ...conditions))
         .orderBy(desc(sequenceEnrollments.enrolledAt))
         .limit(limit + 1)
 

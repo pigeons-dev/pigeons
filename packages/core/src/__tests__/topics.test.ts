@@ -37,6 +37,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -338,6 +339,7 @@ describe('campaign handler topic filtering', () => {
 
     const campaignId = generateId('campaign')
     await db.insert(schema.campaigns).values({
+      organizationId: 'org_default',
       id: campaignId,
       name: 'Handler Topic Test',
       subject: 'Test',
@@ -362,6 +364,7 @@ describe('sequence step topic filtering', () => {
 
     const seqId = generateId('sequence')
     await db.insert(schema.sequences).values({
+      organizationId: 'org_default',
       id: seqId,
       name: 'Seq Topic Test',
       status: 'active',
@@ -369,6 +372,7 @@ describe('sequence step topic filtering', () => {
 
     const stepId = generateId('sequenceStep')
     await db.insert(schema.sequenceSteps).values({
+      organizationId: 'org_default',
       id: stepId,
       sequenceId: seqId,
       position: 0,
@@ -379,6 +383,7 @@ describe('sequence step topic filtering', () => {
 
     const enrollId = generateId('sequenceEnrollment')
     await db.insert(schema.sequenceEnrollments).values({
+      organizationId: 'org_default',
       id: enrollId,
       sequenceId: seqId,
       contactId: contact.id,

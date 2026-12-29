@@ -1,6 +1,8 @@
 import { Router } from 'express'
-import { eq } from 'drizzle-orm'
-import { emails, contacts } from '../db/schema.js'
+import { and, eq } from 'drizzle-orm'
+import { DEFAULT_ORGANIZATION_ID, contacts, emails, inboxMessages } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { isMultiTenant } from '../services/domain-policy.js'
 import { createSnsVerifier, SnsRejectedError, type SnsMessage } from '../services/sns.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -33,13 +35,13 @@ export function createSesEventRoutes(db: DB, config: Config): Router {
 
       switch (eventType) {
         case 'Delivery':
-          await handleDelivery(db, payload)
+          await handleDelivery(db, config, payload)
           break
         case 'Bounce':
-          await handleBounce(db, payload)
+          await handleBounce(db, config, payload)
           break
         case 'Complaint':
-          await handleComplaint(db, payload)
+          await handleComplaint(db, config, payload)
           break
         default:
           break
@@ -54,91 +56,73 @@ export function createSesEventRoutes(db: DB, config: Config): Router {
   return router
 }
 
-async function handleDelivery(db: DB, payload: any) {
-  const messageId = payload.mail?.messageId
-  if (!messageId) return
+/**
+ * Whose message an SES event is about: an email sent with the API, a campaign or a sequence, or a message sent
+ * from a mailbox. With a single organization every event is that organization's.
+ */
+async function findSent(db: DB, config: Config, sesMessageId: string | undefined) {
+  if (sesMessageId) {
+    const [email] = await db
+      .select({ id: emails.id, organizationId: emails.organizationId })
+      .from(emails)
+      // cross-organization: SES reports only its own message id, which is unique
+      .where(eq(emails.sesMessageId, sesMessageId))
+      .limit(1)
+    if (email) return { organizationId: email.organizationId, emailId: email.id }
 
-  const [email] = await db
-    .select()
-    .from(emails)
-    .where(eq(emails.sesMessageId, messageId))
-    .limit(1)
-
-  if (email) {
-    await db.update(emails).set({ status: 'delivered' }).where(eq(emails.id, email.id))
+    const [message] = await db
+      .select({ organizationId: inboxMessages.organizationId })
+      .from(inboxMessages)
+      // cross-organization: the same lookup for messages sent from a mailbox
+      .where(and(eq(inboxMessages.sesMessageId, sesMessageId), eq(inboxMessages.direction, 'outbound')))
+      .limit(1)
+    if (message) return { organizationId: message.organizationId, emailId: null }
   }
+  return isMultiTenant(config) ? null : { organizationId: DEFAULT_ORGANIZATION_ID, emailId: null }
 }
 
-async function handleBounce(db: DB, payload: any) {
-  const messageId = payload.mail?.messageId
+type SentStatus = 'delivered' | 'bounced' | 'complained'
+
+async function setStatus(db: DB, sent: { organizationId: string; emailId: string | null }, status: SentStatus) {
+  if (!sent.emailId) return
+  await db
+    .update(emails)
+    .set({ status })
+    .where(inOrganization(emails, sent.organizationId, eq(emails.id, sent.emailId)))
+}
+
+async function handleDelivery(db: DB, config: Config, payload: any) {
+  const sent = await findSent(db, config, payload.mail?.messageId)
+  if (sent) await setStatus(db, sent, 'delivered')
+}
+
+async function handleBounce(db: DB, config: Config, payload: any) {
+  const sent = await findSent(db, config, payload.mail?.messageId)
+  if (!sent) return
+  await setStatus(db, sent, 'bounced')
+
   const bounce = payload.bounce
-
-  if (messageId) {
-    const [email] = await db
-      .select()
-      .from(emails)
-      .where(eq(emails.sesMessageId, messageId))
-      .limit(1)
-
-    if (email) {
-      await db.update(emails).set({ status: 'bounced' }).where(eq(emails.id, email.id))
-    }
-  }
-
-  if (bounce?.bounceType === 'Permanent' && bounce.bouncedRecipients) {
-    for (const recipient of bounce.bouncedRecipients) {
-      const addr = recipient.emailAddress
-      if (!addr) continue
-
-      const [contact] = await db
-        .select()
-        .from(contacts)
-        .where(eq(contacts.email, addr))
-        .limit(1)
-
-      if (contact) {
-        await db.update(contacts).set({
-          bounced: true,
-          bouncedAt: new Date().toISOString(),
-        }).where(eq(contacts.id, contact.id))
-      }
-    }
+  if (bounce?.bounceType !== 'Permanent') return
+  for (const recipient of bounce.bouncedRecipients ?? []) {
+    if (!recipient.emailAddress) continue
+    await db
+      .update(contacts)
+      .set({ bounced: true, bouncedAt: new Date().toISOString() })
+      .where(inOrganization(contacts, sent.organizationId, eq(contacts.email, recipient.emailAddress)))
   }
 }
 
-async function handleComplaint(db: DB, payload: any) {
-  const messageId = payload.mail?.messageId
+async function handleComplaint(db: DB, config: Config, payload: any) {
+  const sent = await findSent(db, config, payload.mail?.messageId)
+  if (!sent) return
+  await setStatus(db, sent, 'complained')
 
-  if (messageId) {
-    const [email] = await db
-      .select()
-      .from(emails)
-      .where(eq(emails.sesMessageId, messageId))
-      .limit(1)
-
-    if (email) {
-      await db.update(emails).set({ status: 'complained' }).where(eq(emails.id, email.id))
-    }
-  }
-
-  const recipients = payload.complaint?.complainedRecipients ?? []
-  for (const recipient of recipients) {
-    const addr = recipient.emailAddress
-    if (!addr) continue
-
-    const [contact] = await db
-      .select()
-      .from(contacts)
-      .where(eq(contacts.email, addr))
-      .limit(1)
-
-    if (contact) {
-      await db.update(contacts).set({
-        unsubscribed: true,
-        unsubscribedAt: new Date().toISOString(),
-        complained: true,
-        complainedAt: new Date().toISOString(),
-      }).where(eq(contacts.id, contact.id))
-    }
+  for (const recipient of payload.complaint?.complainedRecipients ?? []) {
+    if (!recipient.emailAddress) continue
+    const now = new Date().toISOString()
+    await db
+      .update(contacts)
+      .set({ unsubscribed: true, unsubscribedAt: now, complained: true, complainedAt: now })
+      .where(inOrganization(contacts, sent.organizationId, eq(contacts.email, recipient.emailAddress)))
   }
 }

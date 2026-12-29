@@ -1,0 +1,37 @@
+// Kept apart from the server helper: the server imports SES, so a mock that imported the server would never load.
+
+/** Stands in for SES: remembers which domains exist, and records what was sent. */
+export const ses = { identities: new Set<string>(), sent: [] as any[] }
+
+export function mockSes() {
+  const named = (name: string) => Object.assign(new Error(name), { name })
+  const command = (kind: string) =>
+    class {
+      kind = kind
+      constructor(public input: any) {}
+    }
+  return {
+    SESv2Client: class {
+      async send({ kind, input }: { kind: string; input: any }) {
+        if (kind === 'send') {
+          ses.sent.push(input)
+          return { MessageId: `ses-${ses.sent.length}` }
+        }
+        const known = ses.identities.has(input.EmailIdentity)
+        if (kind === 'create') {
+          if (known) throw named('AlreadyExistsException')
+          ses.identities.add(input.EmailIdentity)
+        } else if (!known) {
+          throw named('NotFoundException')
+        }
+        if (kind === 'delete') ses.identities.delete(input.EmailIdentity)
+        return { DkimAttributes: { Tokens: ['a', 'b', 'c'], Status: 'SUCCESS' } }
+      }
+    },
+    SendEmailCommand: command('send'),
+    CreateEmailIdentityCommand: command('create'),
+    GetEmailIdentityCommand: command('get'),
+    DeleteEmailIdentityCommand: command('delete'),
+    PutEmailIdentityMailFromAttributesCommand: command('get'),
+  }
+}

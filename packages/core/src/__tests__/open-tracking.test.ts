@@ -42,6 +42,7 @@ beforeAll(async () => {
 
   const { full, prefix, hash } = generateApiKey()
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -126,6 +127,7 @@ describe('tracking pixel endpoint', () => {
   it('returns 1x1 transparent GIF', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -144,6 +146,7 @@ describe('tracking pixel endpoint', () => {
   it('records first open with timestamp', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -165,6 +168,7 @@ describe('tracking pixel endpoint', () => {
   it('increments open count on subsequent opens', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -186,6 +190,7 @@ describe('tracking pixel endpoint', () => {
   it('does not record opens when trackOpens is false', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],

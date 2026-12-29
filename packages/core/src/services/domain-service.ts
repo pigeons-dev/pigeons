@@ -5,8 +5,10 @@ import {
   DeleteEmailIdentityCommand,
   PutEmailIdentityMailFromAttributesCommand,
 } from '@aws-sdk/client-sesv2'
-import { eq } from 'drizzle-orm'
-import { domains } from '../db/schema.js'
+import { eq, inArray, like, or } from 'drizzle-orm'
+import { DEFAULT_ORGANIZATION_ID, domains } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { domainAndParents, domainOf, isMultiTenant } from './domain-policy.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
@@ -69,16 +71,54 @@ function buildRecords(
   return records
 }
 
-export async function addDomain(db: DB, config: Config, domainName: string) {
+const domainTaken = (domain: string) =>
+  new ConflictError(`The domain '${domain}' is already in use on this server`, 'domain_taken')
+
+/**
+ * With several organizations on one AWS account, a domain that is already verified there would work at once for
+ * whoever registers it here, and so would its subdomains. So an organization cannot register a domain that
+ * overlaps another organization's, the server's own sender, or an SES identity it did not create itself.
+ */
+async function requireUnclaimedDomain(db: DB, config: Config, organizationId: string, ses: SESv2Client, domain: string) {
+  const overlapping = await db
+    .select({ organizationId: domains.organizationId, domain: domains.domain })
+    .from(domains)
+    // cross-organization: the domain, its parents and its subdomains must not belong to someone else
+    .where(or(inArray(domains.domain, domainAndParents(domain)), like(domains.domain, `%.${domain}`)))
+  if (overlapping.some((row) => row.organizationId !== organizationId)) throw domainTaken(domain)
+  if (organizationId === DEFAULT_ORGANIZATION_ID) return
+
+  const serverDomain = domainOf(config.fromEmail)
+  if (domainAndParents(domain).includes(serverDomain) || domainAndParents(serverDomain).includes(domain)) {
+    throw domainTaken(domain)
+  }
+
+  const own = new Set(overlapping.map((row) => row.domain))
+  for (const name of domainAndParents(domain)) {
+    if (own.has(name)) continue
+    try {
+      await ses.send(new GetEmailIdentityCommand({ EmailIdentity: name }))
+    } catch (err: any) {
+      if (err.name === 'NotFoundException') continue
+      throw err
+    }
+    throw domainTaken(domain)
+  }
+}
+
+export async function addDomain(db: DB, config: Config, organizationId: string, name: string) {
+  const domainName = name.toLowerCase()
   const [existing] = await db
     .select()
     .from(domains)
-    .where(eq(domains.domain, domainName))
+    .where(inOrganization(domains, organizationId, eq(domains.domain, domainName)))
     .limit(1)
 
   if (existing) throw new ConflictError(`Domain '${domainName}' already exists`)
 
   const ses = getSesClient(config)
+  if (isMultiTenant(config)) await requireUnclaimedDomain(db, config, organizationId, ses, domainName)
+
   let dkimTokens: string[] = []
 
   try {
@@ -88,6 +128,7 @@ export async function addDomain(db: DB, config: Config, domainName: string) {
     dkimTokens = response.DkimAttributes?.Tokens ?? []
   } catch (err: any) {
     if (err.name === 'AlreadyExistsException') {
+      if (isMultiTenant(config) && organizationId !== DEFAULT_ORGANIZATION_ID) throw domainTaken(domainName)
       const existing = await ses.send(
         new GetEmailIdentityCommand({ EmailIdentity: domainName }),
       )
@@ -101,6 +142,7 @@ export async function addDomain(db: DB, config: Config, domainName: string) {
   const id = generateId('domain')
 
   await db.insert(domains).values({
+    organizationId: organizationId,
     id,
     domain: domainName,
     region: config.aws.region,
@@ -111,8 +153,8 @@ export async function addDomain(db: DB, config: Config, domainName: string) {
   return { id, domain: domainName, verificationStatus: 'pending', records }
 }
 
-export async function verifyDomain(db: DB, config: Config, id: string) {
-  const [dom] = await db.select().from(domains).where(eq(domains.id, id)).limit(1)
+export async function verifyDomain(db: DB, config: Config, organizationId: string, id: string) {
+  const [dom] = await db.select().from(domains).where(inOrganization(domains, organizationId, eq(domains.id, id))).limit(1)
   if (!dom) throw new NotFoundError('Domain', id)
 
   const ses = getSesClient(config)
@@ -136,7 +178,7 @@ export async function verifyDomain(db: DB, config: Config, id: string) {
       verificationStatus: verificationStatus as 'pending' | 'verified' | 'failed',
       records: updatedRecords,
     })
-    .where(eq(domains.id, id))
+    .where(inOrganization(domains, organizationId, eq(domains.id, id)))
 
   if (dkimVerified && dom.verificationStatus !== 'verified') {
     try {
@@ -154,12 +196,12 @@ export async function verifyDomain(db: DB, config: Config, id: string) {
   return { ...dom, verificationStatus, records: updatedRecords }
 }
 
-export async function listDomains(db: DB) {
-  return db.select().from(domains)
+export async function listDomains(db: DB, organizationId: string) {
+  return db.select().from(domains).where(inOrganization(domains, organizationId))
 }
 
-export async function deleteDomain(db: DB, config: Config, id: string) {
-  const [dom] = await db.select().from(domains).where(eq(domains.id, id)).limit(1)
+export async function deleteDomain(db: DB, config: Config, organizationId: string, id: string) {
+  const [dom] = await db.select().from(domains).where(inOrganization(domains, organizationId, eq(domains.id, id))).limit(1)
   if (!dom) throw new NotFoundError('Domain', id)
 
   const ses = getSesClient(config)
@@ -169,6 +211,6 @@ export async function deleteDomain(db: DB, config: Config, id: string) {
     // Domain may not exist in SES anymore
   }
 
-  await db.delete(domains).where(eq(domains.id, id))
+  await db.delete(domains).where(inOrganization(domains, organizationId, eq(domains.id, id)))
   return { id, deleted: true }
 }

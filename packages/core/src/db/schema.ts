@@ -2,7 +2,15 @@ import {
   sqliteTable,
   text,
   integer,
+  index,
+  uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
+
+/**
+ * The organization every server starts with. The migration creates it, data from before organizations existed
+ * belongs to it, and it is the only one unless PIGEONS_PLATFORM_KEY is set.
+ */
+export const DEFAULT_ORGANIZATION_ID = 'org_default'
 
 /** What SES found when it checked an inbound message. Values are SES verdicts such as PASS, FAIL and GRAY. */
 export interface MessageAuthentication {
@@ -27,8 +35,62 @@ function timestamps() {
   }
 }
 
+/**
+ * The owner of a row. Required, with no default in code: an insert that forgets it fails to compile, and fails
+ * in the database too. Read, change and delete rows through `inOrganization` (db/scope.ts).
+ */
+function owner() {
+  return { organizationId: text('organization_id').notNull() }
+}
+
+export const organizations = sqliteTable('organizations', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** The caller's own id for this organization */
+  externalId: text('external_id').unique(),
+  status: text('status', {
+    enum: ['active', 'suspended'],
+  })
+    .notNull()
+    .default('active'),
+  /** Domain for the mailboxes of agents created without an address */
+  defaultDomain: text('default_domain'),
+  /** Sender for email that does not name one. Falls back to PIGEONS_FROM_EMAIL */
+  fromEmail: text('from_email'),
+  metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
+  ...timestamps(),
+})
+
+export const agents = sqliteTable(
+  'agents',
+  {
+    id: text('id').primaryKey(),
+    ...owner(),
+    handle: text('handle').notNull(),
+    name: text('name').notNull(),
+    description: text('description'),
+    labels: text('labels', { mode: 'json' }).$type<string[]>(),
+    metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
+    status: text('status', {
+      enum: ['active', 'paused'],
+    })
+      .notNull()
+      .default('active'),
+    ...timestamps(),
+  },
+  (table) => [uniqueIndex('agents_organization_handle_unique').on(table.organizationId, table.handle)],
+)
+
 export const apiKeys = sqliteTable('api_keys', {
   id: text('id').primaryKey(),
+  ...owner(),
+  /** `admin` keys act on the organization within their scopes, `agent` keys act as one agent */
+  kind: text('kind', {
+    enum: ['admin', 'agent'],
+  })
+    .notNull()
+    .default('admin'),
+  agentId: text('agent_id'),
   name: text('name').notNull(),
   prefix: text('prefix').notNull(),
   hash: text('hash').notNull(),
@@ -40,6 +102,7 @@ export const apiKeys = sqliteTable('api_keys', {
 
 export const emails = sqliteTable('emails', {
   id: text('id').primaryKey(),
+  ...owner(),
   from: text('from').notNull(),
   to: text('to', { mode: 'json' }).notNull().$type<string[]>(),
   cc: text('cc', { mode: 'json' }).$type<string[]>(),
@@ -66,10 +129,11 @@ export const emails = sqliteTable('emails', {
   idempotencyKey: text('idempotency_key'),
   scheduledAt: text('scheduled_at'),
   ...timestamps(),
-})
+}, (table) => [index('emails_organization_created_idx').on(table.organizationId, table.createdAt)])
 
 export const domains = sqliteTable('domains', {
   id: text('id').primaryKey(),
+  ...owner(),
   domain: text('domain').notNull().unique(),
   verificationStatus: text('verification_status', {
     enum: ['pending', 'verified', 'failed'],
@@ -99,6 +163,7 @@ export const domains = sqliteTable('domains', {
 
 export const jobs = sqliteTable('jobs', {
   id: text('id').primaryKey(),
+  ...owner(),
   type: text('type').notNull(),
   payload: text('payload', { mode: 'json' }).notNull().$type<Record<string, unknown>>(),
   status: text('status', {
@@ -119,18 +184,20 @@ export const jobs = sqliteTable('jobs', {
 
 export const templates = sqliteTable('templates', {
   id: text('id').primaryKey(),
-  slug: text('slug').notNull().unique(),
+  ...owner(),
+  slug: text('slug').notNull(),
   name: text('name').notNull(),
   subject: text('subject').notNull(),
   body: text('body').notNull(),
   sampleData: text('sample_data', { mode: 'json' }).$type<Record<string, unknown>>(),
   version: integer('version').notNull().default(1),
   ...timestamps(),
-})
+}, (table) => [uniqueIndex('templates_organization_slug_unique').on(table.organizationId, table.slug)])
 
 export const contacts = sqliteTable('contacts', {
   id: text('id').primaryKey(),
-  email: text('email').notNull().unique(),
+  ...owner(),
+  email: text('email').notNull(),
   firstName: text('first_name'),
   lastName: text('last_name'),
   tags: text('tags', { mode: 'json' }).$type<string[]>(),
@@ -144,10 +211,11 @@ export const contacts = sqliteTable('contacts', {
   complainedAt: text('complained_at'),
   unsubscribeToken: text('unsubscribe_token').unique(),
   ...timestamps(),
-})
+}, (table) => [uniqueIndex('contacts_organization_email_unique').on(table.organizationId, table.email)])
 
 export const inboxes = sqliteTable('inboxes', {
   id: text('id').primaryKey(),
+  ...owner(),
   name: text('name').notNull(),
   emailAddress: text('email_address').notNull().unique(),
   description: text('description'),
@@ -162,11 +230,14 @@ export const inboxes = sqliteTable('inboxes', {
   labels: text('labels', { mode: 'json' }).$type<string[]>(),
   catchAll: integer('catch_all', { mode: 'boolean' }).notNull().default(false),
   apiKeyId: text('api_key_id'),
+  /** The agent this is the mailbox of. An agent has at most one */
+  agentId: text('agent_id').unique(),
   ...timestamps(),
 })
 
 export const threads = sqliteTable('threads', {
   id: text('id').primaryKey(),
+  ...owner(),
   inboxId: text('inbox_id').notNull(),
   subject: text('subject'),
   lastMessageAt: text('last_message_at')
@@ -187,6 +258,7 @@ export const threads = sqliteTable('threads', {
 
 export const inboxMessages = sqliteTable('inbox_messages', {
   id: text('id').primaryKey(),
+  ...owner(),
   inboxId: text('inbox_id').notNull(),
   direction: text('direction', {
     enum: ['inbound', 'outbound'],
@@ -221,6 +293,7 @@ export const inboxMessages = sqliteTable('inbox_messages', {
 
 export const webhooks = sqliteTable('webhooks', {
   id: text('id').primaryKey(),
+  ...owner(),
   url: text('url').notNull(),
   events: text('events', { mode: 'json' }).notNull().$type<string[]>(),
   secret: text('secret').notNull(),
@@ -236,6 +309,7 @@ export const webhooks = sqliteTable('webhooks', {
 
 export const webhookDeliveries = sqliteTable('webhook_deliveries', {
   id: text('id').primaryKey(),
+  ...owner(),
   webhookId: text('webhook_id').notNull(),
   eventType: text('event_type').notNull(),
   payload: text('payload', { mode: 'json' }).notNull().$type<Record<string, unknown>>(),
@@ -250,13 +324,15 @@ export const webhookDeliveries = sqliteTable('webhook_deliveries', {
 
 export const subscriptionTopics = sqliteTable('subscription_topics', {
   id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
+  ...owner(),
+  name: text('name').notNull(),
   description: text('description'),
   ...timestamps(),
-})
+}, (table) => [uniqueIndex('subscription_topics_organization_name_unique').on(table.organizationId, table.name)])
 
 export const campaigns = sqliteTable('campaigns', {
   id: text('id').primaryKey(),
+  ...owner(),
   name: text('name').notNull(),
   subject: text('subject'),
   topicId: text('topic_id'),
@@ -282,6 +358,7 @@ export const campaigns = sqliteTable('campaigns', {
 
 export const sequences = sqliteTable('sequences', {
   id: text('id').primaryKey(),
+  ...owner(),
   name: text('name').notNull(),
   trigger: text('trigger', { mode: 'json' }).$type<{ event: string; filter?: Record<string, unknown> }>(),
   status: text('status', {
@@ -298,6 +375,7 @@ export const sequences = sqliteTable('sequences', {
 
 export const sequenceSteps = sqliteTable('sequence_steps', {
   id: text('id').primaryKey(),
+  ...owner(),
   sequenceId: text('sequence_id').notNull(),
   position: integer('position').notNull(),
   type: text('type', {
@@ -318,6 +396,7 @@ export const sequenceSteps = sqliteTable('sequence_steps', {
 
 export const sequenceEnrollments = sqliteTable('sequence_enrollments', {
   id: text('id').primaryKey(),
+  ...owner(),
   sequenceId: text('sequence_id').notNull(),
   contactId: text('contact_id').notNull(),
   currentStepId: text('current_step_id'),
@@ -335,6 +414,7 @@ export const sequenceEnrollments = sqliteTable('sequence_enrollments', {
 
 export const idempotencyKeys = sqliteTable('idempotency_keys', {
   key: text('key').primaryKey(),
+  ...owner(),
   response: text('response', { mode: 'json' }).notNull().$type<unknown>(),
   requestHash: text('request_hash'),
   statusCode: integer('status_code').notNull(),

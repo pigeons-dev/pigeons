@@ -1,8 +1,13 @@
-import { eq, and, desc, lt, inArray } from 'drizzle-orm'
-import { inboxes, inboxMessages, threads } from '../db/schema.js'
+import { eq, desc, lt, inArray } from 'drizzle-orm'
+import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { handleForAddress } from './agent-service.js'
+import { requireOwnDomain } from './domain-policy.js'
+import { isUniqueViolation } from '../utils/db-errors.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
+import type { Config } from '../config.js'
 
 export interface CreateInboxInput {
   name: string
@@ -22,38 +27,64 @@ export interface UpdateInboxInput {
   autoReplyEnabled?: boolean
 }
 
-export async function createInbox(db: DB, input: CreateInboxInput) {
+/** Creates a mailbox and the agent it belongs to. */
+export async function createInbox(db: DB, config: Config, organizationId: string, input: CreateInboxInput) {
+  await requireOwnDomain(db, config, organizationId, input.emailAddress)
+
+  const taken = () => new ConflictError(`Inbox with address '${input.emailAddress}' already exists`)
   const [existing] = await db
-    .select()
+    .select({ id: inboxes.id })
     .from(inboxes)
+    // cross-organization: an address receives mail for one mailbox on the whole server
     .where(eq(inboxes.emailAddress, input.emailAddress))
     .limit(1)
-
-  if (existing) throw new ConflictError(`Inbox with address '${input.emailAddress}' already exists`)
+  if (existing) throw taken()
 
   const id = generateId('inbox')
-  await db.insert(inboxes).values({
-    id,
-    name: input.name,
-    emailAddress: input.emailAddress,
-    description: input.description ?? null,
-    webhookUrl: input.webhookUrl ?? null,
-    metadata: input.metadata ?? null,
-    labels: input.labels ?? null,
-  })
+  // Two inboxes created at the same moment can pick the same handle. The unique index refuses one, which tries again.
+  for (let attempt = 0; ; attempt++) {
+    const agentId = generateId('agent')
+    try {
+      await db.batch([
+        db.insert(agents).values({
+          id: agentId,
+          organizationId,
+          handle: await handleForAddress(db, organizationId, input.emailAddress),
+          name: input.name,
+          description: input.description ?? null,
+          labels: input.labels ?? null,
+        }),
+        db.insert(inboxes).values({
+          id,
+          organizationId,
+          agentId,
+          name: input.name,
+          emailAddress: input.emailAddress,
+          description: input.description ?? null,
+          webhookUrl: input.webhookUrl ?? null,
+          metadata: input.metadata ?? null,
+          labels: input.labels ?? null,
+        }),
+      ])
+      break
+    } catch (err) {
+      if (isUniqueViolation(err, 'inboxes.email_address')) throw taken()
+      if (!isUniqueViolation(err, 'agents.handle') || attempt >= 5) throw err
+    }
+  }
 
-  const [created] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
-  return created!
+  return getInbox(db, organizationId, id)
 }
 
-export async function getInbox(db: DB, id: string) {
-  const [inbox] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function getInbox(db: DB, organizationId: string, id: string) {
+  const [inbox] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!inbox) throw new NotFoundError('Inbox', id)
   return inbox
 }
 
 export async function listInboxes(
   db: DB,
+  organizationId: string,
   opts: { limit?: number; cursor?: string; status?: string; labels?: string[]; ids?: string[] } = {},
 ) {
   const limit = Math.min(opts.limit ?? 25, 100)
@@ -64,11 +95,10 @@ export async function listInboxes(
   if (opts.cursor) conditions.push(lt(inboxes.createdAt, opts.cursor))
   if (opts.status) conditions.push(eq(inboxes.status, opts.status as 'active' | 'paused' | 'archived'))
 
-  const where = conditions.length > 0 ? and(...conditions) : undefined
   let data = await db
     .select()
     .from(inboxes)
-    .where(where)
+    .where(inOrganization(inboxes, organizationId, ...conditions))
     .orderBy(desc(inboxes.createdAt))
     .limit(limit + 1)
 
@@ -86,8 +116,8 @@ export async function listInboxes(
   }
 }
 
-export async function updateInbox(db: DB, id: string, input: UpdateInboxInput) {
-  const [existing] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function updateInbox(db: DB, organizationId: string, id: string, input: UpdateInboxInput) {
+  const [existing] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Inbox', id)
 
   const updates: Record<string, unknown> = {}
@@ -98,69 +128,70 @@ export async function updateInbox(db: DB, id: string, input: UpdateInboxInput) {
   if (input.labels !== undefined) updates.labels = input.labels
   if (input.autoReplyEnabled !== undefined) updates.autoReplyEnabled = input.autoReplyEnabled
 
-  await db.update(inboxes).set(updates).where(eq(inboxes.id, id))
+  await db.update(inboxes).set(updates).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
 
-  const [updated] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+  const [updated] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   return updated!
 }
 
-export async function deleteInbox(db: DB, id: string) {
-  const [existing] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function deleteInbox(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Inbox', id)
 
   await db
     .update(inboxes)
-    .set({ status: 'archived' as const })
-    .where(eq(inboxes.id, id))
+    .set({ status: 'archived' as const, catchAll: false, agentId: null })
+    .where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
 
   return { id, deleted: true }
 }
 
-export async function pauseInbox(db: DB, id: string) {
-  const [existing] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function pauseInbox(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Inbox', id)
   if (existing.status === 'archived') throw new ValidationError('Cannot pause an archived inbox')
 
   await db
     .update(inboxes)
     .set({ status: 'paused' as const })
-    .where(eq(inboxes.id, id))
+    .where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
 
-  const [updated] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+  const [updated] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   return updated!
 }
 
-export async function resumeInbox(db: DB, id: string) {
-  const [existing] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function resumeInbox(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Inbox', id)
   if (existing.status !== 'paused') throw new ValidationError('Inbox is not paused')
 
   await db
     .update(inboxes)
     .set({ status: 'active' as const })
-    .where(eq(inboxes.id, id))
+    .where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
 
-  const [updated] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+  const [updated] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   return updated!
 }
 
-export async function setCatchAll(db: DB, id: string) {
-  const [existing] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+export async function setCatchAll(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Inbox', id)
 
-  await db.update(inboxes).set({ catchAll: false }).where(eq(inboxes.catchAll, true))
-  await db.update(inboxes).set({ catchAll: true }).where(eq(inboxes.id, id))
+  await db.update(inboxes).set({ catchAll: false }).where(inOrganization(inboxes, organizationId, eq(inboxes.catchAll, true)))
+  await db.update(inboxes).set({ catchAll: true }).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id)))
 
-  const [updated] = await db.select().from(inboxes).where(eq(inboxes.id, id)).limit(1)
+  const [updated] = await db.select().from(inboxes).where(inOrganization(inboxes, organizationId, eq(inboxes.id, id))).limit(1)
   return updated!
 }
 
 export async function listMessages(
   db: DB,
+  organizationId: string,
   inboxId: string,
   opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[] } = {},
 ) {
-  await getInbox(db, inboxId)
+  await getInbox(db, organizationId, inboxId)
 
   const limit = Math.min(opts.limit ?? 25, 100)
   const conditions = [eq(inboxMessages.inboxId, inboxId)]
@@ -172,7 +203,7 @@ export async function listMessages(
   let data = await db
     .select()
     .from(inboxMessages)
-    .where(and(...conditions))
+    .where(inOrganization(inboxMessages, organizationId, ...conditions))
     .orderBy(desc(inboxMessages.createdAt))
     .limit(limit + 1)
 
@@ -190,13 +221,13 @@ export async function listMessages(
   }
 }
 
-export async function getMessage(db: DB, inboxId: string, messageId: string) {
-  await getInbox(db, inboxId)
+export async function getMessage(db: DB, organizationId: string, inboxId: string, messageId: string) {
+  await getInbox(db, organizationId, inboxId)
 
   const [message] = await db
     .select()
     .from(inboxMessages)
-    .where(and(eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, messageId)))
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.id, messageId)))
     .limit(1)
 
   if (!message) throw new NotFoundError('Message', messageId)
@@ -205,10 +236,11 @@ export async function getMessage(db: DB, inboxId: string, messageId: string) {
 
 export async function listThreads(
   db: DB,
+  organizationId: string,
   inboxId: string,
   opts: { limit?: number; cursor?: string; status?: string } = {},
 ) {
-  await getInbox(db, inboxId)
+  await getInbox(db, organizationId, inboxId)
 
   const limit = Math.min(opts.limit ?? 25, 100)
   const conditions = [eq(threads.inboxId, inboxId)]
@@ -219,7 +251,7 @@ export async function listThreads(
   const data = await db
     .select()
     .from(threads)
-    .where(and(...conditions))
+    .where(inOrganization(threads, organizationId, ...conditions))
     .orderBy(desc(threads.lastMessageAt))
     .limit(limit + 1)
 
@@ -233,13 +265,13 @@ export async function listThreads(
   }
 }
 
-export async function getThread(db: DB, inboxId: string, threadId: string) {
-  await getInbox(db, inboxId)
+export async function getThread(db: DB, organizationId: string, inboxId: string, threadId: string) {
+  await getInbox(db, organizationId, inboxId)
 
   const [thread] = await db
     .select()
     .from(threads)
-    .where(and(eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
+    .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
     .limit(1)
 
   if (!thread) throw new NotFoundError('Thread', threadId)
@@ -247,7 +279,7 @@ export async function getThread(db: DB, inboxId: string, threadId: string) {
   const messages = await db
     .select()
     .from(inboxMessages)
-    .where(and(eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.threadId, threadId)))
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.threadId, threadId)))
     .orderBy(inboxMessages.createdAt)
 
   return { ...thread, messages }
@@ -255,16 +287,17 @@ export async function getThread(db: DB, inboxId: string, threadId: string) {
 
 export async function updateThread(
   db: DB,
+  organizationId: string,
   inboxId: string,
   threadId: string,
   input: { status?: string; metadata?: Record<string, unknown> },
 ) {
-  await getInbox(db, inboxId)
+  await getInbox(db, organizationId, inboxId)
 
   const [existing] = await db
     .select()
     .from(threads)
-    .where(and(eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
+    .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
     .limit(1)
 
   if (!existing) throw new NotFoundError('Thread', threadId)
@@ -273,8 +306,8 @@ export async function updateThread(
   if (input.status !== undefined) updates.status = input.status
   if (input.metadata !== undefined) updates.metadata = input.metadata
 
-  await db.update(threads).set(updates).where(eq(threads.id, threadId))
+  await db.update(threads).set(updates).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
 
-  const [updated] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1)
+  const [updated] = await db.select().from(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId))).limit(1)
   return updated!
 }

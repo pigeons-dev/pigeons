@@ -23,8 +23,8 @@ export class AuthError extends AppError {
 }
 
 export class ForbiddenError extends AppError {
-  constructor(message: string = 'This API key is not allowed to do that') {
-    super('permission_error', message, 'forbidden', 403)
+  constructor(message: string = 'This API key is not allowed to do that', code: string = 'forbidden') {
+    super('permission_error', message, code, 403)
   }
 }
 
@@ -41,7 +41,14 @@ export class RateLimitError extends AppError {
 }
 
 export class ConflictError extends AppError {
-  constructor(message: string) {
-    super('conflict', message, 'conflict', 409)
+  constructor(message: string, code: string = 'conflict') {
+    super('conflict', message, code, 409)
+  }
+}
+
+/** The request is well formed, but the current state does not allow it. */
+export class UnprocessableError extends AppError {
+  constructor(message: string, code: string) {
+    super('validation_error', message, code, 422)
   }
 }

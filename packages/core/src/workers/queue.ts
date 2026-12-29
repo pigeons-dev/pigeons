@@ -1,5 +1,6 @@
-import { eq, and, lte } from 'drizzle-orm'
-import { jobs } from '../db/schema.js'
+import { eq, and, lte, notInArray } from 'drizzle-orm'
+import { jobs, organizations } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { handleSendEmail } from './handlers/send-email.js'
 import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
 import { handleSendCampaign } from './handlers/send-campaign.js'
@@ -32,21 +33,32 @@ export function createWorker(db: DB, config: Config) {
       const pending = await db
         .select()
         .from(jobs)
-        .where(and(eq(jobs.status, 'pending'), lte(jobs.runAt, now)))
+        // cross-organization: one worker runs every organization's jobs. A suspended organization's jobs wait
+        // until it is active again.
+        .where(
+          and(
+            eq(jobs.status, 'pending'),
+            lte(jobs.runAt, now),
+            notInArray(
+              jobs.organizationId,
+              db.select({ id: organizations.id }).from(organizations).where(eq(organizations.status, 'suspended')),
+            ),
+          ),
+        )
         .limit(10)
 
       for (const job of pending) {
         await db
           .update(jobs)
           .set({ status: 'running', startedAt: new Date().toISOString(), attempts: job.attempts + 1 })
-          .where(and(eq(jobs.id, job.id), eq(jobs.status, 'pending')))
+          .where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id), eq(jobs.status, 'pending')))
 
         const handler = handlers[job.type]
         if (!handler) {
           await db
             .update(jobs)
             .set({ status: 'dead', lastError: `Unknown job type: ${job.type}`, completedAt: new Date().toISOString() })
-            .where(eq(jobs.id, job.id))
+            .where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id)))
           continue
         }
 
@@ -55,7 +67,7 @@ export function createWorker(db: DB, config: Config) {
           await db
             .update(jobs)
             .set({ status: 'completed', completedAt: new Date().toISOString() })
-            .where(eq(jobs.id, job.id))
+            .where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id)))
         } catch (err) {
           const error = err instanceof Error ? err.message : String(err)
           const nextAttempt = job.attempts + 1
@@ -64,14 +76,14 @@ export function createWorker(db: DB, config: Config) {
             await db
               .update(jobs)
               .set({ status: 'dead', lastError: error, completedAt: new Date().toISOString() })
-              .where(eq(jobs.id, job.id))
+              .where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id)))
           } else {
             const backoffMs = Math.min(60_000 * Math.pow(2, nextAttempt - 1), 900_000)
             const retryAt = new Date(Date.now() + backoffMs).toISOString()
             await db
               .update(jobs)
               .set({ status: 'pending', lastError: error, runAt: retryAt })
-              .where(eq(jobs.id, job.id))
+              .where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id)))
           }
         }
       }

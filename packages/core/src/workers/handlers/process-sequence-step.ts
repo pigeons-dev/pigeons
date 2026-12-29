@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import {
   sequenceEnrollments,
   sequenceSteps,
@@ -8,6 +8,8 @@ import {
   templates,
   jobs,
 } from '../../db/schema.js'
+import { inOrganization } from '../../db/scope.js'
+import { resolveSender } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
@@ -41,15 +43,17 @@ export async function handleProcessSequenceStep(
   const [enrollment] = await db
     .select()
     .from(sequenceEnrollments)
+    // cross-organization: the job names the enrollment, and everything after this stays in its organization
     .where(eq(sequenceEnrollments.id, enrollmentId))
     .limit(1)
 
   if (!enrollment || enrollment.status !== 'active') return
+  const { organizationId } = enrollment
 
   const [sequence] = await db
     .select()
     .from(sequences)
-    .where(eq(sequences.id, enrollment.sequenceId))
+    .where(inOrganization(sequences, organizationId, eq(sequences.id, enrollment.sequenceId)))
     .limit(1)
 
   if (!sequence || sequence.status !== 'active') return
@@ -57,37 +61,37 @@ export async function handleProcessSequenceStep(
   const [step] = await db
     .select()
     .from(sequenceSteps)
-    .where(eq(sequenceSteps.id, stepId))
+    .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, stepId)))
     .limit(1)
 
   if (!step) {
-    await db.update(sequenceEnrollments).set({ status: 'failed' }).where(eq(sequenceEnrollments.id, enrollmentId))
+    await db.update(sequenceEnrollments).set({ status: 'failed' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
     return
   }
 
   const [contact] = await db
     .select()
     .from(contacts)
-    .where(eq(contacts.id, enrollment.contactId))
+    .where(inOrganization(contacts, organizationId, eq(contacts.id, enrollment.contactId)))
     .limit(1)
 
   if (!contact || contact.unsubscribed || contact.bounced || contact.complained) {
-    await db.update(sequenceEnrollments).set({ status: 'exited' }).where(eq(sequenceEnrollments.id, enrollmentId))
+    await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
     const seqStats = sequence.stats
     await db.update(sequences).set({
       stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
-    }).where(eq(sequences.id, sequence.id))
+    }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
     return
   }
 
   if (step.topicId) {
     const unsubs = (contact.unsubscribedTopics ?? []) as string[]
     if (unsubs.includes(step.topicId)) {
-      await db.update(sequenceEnrollments).set({ status: 'exited' }).where(eq(sequenceEnrollments.id, enrollmentId))
+      await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
       const seqStats = sequence.stats
       await db.update(sequences).set({
         stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
-      }).where(eq(sequences.id, sequence.id))
+      }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
       return
     }
   }
@@ -97,7 +101,7 @@ export async function handleProcessSequenceStep(
 
     let template: { subject: string; body: string } | undefined
     if (step.templateId) {
-      ;[template] = await db.select().from(templates).where(eq(templates.id, step.templateId)).limit(1)
+      ;[template] = await db.select().from(templates).where(inOrganization(templates, organizationId, eq(templates.id, step.templateId))).limit(1)
     }
 
     // The contact's own unsubscribe link and fields (firstName and so on) are available in the template
@@ -109,6 +113,7 @@ export async function handleProcessSequenceStep(
       unsubscribeLink,
     )
 
+    const from = await resolveSender(db, config, organizationId)
     const emailId = generateId('email')
     const trackOpens = config.openTracking
     let htmlToSend = html
@@ -117,8 +122,9 @@ export async function handleProcessSequenceStep(
     }
 
     await db.insert(emails).values({
+      organizationId,
       id: emailId,
-      from: config.fromEmail,
+      from,
       to: [contact.email],
       subject,
       html,
@@ -129,20 +135,20 @@ export async function handleProcessSequenceStep(
 
     try {
       const result = await sendEmail(config, {
-        from: config.fromEmail,
+        from,
         to: [contact.email],
         subject,
         html: htmlToSend,
-        headers: unsubscribeHeaders(unsubscribeLink, config.fromEmail, step.topicId),
+        headers: unsubscribeHeaders(unsubscribeLink, from, step.topicId),
       })
-      await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(eq(emails.id, emailId))
+      await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
 
       const stepStats = step.stats
       await db.update(sequenceSteps).set({
         stats: { ...stepStats, sent: stepStats.sent + 1 },
-      }).where(eq(sequenceSteps.id, step.id))
+      }).where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, step.id)))
     } catch {
-      await db.update(emails).set({ status: 'failed' }).where(eq(emails.id, emailId))
+      await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
     }
   }
 
@@ -158,11 +164,11 @@ export async function handleProcessSequenceStep(
         return (contact.properties ?? {})[key] === val
       })
       if (!match) {
-        await db.update(sequenceEnrollments).set({ status: 'exited' }).where(eq(sequenceEnrollments.id, enrollmentId))
+        await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
         const seqStats = sequence.stats
         await db.update(sequences).set({
           stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
-        }).where(eq(sequences.id, sequence.id))
+        }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
         return
       }
     }
@@ -171,7 +177,7 @@ export async function handleProcessSequenceStep(
   const allSteps = await db
     .select()
     .from(sequenceSteps)
-    .where(eq(sequenceSteps.sequenceId, sequence.id))
+    .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.sequenceId, sequence.id)))
     .orderBy(sequenceSteps.position)
 
   const currentIdx = allSteps.findIndex((s) => s.id === step.id)
@@ -181,22 +187,23 @@ export async function handleProcessSequenceStep(
     await db.update(sequenceEnrollments).set({
       status: 'completed',
       completedAt: new Date().toISOString(),
-    }).where(eq(sequenceEnrollments.id, enrollmentId))
+    }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
 
     const seqStats = sequence.stats
     await db.update(sequences).set({
       stats: { ...seqStats, active: seqStats.active - 1, completed: seqStats.completed + 1 },
-    }).where(eq(sequences.id, sequence.id))
+    }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
     return
   }
 
-  await db.update(sequenceEnrollments).set({ currentStepId: nextStep.id }).where(eq(sequenceEnrollments.id, enrollmentId))
+  await db.update(sequenceEnrollments).set({ currentStepId: nextStep.id }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
 
   const delay = step.type === 'delay' && step.delayDuration
     ? parseDuration(step.delayDuration)
     : 0
 
   await db.insert(jobs).values({
+    organizationId,
     id: generateId('job'),
     type: 'process_sequence_step',
     payload: { enrollmentId, stepId: nextStep.id },

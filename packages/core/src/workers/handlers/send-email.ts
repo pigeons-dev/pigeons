@@ -1,5 +1,7 @@
 import { eq, inArray } from 'drizzle-orm'
 import { emails, contacts } from '../../db/schema.js'
+import { inOrganization } from '../../db/scope.js'
+import { requireOwnDomain } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import type { DB } from '../../db/index.js'
@@ -13,18 +15,23 @@ export async function handleSendEmail(
   const emailId = payload.emailId as string
   if (!emailId) throw new Error('Missing emailId in job payload')
 
+  // cross-organization: the job names the email, and everything after this stays in its organization
   const [email] = await db.select().from(emails).where(eq(emails.id, emailId)).limit(1)
 
   if (!email) throw new Error(`Email ${emailId} not found`)
   if (email.status !== 'queued' && email.status !== 'sending') {
     return
   }
+  const { organizationId } = email
+
+  // The domain may have been removed since the email was queued
+  await requireOwnDomain(db, config, organizationId, email.from)
 
   const recipients = email.to as string[]
   const knownContacts = await db
     .select({ email: contacts.email, unsubscribed: contacts.unsubscribed })
     .from(contacts)
-    .where(inArray(contacts.email, recipients))
+    .where(inOrganization(contacts, organizationId, inArray(contacts.email, recipients)))
 
   const unsubEmails = new Set(
     knownContacts.filter((c) => c.unsubscribed).map((c) => c.email),
@@ -32,11 +39,11 @@ export async function handleSendEmail(
   const filteredTo = recipients.filter((e) => !unsubEmails.has(e))
 
   if (filteredTo.length === 0) {
-    await db.update(emails).set({ status: 'failed' }).where(eq(emails.id, emailId))
+    await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
     return
   }
 
-  await db.update(emails).set({ status: 'sending' }).where(eq(emails.id, emailId))
+  await db.update(emails).set({ status: 'sending' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
 
   const headers: Record<string, string> = {
     ...((email.headers as Record<string, string>) ?? {}),
@@ -62,5 +69,5 @@ export async function handleSendEmail(
   await db
     .update(emails)
     .set({ status: 'sent', sesMessageId: result.messageId })
-    .where(eq(emails.id, emailId))
+    .where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
 }

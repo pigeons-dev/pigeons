@@ -7,6 +7,7 @@ import {
   deleteDomain,
 } from '../services/domain-service.js'
 import { getDomainStats } from '../services/stats-service.js'
+import { organizationOf } from '../middleware/context.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -29,16 +30,16 @@ export function createDomainRoutes(db: DB, config: Config): Router {
   router.post('/', async (req, res, next) => {
     try {
       const body = addDomainSchema.parse(req.body)
-      const result = await addDomain(db, config, body.domain)
+      const result = await addDomain(db, config, organizationOf(req), body.domain)
       res.status(201).json(result)
     } catch (err) {
       next(err)
     }
   })
 
-  router.get('/', async (_req, res, next) => {
+  router.get('/', async (req, res, next) => {
     try {
-      const data = await listDomains(db)
+      const data = await listDomains(db, organizationOf(req))
       res.json({ data })
     } catch (err) {
       next(err)
@@ -47,7 +48,7 @@ export function createDomainRoutes(db: DB, config: Config): Router {
 
   router.get('/:id/stats', async (req, res, next) => {
     try {
-      const stats = await getDomainStats(db, req.params.id)
+      const stats = await getDomainStats(db, organizationOf(req), req.params.id)
       res.json(stats)
     } catch (err) {
       next(err)
@@ -56,7 +57,7 @@ export function createDomainRoutes(db: DB, config: Config): Router {
 
   router.get('/:id/verify', async (req, res, next) => {
     try {
-      const result = await verifyDomain(db, config, req.params.id)
+      const result = await verifyDomain(db, config, organizationOf(req), req.params.id)
       res.json(result)
     } catch (err) {
       next(err)
@@ -65,7 +66,7 @@ export function createDomainRoutes(db: DB, config: Config): Router {
 
   router.delete('/:id', async (req, res, next) => {
     try {
-      const result = await deleteDomain(db, config, req.params.id)
+      const result = await deleteDomain(db, config, organizationOf(req), req.params.id)
       res.json(result)
     } catch (err) {
       next(err)

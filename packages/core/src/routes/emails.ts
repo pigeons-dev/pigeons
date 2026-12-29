@@ -1,10 +1,13 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, and, lt, gt, inArray } from 'drizzle-orm'
+import { eq, desc, lt } from 'drizzle-orm'
 import { emails, jobs, templates } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { renderTemplate, interpolateSubject } from '../services/template-renderer.js'
+import { resolveSender } from '../services/domain-policy.js'
 import { shouldTrackOpens } from '../services/open-tracking.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -43,7 +46,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         const [template] = await db
           .select()
           .from(templates)
-          .where(isId ? eq(templates.id, body.templateId) : eq(templates.slug, body.templateId))
+          .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, body.templateId) : eq(templates.slug, body.templateId)))
           .limit(1)
 
         if (!template) throw new NotFoundError('Template', body.templateId)
@@ -66,10 +69,11 @@ export function createEmailRoutes(db: DB, config: Config): Router {
 
       const to = Array.isArray(body.to) ? body.to : [body.to]
       const id = generateId('email')
-      const from = body.from ?? config.fromEmail
+      const from = await resolveSender(db, config, organizationOf(req), body.from)
       const trackOpens = shouldTrackOpens(body.trackOpens, config)
 
       await db.insert(emails).values({
+        organizationId: organizationOf(req),
         id,
         from,
         to,
@@ -90,6 +94,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
 
       const jobId = generateId('job')
       await db.insert(jobs).values({
+        organizationId: organizationOf(req),
         id: jobId,
         type: 'send_email',
         payload: { emailId: id },
@@ -117,7 +122,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       for (const item of items) {
         const to = Array.isArray(item.to) ? item.to : [item.to]
         const id = generateId('email')
-        const from = item.from ?? config.fromEmail
+        const from = await resolveSender(db, config, organizationOf(req), item.from)
 
         let subject = item.subject ?? ''
         let html = item.html ?? null
@@ -130,7 +135,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
           const [template] = await db
             .select()
             .from(templates)
-            .where(isId ? eq(templates.id, item.templateId) : eq(templates.slug, item.templateId))
+            .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, item.templateId) : eq(templates.slug, item.templateId)))
             .limit(1)
 
           if (!template) throw new NotFoundError('Template', item.templateId)
@@ -150,6 +155,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         const trackOpens = shouldTrackOpens(item.trackOpens, config)
 
         await db.insert(emails).values({
+          organizationId: organizationOf(req),
           id,
           from,
           to,
@@ -167,6 +173,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         })
 
         await db.insert(jobs).values({
+          organizationId: organizationOf(req),
           id: generateId('job'),
           type: 'send_email',
           payload: { emailId: id },
@@ -186,7 +193,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       const [email] = await db
         .select()
         .from(emails)
-        .where(eq(emails.id, req.params.id))
+        .where(inOrganization(emails, organizationOf(req), eq(emails.id, req.params.id)))
         .limit(1)
 
       if (!email) throw new NotFoundError('Email', req.params.id)
@@ -212,11 +219,10 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         conditions.push(eq(emails.status, status as any))
       }
 
-      const where = conditions.length > 0 ? and(...conditions) : undefined
       const data = await db
         .select()
         .from(emails)
-        .where(where)
+        .where(inOrganization(emails, organizationOf(req), ...conditions))
         .orderBy(desc(emails.createdAt))
         .limit(limit + 1)
 
@@ -238,7 +244,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       const [email] = await db
         .select()
         .from(emails)
-        .where(eq(emails.id, req.params.id))
+        .where(inOrganization(emails, organizationOf(req), eq(emails.id, req.params.id)))
         .limit(1)
 
       if (!email) throw new NotFoundError('Email', req.params.id)
@@ -246,7 +252,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         throw new ValidationError(`Cannot cancel email with status '${email.status}'`)
       }
 
-      await db.update(emails).set({ status: 'failed' }).where(eq(emails.id, email.id))
+      await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationOf(req), eq(emails.id, email.id)))
 
       res.json({ ...email, status: 'failed' })
     } catch (err) {

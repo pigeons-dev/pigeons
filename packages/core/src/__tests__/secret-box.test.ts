@@ -90,7 +90,7 @@ describe('webhook secrets in the database', () => {
 
   it('stores a new webhook secret encrypted and returns it once in plain text', async () => {
     configureEncryption({ encryptionKey: keyA })
-    const webhook = await createWebhook(db, { url: 'https://example.com/a', events: ['email.sent'] })
+    const webhook = await createWebhook(db, 'org_default', { url: 'https://example.com/a', events: ['email.sent'] })
 
     expect(webhook.secret).toMatch(/^whsec_/)
     const stored = await storedSecret(webhook.id)
@@ -99,7 +99,7 @@ describe('webhook secrets in the database', () => {
   })
 
   it('encrypts existing plain-text secrets at startup, and re-encrypts after a key change', async () => {
-    const plain = await createWebhook(db, { url: 'https://example.com/b', events: ['email.sent'] })
+    const plain = await createWebhook(db, 'org_default', { url: 'https://example.com/b', events: ['email.sent'] })
     expect(await storedSecret(plain.id)).toBe(plain.secret)
 
     configureEncryption({ encryptionKey: keyA })
@@ -118,7 +118,7 @@ describe('webhook secrets in the database', () => {
 
   it('reports secrets it cannot read instead of overwriting them', async () => {
     configureEncryption({ encryptionKey: keyA })
-    const webhook = await createWebhook(db, { url: 'https://example.com/c', events: ['email.sent'] })
+    const webhook = await createWebhook(db, 'org_default', { url: 'https://example.com/c', events: ['email.sent'] })
     const before = await storedSecret(webhook.id)
 
     configureEncryption({ encryptionKey: newKey() })

@@ -91,7 +91,7 @@ describe('scopes over the API', () => {
 
     const { full, prefix, hash } = generateApiKey()
     adminKey = full
-    await db.insert(schema.apiKeys).values({ id: generateId('apiKey'), name: 'Admin', prefix, hash, scopes: null })
+    await db.insert(schema.apiKeys).values({ organizationId: 'org_default', id: generateId('apiKey'), name: 'Admin', prefix, hash, scopes: null })
 
     const app = createApp(db, config)
     await new Promise<void>((resolve) => {

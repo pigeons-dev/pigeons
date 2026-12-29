@@ -1,5 +1,7 @@
 import { eq } from 'drizzle-orm'
-import { campaigns, contacts, emails, templates, jobs } from '../../db/schema.js'
+import { campaigns, contacts, emails, templates } from '../../db/schema.js'
+import { inOrganization } from '../../db/scope.js'
+import { resolveSender } from '../../services/domain-policy.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
@@ -19,14 +21,16 @@ export async function handleSendCampaign(
   const contactIds = payload.contactIds as string[]
   if (!campaignId) throw new Error('Missing campaignId in job payload')
 
+  // cross-organization: the job names the campaign, and everything after this stays in its organization
   const [campaign] = await db.select().from(campaigns).where(eq(campaigns.id, campaignId)).limit(1)
   if (!campaign) throw new Error(`Campaign ${campaignId} not found`)
 
   if (campaign.status === 'cancelled' || campaign.status === 'paused') return
+  const { organizationId } = campaign
 
   let template: { subject: string; body: string } | null = null
   if (campaign.templateId) {
-    const [tpl] = await db.select().from(templates).where(eq(templates.id, campaign.templateId)).limit(1)
+    const [tpl] = await db.select().from(templates).where(inOrganization(templates, organizationId, eq(templates.id, campaign.templateId))).limit(1)
     if (!tpl) throw new Error(`Template ${campaign.templateId} not found`)
     template = tpl
   }
@@ -36,18 +40,18 @@ export async function handleSendCampaign(
   if (template) await renderTemplate(template.body, data)
 
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
-  const fromEmail = campaign.fromEmail ?? config.fromEmail
+  const fromEmail = await resolveSender(db, config, organizationId, campaign.fromEmail)
   const from = campaign.fromName ? `${campaign.fromName} <${fromEmail}>` : fromEmail
   const stats = { ...campaign.stats }
 
   for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {
-    const [fresh] = await db.select().from(campaigns).where(eq(campaigns.id, campaignId)).limit(1)
+    const [fresh] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId))).limit(1)
     if (fresh?.status === 'cancelled' || fresh?.status === 'paused') return
 
     const batch = contactIds.slice(i, i + BATCH_SIZE)
     const batchContacts = await Promise.all(
       batch.map(async (id) => {
-        const [c] = await db.select().from(contacts).where(eq(contacts.id, id)).limit(1)
+        const [c] = await db.select().from(contacts).where(inOrganization(contacts, organizationId, eq(contacts.id, id))).limit(1)
         return c
       }),
     )
@@ -85,6 +89,7 @@ export async function handleSendCampaign(
         }
 
         await db.insert(emails).values({
+          organizationId,
           id: emailId,
           from: fromEmail,
           to: [contact.email],
@@ -103,14 +108,14 @@ export async function handleSendCampaign(
           headers: unsubscribeHeaders(unsubscribeLink, fromEmail, campaign.topicId),
         })
 
-        await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(eq(emails.id, emailId))
+        await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
         stats.sent++
       } catch {
-        await db.update(emails).set({ status: 'failed' }).where(eq(emails.id, emailId))
+        await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
         stats.failed++
       }
 
-      await db.update(campaigns).set({ stats }).where(eq(campaigns.id, campaignId))
+      await db.update(campaigns).set({ stats }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
     }
   }
 
@@ -118,5 +123,5 @@ export async function handleSendCampaign(
     status: 'sent',
     completedAt: new Date().toISOString(),
     stats,
-  }).where(eq(campaigns.id, campaignId))
+  }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
 }

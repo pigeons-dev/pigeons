@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import { eq, and, desc, lt } from 'drizzle-orm'
+import { eq, desc, lt } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError } from '../utils/errors.js'
 import { decryptSecret, encryptSecret } from '../utils/secret-box.js'
@@ -47,7 +48,10 @@ function secretContext(webhookId: string): string {
  */
 export async function encryptStoredWebhookSecrets(db: DB): Promise<{ updated: number; unreadable: number }> {
   const result = { updated: 0, unreadable: 0 }
-  const rows = await db.select({ id: webhooks.id, secret: webhooks.secret }).from(webhooks)
+  // cross-organization: the encryption key is the server's, so every stored secret is moved to it
+  const rows = await db
+    .select({ id: webhooks.id, organizationId: webhooks.organizationId, secret: webhooks.secret })
+    .from(webhooks)
   for (const row of rows) {
     try {
       const { value, stale } = decryptSecret(row.secret, secretContext(row.id))
@@ -55,7 +59,7 @@ export async function encryptStoredWebhookSecrets(db: DB): Promise<{ updated: nu
       await db
         .update(webhooks)
         .set({ secret: encryptSecret(value, secretContext(row.id)) })
-        .where(eq(webhooks.id, row.id))
+        .where(inOrganization(webhooks, row.organizationId, eq(webhooks.id, row.id)))
       result.updated++
     } catch {
       result.unreadable++
@@ -64,34 +68,35 @@ export async function encryptStoredWebhookSecrets(db: DB): Promise<{ updated: nu
   return result
 }
 
-export async function createWebhook(db: DB, input: CreateWebhookInput) {
+export async function createWebhook(db: DB, organizationId: string, input: CreateWebhookInput) {
   const id = generateId('webhook')
   const secret = input.secret ?? `whsec_${randomBytes(32).toString('base64')}`
 
   await db.insert(webhooks).values({
+    organizationId: organizationId,
     id,
     url: input.url,
     events: input.events,
     secret: encryptSecret(secret, secretContext(id)),
   })
 
-  const [created] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
+  const [created] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   return { ...created!, secret }
 }
 
 export async function listWebhooks(
   db: DB,
+  organizationId: string,
   opts: { limit?: number; cursor?: string } = {},
 ) {
   const limit = Math.min(opts.limit ?? 25, 100)
   const conditions = []
   if (opts.cursor) conditions.push(lt(webhooks.createdAt, opts.cursor))
 
-  const where = conditions.length > 0 ? and(...conditions) : undefined
   const data = await db
     .select()
     .from(webhooks)
-    .where(where)
+    .where(inOrganization(webhooks, organizationId, ...conditions))
     .orderBy(desc(webhooks.createdAt))
     .limit(limit + 1)
 
@@ -108,15 +113,15 @@ export async function listWebhooks(
   }
 }
 
-export async function getWebhook(db: DB, id: string) {
-  const [webhook] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
+export async function getWebhook(db: DB, organizationId: string, id: string) {
+  const [webhook] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   if (!webhook) throw new NotFoundError('Webhook', id)
   const { secret, ...rest } = webhook
   return rest
 }
 
-export async function updateWebhook(db: DB, id: string, input: UpdateWebhookInput) {
-  const [existing] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
+export async function updateWebhook(db: DB, organizationId: string, id: string, input: UpdateWebhookInput) {
+  const [existing] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Webhook', id)
 
   const updates: Record<string, unknown> = {}
@@ -124,18 +129,18 @@ export async function updateWebhook(db: DB, id: string, input: UpdateWebhookInpu
   if (input.events !== undefined) updates.events = input.events
   if (input.status !== undefined) updates.status = input.status
 
-  await db.update(webhooks).set(updates).where(eq(webhooks.id, id))
+  await db.update(webhooks).set(updates).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
 
-  const [updated] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
+  const [updated] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   const { secret, ...rest } = updated!
   return rest
 }
 
-export async function deleteWebhook(db: DB, id: string) {
-  const [existing] = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
+export async function deleteWebhook(db: DB, organizationId: string, id: string) {
+  const [existing] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id))).limit(1)
   if (!existing) throw new NotFoundError('Webhook', id)
 
-  await db.delete(webhooks).where(eq(webhooks.id, id))
+  await db.delete(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
   return { id, deleted: true }
 }
 
@@ -160,21 +165,24 @@ export function signStandardWebhook(id: string, timestamp: number, payload: stri
   return `v1,${signature}`
 }
 
+/** Tells the organization's webhooks that something happened. */
 export async function fireWebhooks(
   db: DB,
+  organizationId: string,
   eventType: string,
   payload: Record<string, unknown>,
 ) {
   const matchingWebhooks = await db
     .select()
     .from(webhooks)
-    .where(eq(webhooks.status, 'active'))
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.status, 'active')))
 
   const matching = matchingWebhooks.filter((w) => w.events.includes(eventType))
 
   for (const webhook of matching) {
     const deliveryId = generateId('webhookDelivery')
     await db.insert(webhookDeliveries).values({
+      organizationId: organizationId,
       id: deliveryId,
       webhookId: webhook.id,
       eventType,
@@ -183,6 +191,7 @@ export async function fireWebhooks(
 
     // Enqueue delivery job
     await db.insert(jobs).values({
+      organizationId: organizationId,
       id: generateId('job'),
       type: 'webhook.deliver',
       payload: { deliveryId, webhookId: webhook.id },
@@ -195,15 +204,17 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
   const [delivery] = await db
     .select()
     .from(webhookDeliveries)
+    // cross-organization: a job names the delivery, which says whose it is
     .where(eq(webhookDeliveries.id, deliveryId))
     .limit(1)
 
   if (!delivery) return
+  const { organizationId } = delivery
 
   const [webhook] = await db
     .select()
     .from(webhooks)
-    .where(eq(webhooks.id, delivery.webhookId))
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, delivery.webhookId)))
     .limit(1)
 
   if (!webhook || webhook.status !== 'active') return
@@ -218,8 +229,8 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         responseBody: 'Webhook URL failed SSRF validation',
         attempts: delivery.attempts + 1,
       })
-      .where(eq(webhookDeliveries.id, deliveryId))
-    await handleDeliveryFailure(db, webhook.id, deliveryId, delivery.attempts + 1)
+      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
+    await handleDeliveryFailure(db, organizationId, webhook.id, deliveryId, delivery.attempts + 1)
     return
   }
 
@@ -233,8 +244,8 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         responseBody: err instanceof Error ? err.message : 'Webhook secret could not be decrypted',
         attempts: delivery.attempts + 1,
       })
-      .where(eq(webhookDeliveries.id, deliveryId))
-    await handleDeliveryFailure(db, webhook.id, deliveryId, delivery.attempts + 1)
+      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
+    await handleDeliveryFailure(db, organizationId, webhook.id, deliveryId, delivery.attempts + 1)
     return
   }
 
@@ -264,15 +275,15 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         responseBody: (await response.text()).slice(0, 1000),
         attempts: delivery.attempts + 1,
       })
-      .where(eq(webhookDeliveries.id, deliveryId))
+      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
 
     if (response.ok) {
       await db
         .update(webhooks)
         .set({ lastTriggeredAt: new Date().toISOString(), failureCount: 0 })
-        .where(eq(webhooks.id, webhook.id))
+        .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhook.id)))
     } else {
-      await handleDeliveryFailure(db, webhook.id, deliveryId, delivery.attempts + 1)
+      await handleDeliveryFailure(db, organizationId, webhook.id, deliveryId, delivery.attempts + 1)
     }
   } catch (err) {
     await db
@@ -281,26 +292,27 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
         responseBody: err instanceof Error ? err.message : 'Unknown error',
         attempts: delivery.attempts + 1,
       })
-      .where(eq(webhookDeliveries.id, deliveryId))
+      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
 
-    await handleDeliveryFailure(db, webhook.id, deliveryId, delivery.attempts + 1)
+    await handleDeliveryFailure(db, organizationId, webhook.id, deliveryId, delivery.attempts + 1)
   }
 }
 
 async function handleDeliveryFailure(
   db: DB,
+  organizationId: string,
   webhookId: string,
   deliveryId: string,
   attempts: number,
 ) {
-  const [webhook] = await db.select().from(webhooks).where(eq(webhooks.id, webhookId)).limit(1)
+  const [webhook] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId))).limit(1)
   if (!webhook) return
 
   const newFailureCount = webhook.failureCount + 1
   await db
     .update(webhooks)
     .set({ failureCount: newFailureCount })
-    .where(eq(webhooks.id, webhookId))
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
 
   // Retry with exponential backoff: 1m, 5m, 15m (max 3 attempts)
   if (attempts < 3) {
@@ -311,9 +323,10 @@ async function handleDeliveryFailure(
     await db
       .update(webhookDeliveries)
       .set({ nextRetryAt })
-      .where(eq(webhookDeliveries.id, deliveryId))
+      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
 
     await db.insert(jobs).values({
+      organizationId: organizationId,
       id: generateId('job'),
       type: 'webhook.deliver',
       payload: { deliveryId, webhookId },
@@ -327,6 +340,6 @@ async function handleDeliveryFailure(
     await db
       .update(webhooks)
       .set({ status: 'disabled' as const })
-      .where(eq(webhooks.id, webhookId))
+      .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
   }
 }

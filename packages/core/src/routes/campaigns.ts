@@ -1,9 +1,12 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, and, lt } from 'drizzle-orm'
+import { eq, desc, lt } from 'drizzle-orm'
 import { campaigns, contacts, jobs } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { requireOwnDomain, resolveSender } from '../services/domain-policy.js'
 import { matchAudienceFilter } from '../services/audience-filter.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -38,9 +41,11 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
   router.post('/', async (req, res, next) => {
     try {
       const body = createCampaignSchema.parse(req.body)
+      if (body.fromEmail) await requireOwnDomain(db, config, organizationOf(req), body.fromEmail)
       const id = generateId('campaign')
 
       await db.insert(campaigns).values({
+        organizationId: organizationOf(req),
         id,
         name: body.name,
         subject: body.subject ?? null,
@@ -53,7 +58,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         scheduledAt: body.scheduledAt ?? null,
       })
 
-      const [created] = await db.select().from(campaigns).where(eq(campaigns.id, id)).limit(1)
+      const [created] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, id))).limit(1)
       res.status(201).json(created)
     } catch (err) {
       next(err)
@@ -70,11 +75,10 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (cursor) conditions.push(lt(campaigns.createdAt, cursor))
       if (status) conditions.push(eq(campaigns.status, status as any))
 
-      const where = conditions.length > 0 ? and(...conditions) : undefined
       const data = await db
         .select()
         .from(campaigns)
-        .where(where)
+        .where(inOrganization(campaigns, organizationOf(req), ...conditions))
         .orderBy(desc(campaigns.createdAt))
         .limit(limit + 1)
 
@@ -96,7 +100,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       const [campaign] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!campaign) throw new NotFoundError('Campaign', req.params.id)
@@ -109,11 +113,12 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
   router.patch('/:id', async (req, res, next) => {
     try {
       const body = updateCampaignSchema.parse(req.body)
+      if (body.fromEmail) await requireOwnDomain(db, config, organizationOf(req), body.fromEmail)
 
       const [existing] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Campaign', req.params.id)
@@ -132,9 +137,9 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (body.audienceFilter !== undefined) updates.audienceFilter = body.audienceFilter
       if (body.scheduledAt !== undefined) updates.scheduledAt = body.scheduledAt
 
-      await db.update(campaigns).set(updates).where(eq(campaigns.id, existing.id))
+      await db.update(campaigns).set(updates).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, existing.id)))
 
-      const [updated] = await db.select().from(campaigns).where(eq(campaigns.id, existing.id)).limit(1)
+      const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, existing.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -146,7 +151,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       const [campaign] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!campaign) throw new NotFoundError('Campaign', req.params.id)
@@ -156,8 +161,9 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (!campaign.templateId && !campaign.subject) {
         throw new ValidationError('Campaign must have a templateId or subject')
       }
+      await resolveSender(db, config, organizationOf(req), campaign.fromEmail)
 
-      const allContacts = await db.select().from(contacts)
+      const allContacts = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req)))
       const audience = campaign.audienceFilter
         ? allContacts.filter((c) => matchAudienceFilter(c, campaign.audienceFilter!))
         : allContacts
@@ -175,9 +181,10 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         scheduledAt: scheduledAt ?? null,
         startedAt: scheduledAt ? null : new Date().toISOString(),
         stats: { total: eligible.length, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, opened: 0 },
-      }).where(eq(campaigns.id, campaign.id))
+      }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
       await db.insert(jobs).values({
+        organizationId: organizationOf(req),
         id: generateId('job'),
         type: 'send_campaign',
         payload: {
@@ -187,7 +194,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         runAt: scheduledAt ?? new Date().toISOString(),
       })
 
-      const [updated] = await db.select().from(campaigns).where(eq(campaigns.id, campaign.id)).limit(1)
+      const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -199,7 +206,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       const [campaign] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!campaign) throw new NotFoundError('Campaign', req.params.id)
@@ -207,9 +214,9 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         throw new ValidationError(`Cannot cancel campaign with status '${campaign.status}'`)
       }
 
-      await db.update(campaigns).set({ status: 'cancelled' }).where(eq(campaigns.id, campaign.id))
+      await db.update(campaigns).set({ status: 'cancelled' }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
-      const [updated] = await db.select().from(campaigns).where(eq(campaigns.id, campaign.id)).limit(1)
+      const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -221,7 +228,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       const [campaign] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!campaign) throw new NotFoundError('Campaign', req.params.id)
@@ -229,9 +236,9 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         throw new ValidationError('Only sending campaigns can be paused')
       }
 
-      await db.update(campaigns).set({ status: 'paused' }).where(eq(campaigns.id, campaign.id))
+      await db.update(campaigns).set({ status: 'paused' }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
-      const [updated] = await db.select().from(campaigns).where(eq(campaigns.id, campaign.id)).limit(1)
+      const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -243,7 +250,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       const [campaign] = await db
         .select()
         .from(campaigns)
-        .where(eq(campaigns.id, req.params.id))
+        .where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, req.params.id)))
         .limit(1)
 
       if (!campaign) throw new NotFoundError('Campaign', req.params.id)
@@ -251,15 +258,16 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         throw new ValidationError('Only paused campaigns can be resumed')
       }
 
-      await db.update(campaigns).set({ status: 'sending' }).where(eq(campaigns.id, campaign.id))
+      await db.update(campaigns).set({ status: 'sending' }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
       await db.insert(jobs).values({
+        organizationId: organizationOf(req),
         id: generateId('job'),
         type: 'send_campaign',
         payload: { campaignId: campaign.id, contactIds: [] },
       })
 
-      const [updated] = await db.select().from(campaigns).where(eq(campaigns.id, campaign.id)).limit(1)
+      const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)

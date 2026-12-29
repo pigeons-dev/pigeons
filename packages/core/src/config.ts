@@ -18,6 +18,17 @@ const configSchema = z.object({
   apiKey: z
     .string()
     .regex(/^pgn_[A-Za-z0-9_-]{32,}$/, 'PIGEONS_API_KEY must be pgn_ followed by at least 32 letters, digits, - or _')
+    .refine((value) => !value.startsWith('pgn_plat_'), {
+      message: 'PIGEONS_API_KEY is an organization key. Set a pgn_plat_ key as PIGEONS_PLATFORM_KEY instead',
+    })
+    .optional(),
+  // Turns on multi-tenant mode: this key creates and manages organizations
+  platformKey: z
+    .string()
+    .regex(
+      /^pgn_plat_[A-Za-z0-9_-]{32,}$/,
+      'PIGEONS_PLATFORM_KEY must be pgn_plat_ followed by at least 32 letters, digits, - or _',
+    )
     .optional(),
   webhookSecret: z.string().optional(),
   encryptionKey: z
@@ -51,6 +62,7 @@ const configSchema = z.object({
     campaigns: z.number(),
     sequences: z.number(),
     topics: z.number(),
+    agents: z.number().optional(),
   }).optional(),
 })
 
@@ -67,6 +79,7 @@ export function loadConfig(): Config {
     },
     fromEmail: process.env.PIGEONS_FROM_EMAIL,
     apiKey: process.env.PIGEONS_API_KEY || undefined,
+    platformKey: process.env.PIGEONS_PLATFORM_KEY || undefined,
     webhookSecret: process.env.PIGEONS_WEBHOOK_SECRET,
     encryptionKey: process.env.PIGEONS_ENCRYPTION_KEY || undefined,
     previousEncryptionKeys: process.env.PIGEONS_PREVIOUS_ENCRYPTION_KEYS?.split(',')

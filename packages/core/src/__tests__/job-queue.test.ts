@@ -53,6 +53,7 @@ describe('handleSendEmail handler', () => {
   it('skips already-sent email without error', async () => {
     const id = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -70,6 +71,7 @@ describe('handleSendEmail handler', () => {
   it('skips delivered email without error', async () => {
     const id = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -87,6 +89,7 @@ describe('handleSendEmail handler', () => {
   it('skips failed email without error', async () => {
     const id = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -104,6 +107,7 @@ describe('handleSendEmail handler', () => {
   it('fails all-unsubscribed email and marks as failed', async () => {
     const contactId = generateId('contact')
     await db.insert(schema.contacts).values({
+      organizationId: 'org_default',
       id: contactId,
       email: 'unsub-test@example.com',
       unsubscribed: true,
@@ -112,6 +116,7 @@ describe('handleSendEmail handler', () => {
 
     const id = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id,
       from: 'test@example.com',
       to: ['unsub-test@example.com'],
@@ -135,6 +140,7 @@ describe('worker poll', () => {
   it('marks unknown job type as dead', async () => {
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'totally_unknown',
       payload: { data: 'test' },
@@ -155,6 +161,7 @@ describe('worker poll', () => {
   it('does not pick up future-dated jobs', async () => {
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'send_email',
       payload: { emailId: 'msg_test' },
@@ -175,6 +182,7 @@ describe('worker poll', () => {
   it('does not pick up already completed jobs', async () => {
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'send_email',
       payload: { emailId: 'msg_test' },
@@ -194,6 +202,7 @@ describe('worker poll', () => {
   it('retries failed handler with backoff until max attempts', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -204,6 +213,7 @@ describe('worker poll', () => {
 
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'send_email',
       payload: { emailId },
@@ -226,6 +236,7 @@ describe('worker poll', () => {
   it('increments attempts counter on processing', async () => {
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'totally_unknown',
       payload: {},
@@ -245,6 +256,7 @@ describe('worker poll', () => {
   it('sets completedAt timestamp on success', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -255,6 +267,7 @@ describe('worker poll', () => {
 
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'send_email',
       payload: { emailId },
@@ -280,6 +293,7 @@ describe('worker poll', () => {
 
     const jobId = generateId('job')
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'totally_unknown',
       payload: {},
@@ -302,6 +316,7 @@ describe('retry backoff', () => {
   it('sets retry runAt in the future after first failure', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -313,6 +328,7 @@ describe('retry backoff', () => {
     const jobId = generateId('job')
     const now = new Date()
     await db.insert(schema.jobs).values({
+      organizationId: 'org_default',
       id: jobId,
       type: 'send_email',
       payload: { emailId },

@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { eq } from 'drizzle-orm'
 import { emails, campaigns, sequenceSteps } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -48,6 +49,7 @@ export function createTrackingRoutes(db: DB, config: Config): Router {
       const [email] = await db
         .select()
         .from(emails)
+        // cross-organization: the pixel's address carries only the email id
         .where(eq(emails.id, emailId))
         .limit(1)
 
@@ -63,11 +65,11 @@ export function createTrackingRoutes(db: DB, config: Config): Router {
           lastOpenedAt: now,
           ...(isFirstOpen ? { firstOpenedAt: now } : {}),
         })
-        .where(eq(emails.id, email.id))
+        .where(inOrganization(emails, email.organizationId, eq(emails.id, email.id)))
 
       if (isFirstOpen) {
-        await updateCampaignOpenStats(db, email.tags as string[] | null)
-        await fireWebhooks(db, 'email.opened', {
+        await updateCampaignOpenStats(db, email.organizationId, email.tags as string[] | null)
+        await fireWebhooks(db, email.organizationId, 'email.opened', {
           email_id: email.id,
           opened_at: now,
         })
@@ -80,7 +82,7 @@ export function createTrackingRoutes(db: DB, config: Config): Router {
   return router
 }
 
-async function updateCampaignOpenStats(db: DB, tags: string[] | null) {
+async function updateCampaignOpenStats(db: DB, organizationId: string, tags: string[] | null) {
   if (!tags || tags.length < 2) return
 
   if (tags[0] === 'campaign') {
@@ -88,7 +90,7 @@ async function updateCampaignOpenStats(db: DB, tags: string[] | null) {
     const [campaign] = await db
       .select()
       .from(campaigns)
-      .where(eq(campaigns.id, campaignId))
+      .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
       .limit(1)
 
     if (campaign) {
@@ -97,7 +99,7 @@ async function updateCampaignOpenStats(db: DB, tags: string[] | null) {
       await db
         .update(campaigns)
         .set({ stats })
-        .where(eq(campaigns.id, campaignId))
+        .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
     }
   }
 
@@ -106,7 +108,7 @@ async function updateCampaignOpenStats(db: DB, tags: string[] | null) {
     const [step] = await db
       .select()
       .from(sequenceSteps)
-      .where(eq(sequenceSteps.id, stepId))
+      .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, stepId)))
       .limit(1)
 
     if (step) {
@@ -115,7 +117,7 @@ async function updateCampaignOpenStats(db: DB, tags: string[] | null) {
       await db
         .update(sequenceSteps)
         .set({ stats })
-        .where(eq(sequenceSteps.id, stepId))
+        .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, stepId)))
     }
   }
 }

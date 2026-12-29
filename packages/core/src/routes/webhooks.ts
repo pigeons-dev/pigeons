@@ -9,6 +9,7 @@ import {
 } from '../services/webhook-service.js'
 import { ValidationError } from '../utils/errors.js'
 import { validateWebhookUrl } from '../utils/url-validation.js'
+import { organizationOf } from '../middleware/context.js'
 import type { DB } from '../db/index.js'
 
 const VALID_WEBHOOK_EVENTS = [
@@ -58,7 +59,7 @@ export function createWebhookRoutes(db: DB): Router {
       const body = createWebhookSchema.parse(req.body)
       requireHttps(body.url)
       await validateWebhookUrl(body.url)
-      const result = await createWebhook(db, body)
+      const result = await createWebhook(db, organizationOf(req), body)
       res.status(201).json(result)
     } catch (err) {
       next(err)
@@ -67,7 +68,7 @@ export function createWebhookRoutes(db: DB): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      const result = await listWebhooks(db, {
+      const result = await listWebhooks(db, organizationOf(req), {
         limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
         cursor: req.query.cursor as string | undefined,
       })
@@ -79,7 +80,7 @@ export function createWebhookRoutes(db: DB): Router {
 
   router.get('/:id', async (req, res, next) => {
     try {
-      const result = await getWebhook(db, req.params.id)
+      const result = await getWebhook(db, organizationOf(req), req.params.id)
       res.json(result)
     } catch (err) {
       next(err)
@@ -93,7 +94,7 @@ export function createWebhookRoutes(db: DB): Router {
         requireHttps(body.url)
         await validateWebhookUrl(body.url)
       }
-      const result = await updateWebhook(db, req.params.id, body)
+      const result = await updateWebhook(db, organizationOf(req), req.params.id, body)
       res.json(result)
     } catch (err) {
       next(err)
@@ -102,7 +103,7 @@ export function createWebhookRoutes(db: DB): Router {
 
   router.delete('/:id', async (req, res, next) => {
     try {
-      const result = await deleteWebhook(db, req.params.id)
+      const result = await deleteWebhook(db, organizationOf(req), req.params.id)
       res.json(result)
     } catch (err) {
       next(err)

@@ -1,5 +1,6 @@
-import { sql, eq, and, gte, like } from 'drizzle-orm'
+import { eq, gte, like } from 'drizzle-orm'
 import { emails, domains } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { NotFoundError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 
@@ -59,6 +60,7 @@ function round(n: number): number {
 
 async function aggregateEmails(
   db: DB,
+  organizationId: string,
   since: string,
   domainPattern?: string,
 ): Promise<PeriodStats> {
@@ -74,7 +76,7 @@ async function aggregateEmails(
       openCount: emails.openCount,
     })
     .from(emails)
-    .where(and(...conditions))
+    .where(inOrganization(emails, organizationId, ...conditions))
 
   let sent = 0
   let delivered = 0
@@ -124,14 +126,14 @@ function computeWarmup(domainCreatedAt: string, last7dSent: number): WarmupGuida
   }
 }
 
-export async function getDomainStats(db: DB, domainId: string): Promise<DomainStatsResponse> {
-  const [dom] = await db.select().from(domains).where(eq(domains.id, domainId)).limit(1)
+export async function getDomainStats(db: DB, organizationId: string, domainId: string): Promise<DomainStatsResponse> {
+  const [dom] = await db.select().from(domains).where(inOrganization(domains, organizationId, eq(domains.id, domainId))).limit(1)
   if (!dom) throw new NotFoundError('Domain', domainId)
 
   const [last24h, last7d, last30d] = await Promise.all([
-    aggregateEmails(db, periodCutoff(1), dom.domain),
-    aggregateEmails(db, periodCutoff(7), dom.domain),
-    aggregateEmails(db, periodCutoff(30), dom.domain),
+    aggregateEmails(db, organizationId, periodCutoff(1), dom.domain),
+    aggregateEmails(db, organizationId, periodCutoff(7), dom.domain),
+    aggregateEmails(db, organizationId, periodCutoff(30), dom.domain),
   ])
 
   return {
@@ -144,18 +146,18 @@ export async function getDomainStats(db: DB, domainId: string): Promise<DomainSt
   }
 }
 
-export async function getGlobalStats(db: DB): Promise<GlobalStatsResponse> {
+export async function getGlobalStats(db: DB, organizationId: string): Promise<GlobalStatsResponse> {
   const [last24h, last7d, last30d] = await Promise.all([
-    aggregateEmails(db, periodCutoff(1)),
-    aggregateEmails(db, periodCutoff(7)),
-    aggregateEmails(db, periodCutoff(30)),
+    aggregateEmails(db, organizationId, periodCutoff(1)),
+    aggregateEmails(db, organizationId, periodCutoff(7)),
+    aggregateEmails(db, organizationId, periodCutoff(30)),
   ])
 
-  const allDomains = await db.select().from(domains)
+  const allDomains = await db.select().from(domains).where(inOrganization(domains, organizationId))
   const topDomains: GlobalStatsResponse['topDomains'] = []
 
   for (const dom of allDomains) {
-    const stats = await aggregateEmails(db, periodCutoff(30), dom.domain)
+    const stats = await aggregateEmails(db, organizationId, periodCutoff(30), dom.domain)
     topDomains.push({
       domain: dom.domain,
       sent: stats.sent,

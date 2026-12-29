@@ -109,11 +109,12 @@ describe('deliverWebhook headers', () => {
     const { port } = server.address() as AddressInfo
 
     try {
-      const wh = await createWebhook(db, { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
+      const wh = await createWebhook(db, 'org_default', { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
       expect(wh.secret).toMatch(/^whsec_[A-Za-z0-9+/]+=*$/)
 
       const deliveryId = generateId('webhookDelivery')
       await db.insert(schema.webhookDeliveries).values({
+        organizationId: 'org_default',
         id: deliveryId,
         webhookId: wh.id,
         eventType: 'email.sent',
@@ -138,6 +139,7 @@ describe('deliverWebhook with encrypted secrets', () => {
   async function deliverTo(webhookId: string) {
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId,
       eventType: 'email.sent',
@@ -163,7 +165,7 @@ describe('deliverWebhook with encrypted secrets', () => {
 
     try {
       configureEncryption({ encryptionKey: key })
-      const wh = await createWebhook(db, { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
+      const wh = await createWebhook(db, 'org_default', { url: `http://127.0.0.1:${port}/hook`, events: ['email.sent'] })
 
       await deliverTo(wh.id)
       expect(requests).toBe(1)
@@ -183,7 +185,7 @@ describe('deliverWebhook with encrypted secrets', () => {
 
 describe('webhook service CRUD', () => {
   it('createWebhook generates whsec_ secret when not provided', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://test.example.com/hook1',
       events: ['email.sent'],
     })
@@ -193,7 +195,7 @@ describe('webhook service CRUD', () => {
   })
 
   it('createWebhook uses provided secret', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://test.example.com/hook-custom',
       events: ['email.sent'],
       secret: 'my-custom-provided-secret',
@@ -202,53 +204,53 @@ describe('webhook service CRUD', () => {
   })
 
   it('listWebhooks strips secrets', async () => {
-    const result = await listWebhooks(db)
+    const result = await listWebhooks(db, 'org_default')
     result.data.forEach((w: any) => {
       expect(w.secret).toBeUndefined()
     })
   })
 
   it('getWebhook strips secret', async () => {
-    const created = await createWebhook(db, {
+    const created = await createWebhook(db, 'org_default', {
       url: 'https://test.example.com/get-test',
       events: ['email.delivered'],
     })
-    const fetched = await getWebhook(db, created.id)
+    const fetched = await getWebhook(db, 'org_default', created.id)
     expect((fetched as any).secret).toBeUndefined()
     expect(fetched.url).toBe('https://test.example.com/get-test')
   })
 
   it('getWebhook throws NotFoundError for missing ID', async () => {
-    await expect(getWebhook(db, 'whk_nonexistent')).rejects.toThrow()
+    await expect(getWebhook(db, 'org_default', 'whk_nonexistent')).rejects.toThrow()
   })
 
   it('updateWebhook throws NotFoundError for missing ID', async () => {
     await expect(
-      updateWebhook(db, 'whk_nonexistent', { url: 'https://new.example.com' }),
+      updateWebhook(db, 'org_default', 'whk_nonexistent', { url: 'https://new.example.com' }),
     ).rejects.toThrow()
   })
 
   it('deleteWebhook throws NotFoundError for missing ID', async () => {
-    await expect(deleteWebhook(db, 'whk_nonexistent')).rejects.toThrow()
+    await expect(deleteWebhook(db, 'org_default', 'whk_nonexistent')).rejects.toThrow()
   })
 
   it('deleteWebhook removes the record', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://test.example.com/delete-me',
       events: ['email.sent'],
     })
-    const result = await deleteWebhook(db, wh.id)
+    const result = await deleteWebhook(db, 'org_default', wh.id)
     expect(result.deleted).toBe(true)
 
-    await expect(getWebhook(db, wh.id)).rejects.toThrow()
+    await expect(getWebhook(db, 'org_default', wh.id)).rejects.toThrow()
   })
 
   it('updateWebhook can change status to disabled', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://test.example.com/disable-test',
       events: ['email.sent'],
     })
-    const updated = await updateWebhook(db, wh.id, { status: 'disabled' })
+    const updated = await updateWebhook(db, 'org_default', wh.id, { status: 'disabled' })
     expect(updated.status).toBe('disabled')
   })
 })
@@ -257,12 +259,12 @@ describe('webhook service CRUD', () => {
 
 describe('fireWebhooks', () => {
   it('creates delivery records and jobs for matching webhooks', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://fire-test.example.com/hook',
       events: ['email.sent', 'email.delivered'],
     })
 
-    await fireWebhooks(db, 'email.sent', { email_id: 'msg_test1' })
+    await fireWebhooks(db, 'org_default', 'email.sent', { email_id: 'msg_test1' })
 
     // Check delivery was created
     const deliveries = await db
@@ -284,7 +286,7 @@ describe('fireWebhooks', () => {
   })
 
   it('does not fire for events the webhook is not subscribed to', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://no-match.example.com/hook',
       events: ['email.bounced'],
     })
@@ -294,7 +296,7 @@ describe('fireWebhooks', () => {
       .from(schema.webhookDeliveries)
       .where(eq(schema.webhookDeliveries.webhookId, wh.id))
 
-    await fireWebhooks(db, 'email.sent', { email_id: 'msg_no_match' })
+    await fireWebhooks(db, 'org_default', 'email.sent', { email_id: 'msg_no_match' })
 
     const afterDeliveries = await db
       .select()
@@ -305,18 +307,18 @@ describe('fireWebhooks', () => {
   })
 
   it('does not fire for disabled webhooks', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://disabled-fire.example.com/hook',
       events: ['email.sent'],
     })
-    await updateWebhook(db, wh.id, { status: 'disabled' })
+    await updateWebhook(db, 'org_default', wh.id, { status: 'disabled' })
 
     const beforeDeliveries = await db
       .select()
       .from(schema.webhookDeliveries)
       .where(eq(schema.webhookDeliveries.webhookId, wh.id))
 
-    await fireWebhooks(db, 'email.sent', { email_id: 'msg_disabled' })
+    await fireWebhooks(db, 'org_default', 'email.sent', { email_id: 'msg_disabled' })
 
     const afterDeliveries = await db
       .select()
@@ -327,16 +329,16 @@ describe('fireWebhooks', () => {
   })
 
   it('fires to multiple webhooks subscribed to the same event', async () => {
-    const wh1 = await createWebhook(db, {
+    const wh1 = await createWebhook(db, 'org_default', {
       url: 'https://multi1.example.com/hook',
       events: ['contact.created'],
     })
-    const wh2 = await createWebhook(db, {
+    const wh2 = await createWebhook(db, 'org_default', {
       url: 'https://multi2.example.com/hook',
       events: ['contact.created'],
     })
 
-    await fireWebhooks(db, 'contact.created', { contact_id: 'ctc_multi' })
+    await fireWebhooks(db, 'org_default', 'contact.created', { contact_id: 'ctc_multi' })
 
     const d1 = await db
       .select()
@@ -353,7 +355,7 @@ describe('fireWebhooks', () => {
 
   it('handles no matching webhooks gracefully', async () => {
     await expect(
-      fireWebhooks(db, 'totally.unknown.event', { data: true }),
+      fireWebhooks(db, 'org_default', 'totally.unknown.event', { data: true }),
     ).resolves.toBeUndefined()
   })
 })
@@ -366,14 +368,15 @@ describe('deliverWebhook edge cases', () => {
   })
 
   it('skips delivery when webhook is disabled', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://deliver-disabled.example.com/hook',
       events: ['email.sent'],
     })
-    await updateWebhook(db, wh.id, { status: 'disabled' })
+    await updateWebhook(db, 'org_default', wh.id, { status: 'disabled' })
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',
@@ -391,31 +394,33 @@ describe('deliverWebhook edge cases', () => {
   })
 
   it('skips delivery when webhook has been deleted', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://deliver-deleted.example.com/hook',
       events: ['email.sent'],
     })
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',
       payload: { event: 'email.sent', data: {} },
     })
 
-    await deleteWebhook(db, wh.id)
+    await deleteWebhook(db, 'org_default', wh.id)
     await expect(deliverWebhook(db, deliveryId)).resolves.toBeUndefined()
   })
 
   it('records failure and increments failure count on network error', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://this-will-not-resolve.invalid/hook',
       events: ['email.sent'],
     })
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',
@@ -439,13 +444,14 @@ describe('deliverWebhook edge cases', () => {
   })
 
   it('schedules retry job on first failure', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://retry-test.invalid/hook',
       events: ['email.sent'],
     })
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',
@@ -473,7 +479,7 @@ describe('deliverWebhook edge cases', () => {
   })
 
   it('auto-disables webhook after 10 consecutive failures', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://ten-failures.invalid/hook',
       events: ['email.sent'],
     })
@@ -486,6 +492,7 @@ describe('deliverWebhook edge cases', () => {
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',
@@ -503,7 +510,7 @@ describe('deliverWebhook edge cases', () => {
   })
 
   it('does not disable webhook before reaching 10 failures', async () => {
-    const wh = await createWebhook(db, {
+    const wh = await createWebhook(db, 'org_default', {
       url: 'https://eight-failures.invalid/hook',
       events: ['email.sent'],
     })
@@ -515,6 +522,7 @@ describe('deliverWebhook edge cases', () => {
 
     const deliveryId = generateId('webhookDelivery')
     await db.insert(schema.webhookDeliveries).values({
+      organizationId: 'org_default',
       id: deliveryId,
       webhookId: wh.id,
       eventType: 'email.sent',

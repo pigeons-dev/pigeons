@@ -32,6 +32,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -242,6 +243,7 @@ describe('sequences', () => {
     it('enrolls a contact in an active sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `enroll-${Date.now()}@example.com`,
       })
@@ -263,6 +265,7 @@ describe('sequences', () => {
     it('rejects enrolling in a draft sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `draft-enroll-${Date.now()}@example.com`,
       })
@@ -287,6 +290,7 @@ describe('sequences', () => {
     it('lists enrollments for a sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `list-enroll-${Date.now()}@example.com`,
       })

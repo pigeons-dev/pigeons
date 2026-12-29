@@ -32,6 +32,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -154,6 +155,7 @@ describe('campaigns', () => {
       })
 
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: generateId('contact'),
         email: 'send-test@example.com',
       })
@@ -167,6 +169,7 @@ describe('campaigns', () => {
   describe('POST /v1/campaigns/:id/send', () => {
     it('sends a campaign to eligible contacts', async () => {
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: generateId('contact'),
         email: 'eligible@example.com',
         tags: ['newsletter'],
@@ -186,6 +189,7 @@ describe('campaigns', () => {
 
     it('rejects sending without subject or template', async () => {
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: generateId('contact'),
         email: 'contact-for-no-subject@example.com',
       })
@@ -276,6 +280,7 @@ describe('audience filter', () => {
   it('filters by tag contains', async () => {
     const tag = `unique-tag-${Date.now()}`
     await db.insert(schema.contacts).values({
+      organizationId: 'org_default',
       id: generateId('contact'),
       email: `af-${Date.now()}@example.com`,
       tags: [tag],
@@ -293,6 +298,7 @@ describe('audience filter', () => {
   it('excludes unsubscribed contacts', async () => {
     const tag = `unsub-tag-${Date.now()}`
     await db.insert(schema.contacts).values({
+      organizationId: 'org_default',
       id: generateId('contact'),
       email: `unsub-${Date.now()}@example.com`,
       tags: [tag],

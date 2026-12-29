@@ -50,6 +50,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Perf Key',
     prefix,
@@ -99,6 +100,7 @@ describe('campaign batch sends', () => {
     for (let i = 0; i < 100; i++) {
       const id = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id,
         email: `camp100-${i}@example.com`,
       })
@@ -107,6 +109,7 @@ describe('campaign batch sends', () => {
 
     const campaignId = generateId('campaign')
     await db.insert(schema.campaigns).values({
+      organizationId: 'org_default',
       id: campaignId,
       name: 'Perf 100',
       subject: 'Perf test',
@@ -129,6 +132,7 @@ describe('campaign batch sends', () => {
     for (let i = 0; i < 500; i++) {
       const id = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id,
         email: `camp500-${i}@example.com`,
       })
@@ -137,6 +141,7 @@ describe('campaign batch sends', () => {
 
     const campaignId = generateId('campaign')
     await db.insert(schema.campaigns).values({
+      organizationId: 'org_default',
       id: campaignId,
       name: 'Perf 500',
       subject: 'Perf test {{name}}',
@@ -163,6 +168,7 @@ describe('campaign batch sends', () => {
     for (let i = 0; i < 200; i++) {
       const id = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id,
         email: `mixed-${i}@example.com`,
         unsubscribed: i % 3 === 0,
@@ -173,6 +179,7 @@ describe('campaign batch sends', () => {
 
     const campaignId = generateId('campaign')
     await db.insert(schema.campaigns).values({
+      organizationId: 'org_default',
       id: campaignId,
       name: 'Mixed',
       subject: 'Mixed test',
@@ -286,6 +293,7 @@ describe('job queue throughput', () => {
     const start = process.hrtime()
     for (let i = 0; i < 500; i++) {
       await db.insert(schema.jobs).values({
+        organizationId: 'org_default',
         id: generateId('job'),
         type: 'send_email',
         payload: { emailId: `msg_perf_${i}` },
@@ -302,6 +310,7 @@ describe('job queue throughput', () => {
     for (let i = 0; i < 50; i++) {
       const id = generateId('job')
       await db.insert(schema.jobs).values({
+        organizationId: 'org_default',
         id,
         type: 'send_email',
         payload: { emailId: `msg_poll_${i}` },
@@ -339,6 +348,7 @@ describe('database bulk operations', () => {
     const start = process.hrtime()
     for (let i = 0; i < 1000; i++) {
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: generateId('contact'),
         email: `bulk-${i}@example.com`,
         firstName: 'Bulk',
