@@ -86,6 +86,20 @@ beforeEach(() => {
   ses.sent.length = 0
 })
 
+describe('reading mail', () => {
+  it('does not show where the server stores it', async () => {
+    const bot = await agent()
+    const message = await receive(bot.address, 'reader@other.example')
+    const at = `/agents/${bot.handle}`
+    for (const path of [`${at}/messages`, `${at}/messages/${message.id}`, `${at}/threads/${message.threadId}`]) {
+      const { status, data } = await admin('GET', path)
+      expect(status).toBe(200)
+      expect(JSON.stringify(data)).toContain(message.id)
+      expect(JSON.stringify(data)).not.toContain('rawMimePath')
+    }
+  })
+})
+
 describe('writing to someone new', () => {
   it('waits for a person, and is sent only after they approve', async () => {
     const bot = await agent()

@@ -3,7 +3,7 @@ import type { Request, Router } from 'express'
 import { actorOf, callingAgent, organizationOf } from '../middleware/context.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { ValidationError } from '../utils/errors.js'
-import { getMessage, getThread, listMessages, listThreads, updateThread } from '../services/inbox-service.js'
+import { getMessage, getThread, listMessages, listThreads, presentMessage, updateThread } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -85,7 +85,7 @@ export function addMailboxRoutes(
         asAgent: agentId !== null,
       })
       if (!result.held) {
-        res.status(201).json(result.message)
+        res.status(201).json(presentMessage(result.message))
         return
       }
       if (!agentId) throw new ValidationError('Only messages sent with an agent key can be held')

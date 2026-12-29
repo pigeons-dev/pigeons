@@ -188,6 +188,11 @@ export async function setCatchAll(db: DB, organizationId: string, id: string) {
   return updated!
 }
 
+/** Where the raw message is stored is about the operator's bucket, so it stays on the server. */
+export function presentMessage<T extends { rawMimePath: string | null }>({ rawMimePath: _rawMimePath, ...message }: T) {
+  return message
+}
+
 export async function listMessages(
   db: DB,
   organizationId: string,
@@ -218,7 +223,7 @@ export async function listMessages(
   if (hasMore) data.pop()
 
   return {
-    data,
+    data: data.map(presentMessage),
     has_more: hasMore,
     next_cursor: hasMore ? data[data.length - 1].createdAt : null,
   }
@@ -234,7 +239,7 @@ export async function getMessage(db: DB, organizationId: string, inboxId: string
     .limit(1)
 
   if (!message) throw new NotFoundError('Message', messageId)
-  return message
+  return presentMessage(message)
 }
 
 export async function listThreads(
@@ -285,7 +290,7 @@ export async function getThread(db: DB, organizationId: string, inboxId: string,
     .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.threadId, threadId)))
     .orderBy(inboxMessages.createdAt)
 
-  return { ...thread, messages }
+  return { ...thread, messages: messages.map(presentMessage) }
 }
 
 export async function updateThread(
