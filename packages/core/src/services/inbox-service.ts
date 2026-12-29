@@ -197,7 +197,10 @@ export function presentMessage<T extends { rawMimePath: string | null; reviewedB
   reviewNotifiedAt: _reviewNotifiedAt,
   ...message
 }: T) {
-  return message
+  const { attachments } = message as { attachments?: Array<{ id?: string; filename: string; contentType: string; size: number }> | null }
+  if (!attachments) return message
+  // A received file is found by its place in the list. Where the original lies in the bucket is nobody's business
+  return { ...message, attachments: attachments.map(({ id, filename, contentType, size }, at) => ({ id: id ?? String(at), filename, contentType, size })) }
 }
 
 export async function listMessages(

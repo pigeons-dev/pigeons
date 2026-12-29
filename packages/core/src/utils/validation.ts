@@ -13,3 +13,8 @@ export const oneLine = (text: string, length = 200) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > length ? `${line.slice(0, length)}...` : line
 }
+
+/** Files to send along. What a name and a type may be, and how large they may be together, is checked where they are decoded */
+export const attachmentInputs = z
+  .array(z.object({ filename: z.string(), contentType: z.string().optional(), content: z.string() }))
+  .max(10, 'A message takes at most 10 attachments')

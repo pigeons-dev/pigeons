@@ -9,6 +9,7 @@ import { fireWebhooks } from './webhook-service.js'
 import { oneAtATime } from '../utils/one-at-a-time.js'
 import { generateId } from '../utils/id.js'
 import { sendEmail } from './email-sender.js'
+import { loadAttachments, moveAttachments, prepareAttachments, storeAttachments, textOf, type Attachment, type AttachmentInput, type Owner } from './attachments.js'
 import {
   generateMessageId,
   generateThreadIndex,
@@ -19,6 +20,7 @@ import {
   stripSubjectPrefix,
 } from './threading.js'
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import type { AttachmentInfo } from '../db/schema.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -30,6 +32,8 @@ export interface SendInboxMessageInput {
   text?: string
   inReplyTo?: string
   labels?: string[]
+  /** Files to send along, as base64. Of a message that was held, what is shown of its files */
+  attachments?: AttachmentInput[] | AttachmentInfo[]
 }
 
 export interface Sender {
@@ -39,11 +43,14 @@ export interface Sender {
   asAgent: boolean
   /** A person approved exactly this message, so it is not held again */
   approved?: boolean
+  /** Where the files of an approved message are kept. They are sent from there, and not from the request */
+  filesFrom?: Owner
 }
 
 type Message = typeof inboxMessages.$inferSelect
 export type Hold = Extract<OutboundVerdict, { kind: 'hold' }>
-export type SendResult = { held: false; message: Message } | { held: true; hold: Hold; input: SendInboxMessageInput & { to: string[] } }
+type HeldInput = Omit<SendInboxMessageInput, 'attachments'> & { to: string[] }
+export type SendResult = { held: false; message: Message } | { held: true; hold: Hold; input: HeldInput; files: Attachment[] }
 
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
@@ -143,7 +150,10 @@ async function send(
     notice = organization?.aiNotice ?? null
   }
   const to = Array.isArray(request.to) ? request.to : [request.to]
-  const input = withNotice({ ...request, to, subject }, notice)
+  // Checked before anything else is decided: a file that cannot be sent should not wait for a person either
+  const { attachments: given, ...words } = request
+  const files = sender.filesFrom ? await loadAttachments(db, organizationId, sender.filesFrom) : prepareAttachments(given as AttachmentInput[] | undefined)
+  const input = withNotice({ ...words, to, subject }, notice)
   const everyone = [...to, ...(input.cc ?? [])]
   // Before a person is asked to approve it: a message that can never go out should not wait for a decision
   await refusedBySending(db, organizationId, agent?.id, sender.actor, () => admit(db, organizationId, everyone))
@@ -153,7 +163,8 @@ async function send(
       db,
       agent,
       inboxId,
-      { recipients: [...to, ...(input.cc ?? [])], threadId: parent?.threadId, subject, text: input.text, html: input.html },
+      // What can be read of the files is checked like the text: a key in a .env file is a key in the message
+      { recipients: [...to, ...(input.cc ?? [])], threadId: parent?.threadId, subject, text: input.text, html: input.html, files: textOf(files) },
       sender.asAgent && !sender.approved,
     )
     if (verdict.kind === 'refuse') {
@@ -166,7 +177,7 @@ async function send(
       const type = verdict.status === 429 ? 'rate_limit_error' : verdict.status === 409 ? 'conflict' : 'permission_error'
       throw new AppError(type, verdict.message, verdict.code, verdict.status)
     }
-    if (verdict.kind === 'hold') return { held: true, hold: verdict, input }
+    if (verdict.kind === 'hold') return { held: true, hold: verdict, input, files }
   }
 
   await refusedBySending(db, organizationId, agent?.id, sender.actor, () => admit(db, organizationId, everyone, { count: true }))
@@ -198,9 +209,13 @@ async function send(
     html: input.html,
     text: input.text,
     headers,
+    attachments: files,
   })
 
   const id = generateId('inboxMessage')
+  const kept = sender.filesFrom
+    ? await moveAttachments(db, organizationId, sender.filesFrom, { type: 'message', id })
+    : await storeAttachments(db, organizationId, { type: 'message', id }, files)
   await db.insert(inboxMessages).values({
     organizationId,
     id,
@@ -219,10 +234,11 @@ async function send(
     sesMessageId,
     labels: input.labels ?? null,
     headers,
+    attachments: kept.length > 0 ? kept : null,
   })
   await incrementThreadCount(db, organizationId, threadId, inbox.emailAddress)
   await audit(db, organizationId, {
-    actor: sender.actor, action: 'message.sent', agentId: agent?.id, target: to.join(', '), detail: { message: id, thread: threadId },
+    actor: sender.actor, action: 'message.sent', agentId: agent?.id, target: to.join(', '), detail: { message: id, thread: threadId, ...(kept.length > 0 ? { attachments: kept.length } : {}) },
   })
   await fireWebhooks(db, organizationId, 'inbox.message.sent', {
     ...(agent ? { agent_id: agent.id } : {}),

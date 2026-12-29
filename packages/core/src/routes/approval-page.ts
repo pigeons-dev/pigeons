@@ -2,6 +2,7 @@ import express, { Router } from 'express'
 import { approve, openLink, reject, type PresentedApproval, type Scope } from '../services/approvals.js'
 import { isPublicMailDomain } from '../services/contact-rules.js'
 import { dropMessage, releaseMessage } from '../services/screening.js'
+import { downloadHeaders, readStoredAttachment } from '../services/attachments.js'
 import { inWords } from '../services/slack/notices.js'
 import { domainOf } from '../services/domain-policy.js'
 import { logError } from '../utils/log.js'
@@ -52,12 +53,18 @@ const OUTCOME: Record<string, string> = {
 const deadline = (time: string) =>
   `${new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
 
-function card(approval: Shown, note?: string): string {
+const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
+
+function card(approval: Shown, token: string, note?: string): string {
   const { message } = approval
+  // Whoever decides can look at what would be sent along. The names are the agent's text
+  const files = (message.attachments ?? [])
+    .map((file) => `<a href="/v1/a/${encodeURIComponent(token)}/files/${encodeURIComponent(approval.id)}/${encodeURIComponent(file.id)}">${escape(file.filename)}</a> (${sizeOf(file.size)})`)
+    .join(', ')
   const slack = approval.channel === 'slack'
   const details = `<dl><dt>Agent</dt><dd>${escape(approval.agent)}</dd><dt>To</dt><dd>${escape(message.toName ?? message.to.join(', '))}</dd>${
     message.cc?.length ? `<dt>Cc</dt><dd>${escape(message.cc.join(', '))}</dd>` : ''
-  }${slack ? '' : `<dt>Subject</dt><dd>${escape(message.subject)}</dd>`}</dl>`
+  }${slack ? '' : `<dt>Subject</dt><dd>${escape(message.subject)}</dd>`}${files ? `<dt>Files</dt><dd>${files}</dd>` : ''}</dl>`
   if (approval.status !== 'pending') return `<article>${details}<p>${OUTCOME[approval.status]}</p></article>`
 
   const button = (label: string, decision: string, kind = '') =>
@@ -147,7 +154,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
 
   const missing = () => page('Link not found', '<p>This approval link is not valid any more. Nothing was sent.</p>')
 
-  const show = (approvals: Shown[], notes: Record<string, string> = {}, held: HeldMail[] = []) => {
+  const show = (token: string, approvals: Shown[], notes: Record<string, string> = {}, held: HeldMail[] = []) => {
     const toSend = approvals.filter((approval) => approval.status === 'pending')
     const toReview = held.filter((message) => message.review === 'pending')
     const waiting = toSend.length + toReview.length
@@ -156,15 +163,33 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
       : waiting > 1 ? `${waiting} messages to decide`
       : toReview.length === 1 ? 'Give this email to the agent?'
       : toSend[0].channel === 'slack' ? 'Send this Slack message?' : 'Send this email?'
-    return page(title, approvals.map((approval) => card(approval, notes[approval.id])).join('') + held.map((message) => heldCard(message, notes[message.id])).join(''))
+    return page(title, approvals.map((approval) => card(approval, token, notes[approval.id])).join('') + held.map((message) => heldCard(message, notes[message.id])).join(''))
   }
 
   router.get('/:token', async (req, res, next) => {
     try {
       const link = await openLink(db, req.params.token)
-      res.status(link ? 200 : 404).type('html').send(link ? show(link.approvals, {}, link.messages) : missing())
+      res.status(link ? 200 : 404).type('html').send(link ? show(req.params.token, link.approvals, {}, link.messages) : missing())
     } catch (err) {
       next(err)
+    }
+  })
+
+  // A file of a message that waits, for the person who decides. The link is what lets them see it, as it lets them decide
+  router.get('/:token/files/:approvalId/:attachmentId', async (req, res, next) => {
+    try {
+      const link = await openLink(db, req.params.token)
+      const approval = link?.approvals.find((listed) => listed.id === req.params.approvalId)
+      if (!link || !approval?.message.attachments?.some((file) => file.id === req.params.attachmentId)) {
+        res.status(404).type('html').send(missing())
+        return
+      }
+      const owner = approval.messageId ? { type: 'message' as const, id: approval.messageId } : { type: 'approval' as const, id: approval.id }
+      const file = await readStoredAttachment(db, link.organizationId, owner, req.params.attachmentId)
+      res.set(downloadHeaders(file)).end(file.content)
+    } catch (err) {
+      if (err instanceof AppError && err.statusCode === 404) res.status(404).type('html').send(missing())
+      else next(err)
     }
   })
 
@@ -190,7 +215,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
           notes[id!] = err instanceof AppError ? err.message : 'That did not work. Nothing was changed, so you can try again.'
         }
         const now = await openLink(db, req.params.token)
-        res.type('html').send(now ? show(now.approvals, notes, now.messages) : missing())
+        res.type('html').send(now ? show(req.params.token, now.approvals, notes, now.messages) : missing())
         return
       }
       const allow: Record<string, Scope | undefined> = { approve: undefined, allow_address: 'address', allow_domain: 'domain' }
@@ -207,7 +232,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
         notes[id!] = err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.'
       }
       const updated = await openLink(db, req.params.token)
-      res.type('html').send(updated ? show(updated.approvals, notes, updated.messages) : missing())
+      res.type('html').send(updated ? show(req.params.token, updated.approvals, notes, updated.messages) : missing())
     } catch (err) {
       next(err)
     }

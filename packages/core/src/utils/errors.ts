@@ -29,8 +29,8 @@ export class ForbiddenError extends AppError {
 }
 
 export class NotFoundError extends AppError {
-  constructor(resource: string, id: string) {
-    super('not_found', `${resource} '${id}' not found`, 'not_found', 404)
+  constructor(resource: string, id: string, why?: string) {
+    super('not_found', `${resource} '${id}' not found${why ? `. ${why}` : ''}`, 'not_found', 404)
   }
 }
 

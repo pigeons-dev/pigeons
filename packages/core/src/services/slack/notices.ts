@@ -105,7 +105,8 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   const [agent] = await db.select({ handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, eq(agents.id, approval.agentId))).limit(1)
   const title = `${agent?.handle ?? 'An agent'} wants to write to ${to}${message.cc?.length ? `, with a copy to ${message.cc.join(', ')}` : ''}`
   const text = message.text ?? ''
-  const head = message.subject ? `${title}\nSubject: ${message.subject.replace(/\s+/g, ' ')}` : title
+  const files = message.attachments?.length ? `\nFiles: ${message.attachments.map((file) => file.filename.replace(/\s+/g, ' ')).join(', ')}` : ''
+  const head = (message.subject ? `${title}\nSubject: ${message.subject.replace(/\s+/g, ' ')}` : title) + files
   const blocks: any[] = [plain(head)]
 
   if (approval.status !== 'pending') {

@@ -2,6 +2,7 @@ import {
   sqliteTable,
   text,
   integer,
+  blob,
   index,
   uniqueIndex,
   primaryKey,
@@ -180,7 +181,35 @@ export interface HeldMessage {
   /** Slack only: the thread, and what people call the channel or person */
   thread?: string
   toName?: string
+  /** Files to send along. Their content is kept in `attachments`, under the approval */
+  attachments?: AttachmentInfo[]
 }
+
+/** What is shown of a file: never its content. */
+export interface AttachmentInfo {
+  id: string
+  filename: string
+  contentType: string
+  size: number
+}
+
+/**
+ * Files that are sent along with a message. They are kept here from the moment a message is accepted: it may wait in
+ * the queue, or for a person to approve it. `content` is cleared some time after sending, and the rest stays.
+ */
+export const attachments = sqliteTable('attachments', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  /** What the file belongs to: an email of the API, a message of a mailbox, or a message that waits for approval */
+  ownerType: text('owner_type', { enum: ['email', 'message', 'approval'] }).notNull(),
+  ownerId: text('owner_id').notNull(),
+  filename: text('filename').notNull(),
+  contentType: text('content_type').notNull(),
+  size: integer('size').notNull(),
+  sha256: text('sha256').notNull(),
+  content: blob('content', { mode: 'buffer' }),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+}, (table) => [index('attachments_owner_idx').on(table.organizationId, table.ownerType, table.ownerId)])
 
 /** An agent on another server that one of ours works with. It may call ours, ours may call it, or both. */
 export const outsideAgents = sqliteTable('outside_agents', {
@@ -370,6 +399,8 @@ export const emails = sqliteTable('emails', {
   inboxId: text('inbox_id'),
   threadId: text('thread_id'),
   headers: text('headers', { mode: 'json' }).$type<Record<string, string>>(),
+  /** The files sent along, without their content */
+  attachments: text('attachments', { mode: 'json' }).$type<AttachmentInfo[]>(),
   tags: text('tags', { mode: 'json' }).$type<string[]>(),
   trackOpens: integer('track_opens', { mode: 'boolean' }).notNull().default(false),
   openCount: integer('open_count').notNull().default(0),
@@ -525,12 +556,14 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   inReplyTo: text('in_reply_to'),
   references: text('references', { mode: 'json' }).$type<string[]>(),
   sesMessageId: text('ses_message_id'),
+  /** A received file has no id: it is found by its place in this list, inside the original message. A sent one has */
   attachments: text('attachments', { mode: 'json' }).$type<
     Array<{
+      id?: string
       filename: string
       contentType: string
       size: number
-      s3Key: string
+      s3Key?: string
     }>
   >(),
   rawMimePath: text('raw_mime_path'),

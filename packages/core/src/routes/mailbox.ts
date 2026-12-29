@@ -6,7 +6,9 @@ import { deleteMessage, deleteThread } from '../services/retention.js'
 import { dropMessage, releaseMessage } from '../services/screening.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { ValidationError } from '../utils/errors.js'
-import { addresses, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
+import { addresses, attachmentInputs, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
+import { downloadHeaders } from '../services/attachments.js'
+import { messageFile } from '../services/message-files.js'
 import { getMessage, getThread, listMessages, listThreads, presentMessage, updateThread } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
 import type { DB } from '../db/index.js'
@@ -25,6 +27,7 @@ const sendMessageSchema = z.object({
   text: z.string().optional(),
   inReplyTo: z.string().optional(),
   labels: z.array(z.string()).optional(),
+  attachments: attachmentInputs.optional(),
   /** Shown to the person who approves the message, if it has to be approved */
   reason: z.string().max(1000).optional(),
   /** Hours to wait for that approval */
@@ -80,6 +83,18 @@ export function addMailboxRoutes(
     }
   })
 
+  // A file of a message, always as a download. An agent gets the files of what it may read, and of nothing else
+  router.get(`${base}/messages/:messageId/attachments/:attachmentId`, async (req, res, next) => {
+    try {
+      const file = await messageFile(db, config, organizationOf(req), await mailbox(req), req.params.messageId as string, req.params.attachmentId as string, {
+        includeBlocked: !callingAgent(req),
+      })
+      res.set(downloadHeaders(file)).end(file.content)
+    } catch (err) {
+      next(err)
+    }
+  })
+
   // Mail that screening kept from the agent. Only an operator decides on it
   for (const [verb, decide] of [['release', releaseMessage], ['drop', dropMessage]] as const) {
     router.post(`${base}/messages/:messageId/${verb}`, async (req, res, next) => {
@@ -127,7 +142,7 @@ export function addMailboxRoutes(
       }
       if (!agentId) throw new ValidationError('Only messages sent with an agent key can be held')
       const approval = await holdMessage(db, organizationId, {
-        agentId, inboxId, hold: result.hold, input: result.input, reason, expiresInHours, actor: actorOf(req),
+        agentId, inboxId, hold: result.hold, input: result.input, files: result.files, reason, expiresInHours, actor: actorOf(req),
       })
       res.status(202).json({
         status: 'held',

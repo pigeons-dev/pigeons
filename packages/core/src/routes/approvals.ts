@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { actorOf, callingAgent, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
 import { approve, cancel, getApproval, listApprovals, reject } from '../services/approvals.js'
 import { getAgent } from '../services/agent-service.js'
-import { ValidationError } from '../utils/errors.js'
+import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { downloadHeaders, readStoredAttachment } from '../services/attachments.js'
 import { subjectLine } from '../utils/validation.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -56,6 +57,20 @@ export function createApprovalRoutes(db: DB, config: Config): Router {
         agentId: callingAgent(req) ?? undefined, ...waitFor(req, res),
       })
       res.json(shownTo(req, approval))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  // A file of a message that waits. An agent gets those of its own messages, like the approval itself
+  router.get('/:id/attachments/:attachmentId', async (req, res, next) => {
+    try {
+      const approval = await getApproval(db, organizationOf(req), req.params.id, { agentId: callingAgent(req) ?? undefined })
+      if (!approval.message.attachments?.some((file) => file.id === req.params.attachmentId)) throw new NotFoundError('Attachment', req.params.attachmentId)
+      // Once the message is sent, its files belong to the message in the mailbox
+      const owner = approval.messageId ? { type: 'message' as const, id: approval.messageId } : { type: 'approval' as const, id: approval.id }
+      const file = await readStoredAttachment(db, organizationOf(req), owner, req.params.attachmentId)
+      res.set(downloadHeaders(file)).end(file.content)
     } catch (err) {
       next(err)
     }

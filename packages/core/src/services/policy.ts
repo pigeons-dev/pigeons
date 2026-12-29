@@ -250,7 +250,7 @@ export async function judgeOutbound(
   db: DB,
   agent: Agent,
   inboxId: string,
-  message: { recipients: string[]; threadId?: string | null; subject?: string; text?: string; html?: string },
+  message: { recipients: string[]; threadId?: string | null; subject?: string; text?: string; html?: string; files?: string },
   asAgent: boolean,
 ): Promise<OutboundVerdict> {
   const { organizationId } = agent
@@ -281,7 +281,7 @@ export async function judgeOutbound(
   if (limited) return limited
 
   // Whoever it goes to, and whatever the policy: a credential or a link full of data leaves only when a person agrees
-  const finding = outboundFinding(message)
+  const finding = outboundFinding(message.files ? { ...message, text: `${message.text ?? ''}\n${message.files}` } : message)
   if (finding) return { kind: 'hold', why: finding, recipients }
 
   if (agent.outboundPolicy === 'approve_new') {

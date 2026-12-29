@@ -8,6 +8,7 @@ import { createContactRule, isPublicMailDomain } from './contact-rules.js'
 import { heldMessages, unannounced } from './screening.js'
 import { domainOf } from './domain-policy.js'
 import { sendEmail } from './email-sender.js'
+import { storeAttachments, type Attachment } from './attachments.js'
 import { sendInboxMessage, type Hold } from './inbox-sender.js'
 import { sendSlackMessage } from './slack/messages.js'
 import { planNotice } from './slack/notices.js'
@@ -63,6 +64,8 @@ export async function holdMessage(
     inboxId: string | null
     hold: Hold
     input: HeldMessage
+    /** Files the message would take along */
+    files?: Attachment[]
     reason?: string
     expiresInHours?: number
     actor: string
@@ -79,6 +82,7 @@ export async function holdMessage(
   const id = generateId('approval')
   const hours = Math.min(held.expiresInHours ?? MAX_WAIT_HOURS, MAX_WAIT_HOURS)
   const expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString()
+  const kept = await storeAttachments(db, organizationId, { type: 'approval', id }, held.files ?? [])
   await db.insert(approvals).values({
     id,
     organizationId,
@@ -88,7 +92,7 @@ export async function holdMessage(
     why: held.hold.why,
     recipients: held.hold.recipients,
     reason: held.reason ?? null,
-    message: held.input,
+    message: kept.length > 0 ? { ...held.input, attachments: kept } : held.input,
     expiresAt,
   })
   const approval = await find(db, organizationId, id)
@@ -214,7 +218,8 @@ export async function approve(
   const message = { ...approval.message, ...edits }
   let messageId: string
   try {
-    const sender = { actor: decision.by, asAgent: true, approved: true }
+    const filesFrom = approval.message.attachments?.length ? { type: 'approval' as const, id } : undefined
+    const sender = { actor: decision.by, asAgent: true, approved: true, filesFrom }
     const result =
       approval.channel === 'slack'
         ? await sendSlackMessage(db, organizationId, approval.agentId, { to: message.to[0], text: message.text ?? '', thread: message.thread }, sender)
@@ -381,7 +386,10 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
   }
 
   const lines = waiting.map(
-    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${oneLine(approval.message.toName ?? approval.message.to.join(', '))}: ${oneLine(approval.message.subject ?? '')}`,
+    (approval) =>
+      `- ${names.get(approval.agentId) ?? 'An agent'} to ${oneLine(approval.message.toName ?? approval.message.to.join(', '))}: ${oneLine(approval.message.subject ?? '')}${
+        approval.message.attachments?.length ? ` (with ${approval.message.attachments.length} file${approval.message.attachments.length === 1 ? '' : 's'})` : ''
+      }`,
   )
   // What strangers wrote is named, not quoted: this email goes to a person who decides, and must not carry their text
   const heldLines = held.map(

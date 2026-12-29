@@ -3,6 +3,7 @@ import { emails, contacts } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { requireOwnDomain } from '../../services/domain-policy.js'
 import { admit } from '../../services/sending.js'
+import { loadAttachments } from '../../services/attachments.js'
 import { AppError } from '../../utils/errors.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
@@ -87,6 +88,15 @@ export async function handleSendEmail(
     html = injectTrackingPixel(html, email.id, config)
   }
 
+  let files: Awaited<ReturnType<typeof loadAttachments>> = []
+  try {
+    if (email.attachments?.length) files = await loadAttachments(db, organizationId, { type: 'email', id: emailId })
+  } catch (err) {
+    if (!(err instanceof AppError)) throw err
+    await fail(err.code)
+    return
+  }
+
   const result = await sendEmail(config, {
     from: email.from,
     to: filteredTo,
@@ -97,6 +107,7 @@ export async function handleSendEmail(
     html,
     text: email.text ?? undefined,
     headers,
+    attachments: files,
   })
 
   await db

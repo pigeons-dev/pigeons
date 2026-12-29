@@ -47,6 +47,8 @@ interface SendParams {
   html?: string
   text?: string
   headers?: Record<string, string>
+  /** Files to send along. SES builds the message, so the From line stays the one it checked */
+  attachments?: Array<{ filename: string; contentType: string; content: Buffer }>
 }
 
 export interface SendResult {
@@ -75,6 +77,15 @@ export async function sendEmail(
   }
   if (params.text) {
     content.Simple.Body.Text = { Data: params.text, Charset: 'UTF-8' }
+  }
+  if (params.attachments?.length) {
+    content.Simple.Attachments = params.attachments.map((file) => ({
+      FileName: file.filename,
+      ContentType: file.contentType,
+      ContentDisposition: 'ATTACHMENT',
+      ContentTransferEncoding: 'BASE64',
+      RawContent: file.content,
+    }))
   }
 
   const emailHeaders = params.headers

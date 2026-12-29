@@ -54,7 +54,9 @@ async function fill() {
   ids.agent = agent.id
   ids.inbox = agent.email.inboxId
   ids.apiKey = (await make('/api-keys', { name: 'runtime', agent: 'atlas' })).id
-  ids.message = (await make(`/agents/atlas/messages`, { to: 'x@alpha.example', subject: 'Secret', text: 'Secret' })).id
+  const sent = await make(`/agents/atlas/messages`, { to: 'x@alpha.example', subject: 'Secret', text: 'Secret', attachments: [{ filename: 'secret.txt', content: Buffer.from('Secret figures').toString('base64') }] })
+  ids.message = sent.id
+  ids.attachment = sent.attachments[0].id
   ids.contact = (await make('/contacts', { email: 'person@alpha.example' })).id
   ids.suppression = (await make('/suppressions', { address: 'gone@alpha.example' })).id
   ids.template = (await make('/templates', { slug: 'welcome', name: 'W', subject: 'S', body: '<p>Hi</p>' })).id
@@ -203,6 +205,7 @@ describe('another organization', () => {
           .replace(':contact', ids.outside)
           .replace(':ruleId', ids.rule)
           .replace(':deliveryId', ids.delivery)
+          .replace(':attachmentId', ids.attachment)
         expect(url).not.toContain(':')
         const reply = await server.call(otherKey, method, prefix + url, bodyFor(method, path))
         expect(reply.status, `${method} ${url}: ${JSON.stringify(reply.data)}`).toBe(404)
@@ -283,6 +286,7 @@ const fillIn = (path: string, first: string) =>
     .replace(':contact', ids.outside)
     .replace(':ruleId', ids.rule)
     .replace(':deliveryId', ids.delivery)
+    .replace(':attachmentId', ids.attachment)
     .replace(':change', 'pause')
 
 /** Every route of the API with the first id each router knows. Built when a test runs: the ids exist only then. */
@@ -291,7 +295,7 @@ const everyRoute = (): Asked[] =>
     routesOf(router).map(({ method, path }) => ({ method, path, prefix, url: prefix + fillIn(path, id()[0] ?? 'none') })),
   )
 
-const CONTENT = ['message', 'thread', 'email', 'contact', 'template', 'campaign', 'sequence', 'webhook', 'approval', 'task', 'slackMessage', 'rule', 'organizationRule', 'suppression', 'delivery', 'outside'] as const
+const CONTENT = ['attachment', 'message', 'thread', 'email', 'contact', 'template', 'campaign', 'sequence', 'webhook', 'approval', 'task', 'slackMessage', 'rule', 'organizationRule', 'suppression', 'delivery', 'outside'] as const
 
 describe('every route of the API', () => {
   it('is in the lists above, so that a new router cannot go untested', () => {

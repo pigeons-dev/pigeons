@@ -14,6 +14,8 @@ import { extractTextReply, extractHtmlReply } from './reply-extractor.js'
 import type { DB } from '../db/index.js'
 import { awsClientConfig } from '../utils/aws.js'
 import { withoutAddresses } from '../utils/log.js'
+import { NotFoundError } from '../utils/errors.js'
+import { textOf } from './attachments.js'
 import type { Config } from '../config.js'
 
 export interface SesNotification {
@@ -52,6 +54,42 @@ function getS3Client(config: Config): S3Client {
     s3Client = new S3Client(awsClientConfig(config))
   }
   return s3Client
+}
+
+const parsing = () => ({
+  maxHtmlLengthToParse: MAX_HTML_TO_TEXT,
+  // Not used here, and both read the whole text once more
+  skipTextToHtml: true,
+  skipTextLinks: true,
+  // Pictures stay attachments. Written into the HTML they would make it many times larger
+  skipImageLinks: true,
+})
+
+/**
+ * One file of a received message. The message is stored as it arrived, in S3, and its files are not kept apart: the
+ * original is read again and the file taken out of it. `at` is the place of the file in the message's list.
+ */
+export async function readReceivedFile(config: Config, rawMimePath: string | null, at: number, expected: { filename: string; size: number }) {
+  const gone = new NotFoundError('Attachment', String(at), 'The original of this message is no longer in storage')
+  if (!rawMimePath) throw gone
+  const slash = rawMimePath.indexOf('/')
+  const [bucket, key] = [rawMimePath.slice(0, slash), rawMimePath.slice(slash + 1)]
+  if (slash < 1 || !key || (config.inboundS3Bucket && bucket !== config.inboundS3Bucket)) throw gone
+  let bytes: Uint8Array
+  try {
+    const stored = await getS3Client(config).send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+    if (!stored.Body || (stored.ContentLength ?? 0) > MAX_INBOUND_SIZE) throw gone
+    bytes = await stored.Body.transformToByteArray()
+  } catch (err) {
+    if (err === gone || (err as { name?: string }).name === 'NoSuchKey' || (err as { name?: string }).name === 'NotFound') throw gone
+    throw err
+  }
+  if (bytes.length > MAX_INBOUND_SIZE) throw gone
+  const parsed = await simpleParser(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), parsing())
+  const file = (parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS)[at]
+  // The same message read twice gives the same files. If it does not, it is not the file that was listed
+  if (!file || file.size !== expected.size) throw gone
+  return { filename: expected.filename, contentType: String(file.contentType), size: file.size, content: file.content }
 }
 
 /** Each one is looked up. Honest mail names the messages of its conversation, newest last */
@@ -163,14 +201,7 @@ export async function processInboundEmail(
 
   let parsed: ParsedMail
   try {
-    parsed = await simpleParser(Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength), {
-      maxHtmlLengthToParse: MAX_HTML_TO_TEXT,
-      // Not used here, and both read the whole text once more
-      skipTextToHtml: true,
-      skipTextLinks: true,
-      // Pictures stay attachments. Written into the HTML they would make it many times larger
-      skipImageLinks: true,
-    })
+    parsed = await simpleParser(Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength), parsing())
   } catch (err) {
     console.warn(`Dropped an inbound email that cannot be read: ${err instanceof Error ? withoutAddresses(err.message.slice(0, 200)) : 'unknown reason'}`)
     return null
@@ -238,7 +269,11 @@ export async function processInboundEmail(
     senderCheckFailed: verification(authentication) === 'failed',
     knownDomains: agent ? await knownDomains(db, agent, inbox.id) : undefined,
     // The agent is shown these as well, and a stranger chose them
-    also: [parsed.from?.text ?? '', ...(parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((attachment) => attachment.filename ?? '')].map((text) => cut(text, MAX_HEADER_VALUE)),
+    also: [
+      ...[parsed.from?.text ?? '', ...(parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((attachment) => attachment.filename ?? '')].map((text) => cut(text, MAX_HEADER_VALUE)),
+      // A text file is read like the message. Other files are not opened
+      cut(textOf((parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((file) => ({ filename: file.filename ?? '', contentType: String(file.contentType), content: file.content }))), MAX_BODY),
+    ],
   })
   if (truncated) warnings.push('truncated')
 

@@ -14,6 +14,7 @@ const PREFIXES = {
   taskContext: 'ctx',
   outsideAgent: 'oag',
   suppression: 'sup',
+  attachment: 'att',
   email: 'msg',
   domain: 'dom',
   apiKey: 'key',

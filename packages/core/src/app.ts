@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
-import express, { type Express } from 'express'
+import express, { type Express, type NextFunction, type Request, type Response } from 'express'
 import { createAuthMiddleware, noAgentKeys, requirePlatformKey, requireScopes } from './middleware/auth.js'
 import { errorHandler } from './middleware/error-handler.js'
-import { ValidationError } from './utils/errors.js'
+import { AppError, ValidationError } from './utils/errors.js'
 import { createIdempotencyMiddleware } from './middleware/idempotency.js'
 import { rateLimit } from './middleware/rate-limit.js'
 import { createEmailRoutes } from './routes/emails.js'
@@ -36,6 +36,56 @@ import type { Config } from './config.js'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
+/** Sending an email or a message from a mailbox: the requests that can carry files */
+const TAKES_FILES = /^\/v1\/(?:emails(?:\/batch)?|(?:agents|inboxes)\/[^/]+\/messages)\/?$/
+const takesFiles = (req: Request) => req.method === 'POST' && TAKES_FILES.test(req.originalUrl.split('?')[0])
+
+/** Ten megabytes of files are fourteen as base64, and the rest of the message comes on top */
+const UPLOAD_LIMIT = '15mb'
+/** Large requests that are read at the same time: on the whole server, and for one organization */
+const UPLOADS_AT_ONCE = 6
+const UPLOADS_AT_ONCE_EACH = 2
+
+/**
+ * Reads the body of a request that may carry files. It runs behind the key check, so a stranger cannot make the
+ * server take in fifteen megabytes. And only a few large ones are read at a time: each is held in memory whole,
+ * and one organization that sends many at once must not use up what the others need.
+ */
+function uploads() {
+  const large = express.json({ limit: UPLOAD_LIMIT })
+  let reading = 0
+  const readingFor = new Map<string, number>()
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!takesFiles(req)) return next()
+    // A request that does not say how large it is counts as large
+    const stated = req.headers['content-length']
+    if (stated !== undefined && Number(stated) <= 1024 * 1024) return large(req, res, next)
+    const organization = (req as { apiKey?: { organizationId: string } }).apiKey?.organizationId ?? 'none'
+    const mine = readingFor.get(organization) ?? 0
+    if (reading >= UPLOADS_AT_ONCE || mine >= UPLOADS_AT_ONCE_EACH) {
+      res.setHeader('Retry-After', '2')
+      return next(new AppError('rate_limit_error', 'Too many large requests are being read at this moment. Try again in a few seconds', 'too_many_uploads', 429))
+    }
+    reading++
+    readingFor.set(organization, mine + 1)
+    let counted = true
+    const done = () => {
+      if (!counted) return
+      counted = false
+      reading--
+      const left = (readingFor.get(organization) ?? 1) - 1
+      if (left > 0) readingFor.set(organization, left)
+      else readingFor.delete(organization)
+    }
+    res.once('close', done)
+    large(req, res, (err?: unknown) => {
+      // Read, or refused: either way it is no longer being read
+      done()
+      next(err)
+    })
+  }
+}
+
 export function createApp(db: DB, config: Config): Express {
   configureEncryption(config)
   configureSlack(config)
@@ -58,7 +108,9 @@ export function createApp(db: DB, config: Config): Express {
 
   app.use('/a2a', createA2aRoutes(db, config))
 
-  app.use(express.json({ limit: '1mb' }))
+  // The endpoints that take files read a larger body, and only once the caller has shown a key: see below
+  const small = express.json({ limit: '1mb' })
+  app.use((req, res, next) => (takesFiles(req) ? next() : small(req, res, next)))
 
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', version })
@@ -74,6 +126,7 @@ export function createApp(db: DB, config: Config): Express {
     const twice = Object.entries(req.query).find(([, value]) => typeof value !== 'string')
     next(twice ? new ValidationError(`Give '${twice[0]}' only once`) : undefined)
   })
+  api.use(uploads())
   api.use(idempotency)
 
   const defaults: NonNullable<Config['rateLimits']> = { emails: 100, domains: 10, apiKeys: 10, templates: 50, contacts: 50, inboxes: 50, webhooks: 10, campaigns: 50, sequences: 50, topics: 20 }

@@ -1,12 +1,13 @@
 import { and, eq, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import {
-  agents, apiKeys, approvalLinks, approvals, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
+  agents, apiKeys, approvalLinks, approvals, attachments, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
   inboxMessages, inboxes, jobs, organizations, outsideAgents, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
   slackApps, slackMessages, subscriptionTopics, suppressions, taskMessages, tasks, templates, threads, webhookDeliveries, webhooks,
 } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
+import { clearSentContent, sweepAttachments } from './attachments.js'
 import { hashedAddress, PROTECTION } from './sending.js'
 import { FINISHED } from './tasks.js'
 import { NotFoundError } from '../utils/errors.js'
@@ -35,6 +36,9 @@ export async function pruneRecords(db: DB, days: number): Promise<void> {
   await db.delete(approvalLinks).where(lt(approvalLinks.expiresAt, now))
   // cross-organization: a stored answer that has run out is never given again
   await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now))
+  // Files that went out that long ago keep their name and checksum, and no longer their content
+  await clearSentContent(db, days)
+  await sweepAttachments(db)
   // cross-organization: a webhook secret that was replaced signs nothing after its day, so it is not kept either
   await db.update(webhooks).set({ previousSecret: null, previousSecretExpiresAt: null }).where(lt(webhooks.previousSecretExpiresAt, now))
 }
@@ -64,6 +68,7 @@ export async function pruneMessages(db: DB): Promise<void> {
     const done = db.select({ id: tasks.id }).from(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
     await db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, done)))
     await db.delete(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
+    await sweepAttachments(db, id)
   }
 }
 
@@ -82,6 +87,7 @@ export async function deleteMessage(db: DB, organizationId: string, inboxId: str
   const message = await messageOf(db, organizationId, inboxId, messageId)
   await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, message.id)))
   if (message.threadId) await tidyThreads(db, organizationId, [message.threadId])
+  await sweepAttachments(db, organizationId)
   await audit(db, organizationId, { actor, action: 'message.deleted', target: message.id })
   return { id: message.id, deleted: true }
 }
@@ -92,6 +98,7 @@ export async function deleteThread(db: DB, organizationId: string, inboxId: stri
   if (!thread) throw new NotFoundError('Thread', threadId)
   const removed = await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.threadId, threadId))).returning({ id: inboxMessages.id })
   await db.delete(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
+  await sweepAttachments(db, organizationId)
   await audit(db, organizationId, { actor, action: 'thread.deleted', target: threadId, detail: { messages: removed.length } })
   return { id: threadId, deleted: true, messages: removed.length }
 }
@@ -203,6 +210,9 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
     await db.update(auditLog).set(cleaned).where(inOrganization(auditLog, organizationId, eq(auditLog.id, entry.id)))
   }
 
+  // The files that went with any of it
+  await sweepAttachments(db, organizationId)
+
   const hash = hashedAddress(organizationId, address)
   const [suppressed] = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, inArray(suppressions.address, [address, hash]))).limit(1)
   if (suppressed && suppressed.address !== hash) {
@@ -236,6 +246,8 @@ const EXPORTED: Array<[string, SQLiteTable & { organizationId: Column }, string[
   ['topics', subscriptionTopics, []],
   ['rules', contactRules, []],
   ['approvals', approvals, []],
+  // What was sent along, by name, size and checksum. The files themselves are not in the export
+  ['attachments', attachments, ['content']],
   ['tasks', tasks, []],
   ['taskMessages', taskMessages, []],
   ['slackApps', slackApps, ['clientSecret', 'signingSecret', 'appToken', 'botToken', 'stateHash', 'stateExpiresAt']],
