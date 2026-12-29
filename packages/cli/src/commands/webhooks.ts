@@ -66,7 +66,7 @@ webhooksCommand
     const client = createClient(config)
 
     try {
-      const wh = await client.get(`/v1/webhooks/${id}`)
+      const wh = await client.get(`/v1/webhooks/${encodeURIComponent(id)}`)
       console.log(`ID:       ${wh.id}`)
       console.log(`URL:      ${wh.url}`)
       console.log(`Status:   ${wh.status}`)
@@ -89,7 +89,7 @@ webhooksCommand
     const client = createClient(config)
 
     try {
-      await client.delete(`/v1/webhooks/${id}`)
+      await client.delete(`/v1/webhooks/${encodeURIComponent(id)}`)
       console.log(`✓ Deleted webhook: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)

@@ -5,13 +5,17 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import type { Command } from 'commander'
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { program } from '../program.js'
 
 // The CLI as it is used: a program started with arguments, against a server. The server here is a stand-in that
 // writes down what it is asked. A command that asks for the wrong thing, or for nothing, fails its line below.
 
 const entry = fileURLToPath(new URL('../index.ts', import.meta.url))
 const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+// When the run is measured (NODE_V8_COVERAGE), the started program is measured too
+const measured: Record<string, string> = process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}
 
 // Made here, so that no line of this file looks like a real key
 const KEY = `pgn_${'c3'.repeat(20)}`
@@ -60,7 +64,7 @@ beforeEach(() => {
 /** Runs `pigeons` with these words, in a folder and a home of its own. */
 function pigeons(words: string[], env: Record<string, string> = { PIGEONS_URL: url, PIGEONS_API_KEY: KEY }): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--import', loader, entry, ...words], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, ['--import', loader, entry, ...words], { cwd: home, env: { PATH: process.env.PATH ?? '', ...measured, HOME: home, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
     child.stdout.on('data', (chunk) => (out += chunk))
     child.stderr.on('data', (chunk) => (out += chunk))
@@ -187,9 +191,44 @@ const COMMANDS: Array<[string, string[]]> = [
   ['org limit org_1 none', ['[pgn_plat] PATCH /v1/organizations/org_1 {"dailyRecipientLimit":null}']],
   ['org delete org_1 --confirm org_1', ['[pgn_plat] DELETE /v1/organizations/org_1?confirm=org_1']],
   ['org create-key org_1 --name k', ['[pgn_plat] POST /v1/organizations/org_1/api-keys {"name":"k"}']],
+  // The rest of the commands, so that every one of them is run at least once
+  ['templates preview welcome --data {"name":"Ana"}', ['POST /v1/templates/welcome/preview {"data":{"name":"Ana"}}']],
+  ['approvals wait apr_1 --timeout 0', ['GET /v1/approvals/apr_1?wait=0']],
+  ['task wait tsk_1 --timeout 0', ['GET /v1/agents/me/tasks/tsk_1?wait=0']],
+  ['slack notify atlas --channel #team --approver ana,bo --on approvals', ['PATCH /v1/agents/atlas/slack {"channel":"#team","approvers":["ana","bo"],"on":["approvals"]}']],
+  ['slack notify atlas --channel none', ['PATCH /v1/agents/atlas/slack {"channel":null}']],
+  ['slack notify atlas', []],
+  ['a2a new-key atlas partner', ['POST /v1/agents/atlas/a2a/contacts/partner/key {}', 'GET /v1/agents/atlas/a2a']],
+  ['inboxes create --name Support --email s@example.com --webhook-url https://x.example/h', ['POST /v1/inboxes {"name":"Support","emailAddress":"s@example.com","webhookUrl":"https://x.example/h"}']],
+  ['inboxes messages-send inb_1 --to a@example.com --subject S --text T --in-reply-to imsg_1', ['POST /v1/inboxes/inb_1/messages {"to":"a@example.com","subject":"S","text":"T","inReplyTo":"imsg_1"}']],
+  ['campaigns create --name News --subject S --template tpl_1 --filter {"tags":["vip"]}', ['POST /v1/campaigns {"name":"News","subject":"S","templateId":"tpl_1","audienceFilter":{"tags":["vip"]}}']],
+  ['campaigns create --name News --filter {broken', []],
+  ['sequences create --name Welcome --trigger {"event":"contact.created"}', ['POST /v1/sequences {"name":"Welcome","trigger":{"event":"contact.created"}}']],
+  ['topics get top_1', ['GET /v1/topics/top_1']],
+  ['settings show', ['GET /v1/organization']],
 ]
 
+/** Commands that a line above cannot run, with the test that does. */
+const ELSEWHERE: Record<string, string> = {
+  login: 'below', 'data export': 'below', 'agent attachment': 'below',
+  'templates push': 'files-and-waiting', 'templates pull': 'files-and-waiting', 'contacts import': 'files-and-waiting',
+  'slack connect': 'files-and-waiting', 'slack install': 'files-and-waiting', 'a2a add': 'files-and-waiting',
+  listen: 'listen', 'setup aws': 'setup-aws',
+}
+
+/** Every command there is, read from the program itself. */
+const names = (command: Command, path: string[] = []): string[] => command.commands.length === 0 ? [path.join(' ')] : command.commands.flatMap((one) => names(one, [...path, one.name()]))
+
 describe('every command', () => {
+  it('has a line above or a test of its own, so that a new one cannot go untested', () => {
+    const all = names(program)
+    expect(all.length).toBeGreaterThan(100)
+    const run = (name: string) => COMMANDS.some(([line]) => line === name || line.startsWith(`${name} `))
+    // `approvals` is also known as `approval`, and `task` as `tasks`: the lines use the names in the help
+    expect(all.filter((name) => !run(name) && !(name in ELSEWHERE))).toEqual([])
+    expect(Object.keys(ELSEWHERE).filter((name) => !all.includes(name))).toEqual([])
+  })
+
   it.each(COMMANDS)('pigeons %s', async (line, requests) => {
     const { out } = await pigeons(line.split(' '), { PIGEONS_URL: url, PIGEONS_API_KEY: KEY, ...(line.startsWith('org ') ? { PIGEONS_PLATFORM_KEY: PLATFORM_KEY } : {}) })
     expect(asked).toEqual(requests)
@@ -209,7 +248,7 @@ describe('where the server is and which key to use', () => {
     asked.length = 0
     const run = async (words: string[], env: Record<string, string>) => {
       const child = new Promise<string>((resolve) => {
-        const started = spawn(process.execPath, ['--import', loader, entry, ...words], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, stdio: 'ignore' })
+        const started = spawn(process.execPath, ['--import', loader, entry, ...words], { cwd: home, env: { PATH: process.env.PATH ?? '', ...measured, HOME: home, ...env }, stdio: 'ignore' })
         started.on('exit', () => resolve(asked.splice(0).join(';')))
       })
       return child

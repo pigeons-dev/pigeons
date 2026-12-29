@@ -13,6 +13,8 @@ import { inputForEmail, type Mail } from '../commands/listen.js'
 
 const entry = fileURLToPath(new URL('../index.ts', import.meta.url))
 const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+// When the run is measured (NODE_V8_COVERAGE), the started program is measured too
+const measured: Record<string, string> = process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}
 // Made here, so that no line of this file looks like a real key
 const KEY = `pgn_agt_${'f6'.repeat(20)}`
 
@@ -79,7 +81,7 @@ describe('pigeons listen --on email', () => {
   it('takes the message, hands it to the program, sends what it prints as the answer, and stops when told to', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pigeons-listen-'))
     const child = spawn(process.execPath, ['--import', loader, entry, 'listen', '--on', 'email', '--run', 'sh -c "cat > input.txt; echo It is due on Friday."'], {
-      cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home, PIGEONS_URL: url, PIGEONS_API_KEY: KEY }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: home, env: { PATH: process.env.PATH ?? '', ...measured, HOME: home, PIGEONS_URL: url, PIGEONS_API_KEY: KEY }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     let out = ''
     child.stdout.on('data', (chunk) => (out += chunk))

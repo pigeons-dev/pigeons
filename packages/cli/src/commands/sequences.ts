@@ -41,7 +41,7 @@ sequencesCommand
     const client = createClient(config)
 
     try {
-      const s = await client.get(`/v1/sequences/${id}`)
+      const s = await client.get(`/v1/sequences/${encodeURIComponent(id)}`)
       console.log(`ID:      ${s.id}`)
       console.log(`Name:    ${s.name}`)
       console.log(`Status:  ${s.status}`)
@@ -95,7 +95,7 @@ sequencesCommand
     const client = createClient(config)
 
     try {
-      const seq = await client.post(`/v1/sequences/${id}/activate`, {})
+      const seq = await client.post(`/v1/sequences/${encodeURIComponent(id)}/activate`, {})
       console.log(`Activated sequence: ${seq.name}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -111,7 +111,7 @@ sequencesCommand
     const client = createClient(config)
 
     try {
-      await client.post(`/v1/sequences/${id}/pause`, {})
+      await client.post(`/v1/sequences/${encodeURIComponent(id)}/pause`, {})
       console.log(`Paused sequence: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -127,7 +127,7 @@ sequencesCommand
     const client = createClient(config)
 
     try {
-      const enrollment = await client.post(`/v1/sequences/${sequenceId}/enroll`, { contactId })
+      const enrollment = await client.post(`/v1/sequences/${encodeURIComponent(sequenceId)}/enroll`, { contactId })
       console.log(`Enrolled contact ${contactId} in sequence (${enrollment.id})`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -145,7 +145,7 @@ sequencesCommand
     const client = createClient(config)
 
     try {
-      let path = `/v1/sequences/${id}/enrollments?limit=${opts.limit}`
+      let path = `/v1/sequences/${encodeURIComponent(id)}/enrollments?limit=${opts.limit}`
       if (opts.status) path += `&status=${opts.status}`
 
       const result = await client.get(path)

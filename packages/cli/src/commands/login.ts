@@ -1,7 +1,6 @@
 import { Command } from 'commander'
 import { saveConfig } from '../config.js'
-import { createInterface } from 'node:readline/promises'
-import { stdin, stdout } from 'node:process'
+import { ask, askSecret } from '../ask.js'
 
 export const loginCommand = new Command('login')
   .description('Configure connection to a Pigeons instance')
@@ -14,13 +13,8 @@ export const loginCommand = new Command('login')
     let apiKey = opts.apiKey
 
     if (!url || !apiKey) {
-      const rl = createInterface({ input: stdin, output: stdout })
-      try {
-        if (!url) url = await rl.question('Pigeons instance URL: ')
-        if (!apiKey) apiKey = await rl.question('API key: ')
-      } finally {
-        rl.close()
-      }
+      if (!url) url = await ask('Pigeons instance URL: ')
+      if (!apiKey) apiKey = await askSecret('API key: ')
     }
 
     if (!url || !apiKey) {

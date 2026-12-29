@@ -56,7 +56,7 @@ domainsCommand
     const client = createClient(config)
 
     try {
-      const result = await client.get(`/v1/domains/${id}/verify`)
+      const result = await client.get(`/v1/domains/${encodeURIComponent(id)}/verify`)
       console.log(`Domain: ${result.domain}`)
       console.log(`Status: ${result.verificationStatus}\n`)
       if (result.records) {

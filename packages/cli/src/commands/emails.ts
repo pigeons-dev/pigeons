@@ -43,7 +43,7 @@ emailsCommand
     const client = createClient(config)
 
     try {
-      const email = await client.get(`/v1/emails/${id}`)
+      const email = await client.get(`/v1/emails/${encodeURIComponent(id)}`)
       console.log(JSON.stringify(email, null, 2))
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)

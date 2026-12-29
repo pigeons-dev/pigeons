@@ -170,8 +170,17 @@ function taskSource(api: Api, trust: Task['trust']): Source {
           // The program may have asked something or finished the task itself
           const now = await get(id)
           if (now.state !== 'working') return now.state
-          await reply(id, { state, text: text || 'Done. The program printed nothing' })
-          return state
+          try {
+            await reply(id, { state, text: text || 'Done. The program printed nothing' })
+            return state
+          } catch (err) {
+            if (!answered(err) || state === 'failed') throw err
+            // The server refused the result, for example because it holds a key. Why is only shown here, and the
+            // other agent hears that there is no result, or it would wait for ever
+            log(`${id}: ${err instanceof Error ? err.message : err}`)
+            await reply(id, { state: 'failed', text: 'The result could not be sent' })
+            return 'failed'
+          }
         })
       } finally {
         clearInterval(check)

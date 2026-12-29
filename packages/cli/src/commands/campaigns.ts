@@ -41,7 +41,7 @@ campaignsCommand
     const client = createClient(config)
 
     try {
-      const c = await client.get(`/v1/campaigns/${id}`)
+      const c = await client.get(`/v1/campaigns/${encodeURIComponent(id)}`)
       console.log(`ID:       ${c.id}`)
       console.log(`Name:     ${c.name}`)
       console.log(`Subject:  ${c.subject ?? ' -'}`)
@@ -98,7 +98,7 @@ campaignsCommand
       const body: Record<string, unknown> = {}
       if (opts.at) body.scheduledAt = opts.at
 
-      const campaign = await client.post(`/v1/campaigns/${id}/send`, body)
+      const campaign = await client.post(`/v1/campaigns/${encodeURIComponent(id)}/send`, body)
       if (campaign.status === 'scheduled') {
         console.log(`Scheduled campaign: ${campaign.name} for ${campaign.scheduledAt}`)
       } else {
@@ -118,7 +118,7 @@ campaignsCommand
     const client = createClient(config)
 
     try {
-      await client.post(`/v1/campaigns/${id}/cancel`, {})
+      await client.post(`/v1/campaigns/${encodeURIComponent(id)}/cancel`, {})
       console.log(`Cancelled campaign: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -134,7 +134,7 @@ campaignsCommand
     const client = createClient(config)
 
     try {
-      const c = await client.get(`/v1/campaigns/${id}`)
+      const c = await client.get(`/v1/campaigns/${encodeURIComponent(id)}`)
       console.log(`Campaign: ${c.name}`)
       console.log(`Status:   ${c.status}`)
       if (c.stats) {
