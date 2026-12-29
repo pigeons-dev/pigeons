@@ -16,7 +16,8 @@ const context = (key: string) => `idempotency:${key}`
 /** Some answers hold a secret, such as that of a new webhook, so they are kept encrypted like the secret itself. */
 const seal = (body: unknown, key: string) => (encryptionEnabled() ? { sealed: encryptSecret(JSON.stringify(body), context(key)) } : body)
 
-function unseal(stored: unknown, key: string): unknown {
+/** The answer as it was given. Throws when it was encrypted with a key that this server no longer has. */
+export function unseal(stored: unknown, key: string): unknown {
   const sealed = (stored as { sealed?: unknown } | null)?.sealed
   return typeof sealed === 'string' && isEncrypted(sealed) ? JSON.parse(decryptSecret(sealed, context(key)).value) : stored
 }

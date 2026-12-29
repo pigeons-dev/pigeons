@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { eq, getTableName } from 'drizzle-orm'
 import type { Router } from 'express'
@@ -14,7 +14,7 @@ import { createApprovalRoutes } from '../routes/approvals.js'
 import { createOrganizationRoutes, createOwnOrganizationRoutes, createRuleRoutes } from '../routes/organizations.js'
 import { createAuditRoutes } from '../routes/audit.js'
 import { createAgentRoutes } from '../routes/agents.js'
-import { createApiKeyRoutes } from '../routes/api-keys.js'
+import { createApiKeyRoutes, createOwnApiKeyRoute } from '../routes/api-keys.js'
 import { createCampaignRoutes } from '../routes/campaigns.js'
 import { createContactRoutes } from '../routes/contacts.js'
 import { createDomainRoutes } from '../routes/domains.js'
@@ -310,6 +310,17 @@ describe('every route of the API', () => {
     expect(mounted.length).toBeGreaterThan(15)
     expect([...routers, ...more].map(({ prefix }) => prefix).concat('/organizations', '/api-keys/self').sort()).toEqual(mounted)
     for (const route of everyRoute()) expect(route.url, `${route.method} ${route.prefix}${route.path}`).not.toContain(':')
+  })
+
+  // The SDKs check every call they make against this list (contract/api-routes.json in their repository)
+  it('has the routes that are written down for the SDKs', () => {
+    const all = [...routers, ...more, { prefix: '/organizations', router: createOrganizationRoutes(db, multiConfig) }, { prefix: '/api-keys/self', router: createOwnApiKeyRoute() }]
+    const routes = all.flatMap(({ prefix, router }) => routesOf(router).map(({ method, path }) => `${method} /v1${prefix}${path === '/' ? '' : path}`)).sort()
+    const written = new URL('./api-routes.json', import.meta.url)
+    // After a route was added or taken away on purpose: UPDATE_ROUTES=1 pnpm --filter @pigeons/core test, then copy the file to the SDKs
+    if (process.env.UPDATE_ROUTES) writeFileSync(written, `${JSON.stringify({ routes }, null, 2)}\n`)
+    expect(routes).toEqual(JSON.parse(readFileSync(written, 'utf8')).routes)
+    expect(new Set(routes).size).toBe(routes.length)
   })
 
   it('changes nothing for a key that only reads', async () => {

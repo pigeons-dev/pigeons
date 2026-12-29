@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, notInArray } from 'drizzle-orm'
 import { campaigns, contacts, emails, templates } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
@@ -143,10 +143,12 @@ export async function handleSendCampaign(
     }
   }
 
-  await db.update(campaigns).set({
-    status: 'sent',
-    completedAt: new Date().toISOString(),
-    stats,
-  }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
+  // Unless it was canceled or paused while the last of them were written to
+  const finished = await db
+    .update(campaigns)
+    .set({ status: 'sent', completedAt: new Date().toISOString(), stats })
+    .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId), notInArray(campaigns.status, ['cancelled', 'paused'])))
+    .returning({ id: campaigns.id })
+  if (finished.length === 0) return
   await fireWebhooks(db, organizationId, 'campaign.completed', { campaign_id: campaignId, stats })
 }

@@ -76,12 +76,38 @@ describe('validateWebhookUrl', () => {
     await expect(validateWebhookUrl('https://hooks.example.com/x')).rejects.toThrow(/private or reserved/)
   })
 
+  it('refuses a hostname that does not exist, or that leads nowhere', async () => {
+    vi.spyOn(dns.promises, 'lookup').mockRejectedValueOnce(new Error('ENOTFOUND')).mockResolvedValueOnce([] as never)
+    await expect(validateWebhookUrl('https://nowhere.example.com/')).rejects.toThrow("Cannot resolve webhook hostname 'nowhere.example.com'")
+    await expect(validateWebhookUrl('https://nowhere.example.com/')).rejects.toThrow(/private or reserved/)
+  })
+
   it('accepts a public address', async () => {
     await expect(validateWebhookUrl('https://93.184.216.34/hook')).resolves.toBeUndefined()
   })
 })
 
 describe('safeLookup', () => {
+  /** What a connection gets for a name that leads to these addresses */
+  const look = (found: string[] | Error, all: boolean) => {
+    vi.spyOn(dns, 'lookup').mockImplementation(((_host: string, _options: unknown, done: Function) =>
+      found instanceof Error ? done(found) : done(null, found.map((address) => ({ address, family: 4 })))) as never)
+    return new Promise((resolve) => safeLookup('hooks.example.com', { all }, ((...answer: unknown[]) => resolve(answer)) as never))
+  }
+
+  it('hands on the addresses it checked, in the form that was asked for', async () => {
+    expect(await look(['93.184.216.34', '93.184.216.35'], true)).toEqual([null, [{ address: '93.184.216.34', family: 4 }, { address: '93.184.216.35', family: 4 }]])
+    expect(await look(['93.184.216.34'], false)).toEqual([null, '93.184.216.34', 4])
+  })
+
+  it('refuses a name with one bad address among good ones, one without any, and one that cannot be found', async () => {
+    for (const found of [['93.184.216.34', '10.0.0.5'], [], ['169.254.169.254']]) {
+      const [error, addresses] = (await look(found, true)) as [Error, unknown[]]
+      expect([found, error?.message, addresses]).toEqual([found, expect.stringMatching(/private or reserved/), []])
+    }
+    expect(await look(new Error('ENOTFOUND'), true)).toEqual([new Error('ENOTFOUND'), []])
+  })
+
   it('refuses a hostname that resolves to loopback', async () => {
     const error = await new Promise<Error | null>((resolve) => {
       safeLookup('localhost', { all: true }, (err) => resolve(err))

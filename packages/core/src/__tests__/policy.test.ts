@@ -460,6 +460,21 @@ describe('contact rules', () => {
     expect((await bot.send('x@banned.example')).status).toBe(201)
   })
 
+  it('between agents: a block counts, whoever set it, and also against an allow for everyone', async () => {
+    const [boss, worker] = [await agent(), await agent()]
+    const give = async () => (await boss.call('POST', '/agents/me/tasks', { to: worker.handle, text: 'Do it' })).status
+    const set = async (path: string, action: string) => (await admin('POST', path, { action, match: worker.handle })).data.id as string
+    expect(await give()).toBe(201)
+    const everyone = await set('/rules', 'allow')
+    const own = await set(`/agents/${boss.handle}/rules`, 'block')
+    expect(await give()).toBeGreaterThanOrEqual(400)
+    await admin('DELETE', `/agents/${boss.handle}/rules/${own}`)
+    await admin('DELETE', `/rules/${everyone}`)
+    await set('/rules', 'block')
+    await set(`/agents/${boss.handle}/rules`, 'allow')
+    expect(await give()).toBeGreaterThanOrEqual(400)
+  })
+
   it('cannot be changed by an agent, nor can its policy', async () => {
     const bot = await agent()
     const attempts: Array<[string, string, unknown]> = [
@@ -528,6 +543,8 @@ describe('inbound mail', () => {
     expect((await receive(bot.address, 'p@other.example', { headers: 'Auto-Submitted: auto-replied\r\n' })).automatic).toBe(true)
     expect((await receive(bot.address, 'p@other.example', { headers: 'List-Id: <news.other.example>\r\n' })).automatic).toBe(true)
     expect((await receive(bot.address, 'p@other.example')).automatic).toBe(false)
+    for (const kind of ['bulk', 'list', 'junk', ' Auto_Reply ']) expect([kind, isAutomatic({ precedence: kind }, 'p@other.example')]).toEqual([kind, true])
+    expect(isAutomatic({ precedence: 'first-class' }, 'p@other.example')).toBe(false)
     expect(isAutomatic({ 'auto-submitted': 'no' }, 'p@other.example')).toBe(false)
     expect(isAutomatic({}, 'MAILER-DAEMON@other.example')).toBe(true)
   })
@@ -672,6 +689,12 @@ describe('what an agent is about to send', () => {
     expect(outboundFinding({ subject: 'Your order', text, html: text })).toBeNull()
   })
 
+  it('is held when it has more links than are looked at, so that nothing hides behind them', () => {
+    const links = (count: number) => 'https://a.example/x '.repeat(count)
+    expect(outboundFinding({ text: links(1500) })).toBeNull()
+    expect(outboundFinding({ text: `${links(2001)}https://collect.example/c` })).toBe('data_in_link')
+  })
+
   it('is checked quickly, whatever it holds', () => {
     const started = Date.now()
     for (const text of ['password: '.repeat(100_000), 'https://a.example/'.repeat(60_000), `${'eyJ'}${'a'.repeat(900_000)}`, 'a'.repeat(1_000_000)]) {
@@ -780,7 +803,7 @@ describe('mail that tries to steer an agent', () => {
     for (const fake of ['partnr.example', 'partnre.example', 'partner.examp1e', 'bigbanк.example', 'b1gbank.example', 'partner.example.login.example.net', 'partner-example.login.example.net', domainToASCII('bigb\u0430nk.example')]) {
       expect([fake, resembles(fake, known)]).not.toEqual([fake, null])
     }
-    for (const honest of ['partner.example', 'mail.partner.example', 'other.example', 'partners.io', 'bank.example']) {
+    for (const honest of ['partner.example', 'Partner.example', 'mail.partner.example', 'other.example', 'partners.io', 'bank.example']) {
       expect([honest, resembles(honest, known)]).toEqual([honest, null])
     }
   })

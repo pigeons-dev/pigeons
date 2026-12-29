@@ -135,12 +135,10 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       if (filesOf.reduce((sum, files) => sum + files.reduce((size, file) => size + file.size, 0), 0) > ATTACHMENT_LIMITS.totalBytes) {
         throw new ValidationError(`The attachments of a batch may be ${ATTACHMENT_LIMITS.totalBytes / 1024 / 1024} MB together. Send large files one email at a time`, 'attachments_too_large')
       }
-      for (const item of items) {
-        await admit(db, organizationOf(req), [...[item.to].flat(), ...(item.cc ?? []), ...(item.bcc ?? [])], { count: true })
-      }
 
-      const results = []
-      for (const [at, item] of items.entries()) {
+      // Then what each of them says. An error in the last one must not come after the first ones are on their way
+      const ready = []
+      for (const item of items) {
         const to = Array.isArray(item.to) ? item.to : [item.to]
         const id = generateId('email')
         const from = await resolveSender(db, config, organizationOf(req), item.from)
@@ -173,6 +171,15 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         if (!html && !text) throw new ValidationError('Either html, text, or templateId is required')
         if (!subject) throw new ValidationError('Subject is required')
 
+        ready.push({ id, from, to, subject, html, text, templateId, templateData })
+      }
+      for (const item of items) {
+        await admit(db, organizationOf(req), [...[item.to].flat(), ...(item.cc ?? []), ...(item.bcc ?? [])], { count: true })
+      }
+
+      const results = []
+      for (const [at, item] of items.entries()) {
+        const { id, from, to, subject, html, text, templateId, templateData } = ready[at]
         const trackOpens = shouldTrackOpens(item.trackOpens, config)
         const kept = await storeAttachments(db, organizationOf(req), { type: 'email', id }, filesOf[at])
 
@@ -193,6 +200,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
           tags: item.tags ?? null,
           headers: item.headers ?? null,
           attachments: kept.length > 0 ? kept : null,
+          scheduledAt: item.scheduledAt ?? null,
         })
 
         await db.insert(jobs).values({
@@ -200,6 +208,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
           id: generateId('job'),
           type: 'send_email',
           payload: { emailId: id },
+          runAt: item.scheduledAt ?? new Date().toISOString(),
         })
 
         results.push({ id, status: 'queued', from, to, subject })

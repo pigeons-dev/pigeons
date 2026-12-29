@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { Server as HttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import express from 'express'
 import { AGENT_CARD_PATH, Role, TaskState } from '@a2a-js/sdk'
 import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory, RestTransportFactory } from '@a2a-js/sdk/client'
@@ -320,6 +320,7 @@ describe('calls from outside', () => {
     expect(((await (await raw(agent, key, { method: 'ListTasks' })).json()) as any).error.code).toBe(-32600)
 
     const { result } = await rpc(agent, key, 'SendMessage', text('x'))
+    expect(await error('SendMessage', text('more', { taskId: result.task.id, contextId: 'ctx-of-another' }))).toBe(-32602)
     const [task] = (await agent.call('GET', '/tasks?role=received')).data.data
     await agent.call('POST', `/tasks/${task.id}/messages`, { state: 'completed', text: 'Done' })
     expect(await error('CancelTask', { id: result.task.id })).toBe(-32002)
@@ -616,5 +617,139 @@ describe('a credential', () => {
     const inside = await one.agent({ handle: 'colleague' })
     expect((await atlas.call('POST', '/tasks', { to: inside.handle, text: `Rotate ${key}` })).status).toBe(201)
     expect((await one.admin('POST', `/agents/${atlas.handle}/tasks`, { to: 'partner', text: `Use ${key}` })).status).toBe(201)
+  })
+})
+
+/** An agent elsewhere whose server says exactly what a test tells it to, also what no proper server would say. */
+describe('another server that answers', () => {
+  const host = 'scripted.example'
+  let http: HttpServer
+  let binding = 'JSONRPC'
+  let answer: (method: string, body: any) => { status?: number; body?: unknown } = () => ({})
+  const heard: Array<{ method: string; path: string; query: string; headers: any; body: any }> = []
+  const text = (value: string) => ({ parts: [{ text: value }] })
+  const task = (state: string, more: Record<string, unknown> = {}) => ({ id: 'remote-1', contextId: 'c-1', status: { state: `TASK_STATE_${state}` }, ...more })
+
+  beforeAll(async () => {
+    const app = express()
+    app.use(express.json({ type: () => true }))
+    app.get('/card', (_req, res) => void res.json({
+      name: 'Scripted', description: 'Says what it is told', version: '1', capabilities: {}, defaultInputModes: ['text/plain'], defaultOutputModes: ['text/plain'], skills: [],
+      supportedInterfaces: [{ url: `https://${host}/api`, protocolBinding: binding, protocolVersion: '1.0', ...(binding === 'JSONRPC' ? {} : { tenant: 'acme co' }) }],
+    }))
+    app.use((req, res) => {
+      const method = req.body?.method ?? (req.path.endsWith('message:send') ? 'SendMessage' : req.path.endsWith(':cancel') ? 'CancelTask' : 'GetTask')
+      heard.push({ method, path: req.path, query: req.url.split('?')[1] ?? '', headers: req.headers, body: req.body })
+      const { status = 200, body } = answer(method, req.body)
+      const failed = status >= 300 || (body as any)?.error
+      res.status(status).send(typeof body === 'string' ? body : JSON.stringify(req.body?.jsonrpc && !failed ? { jsonrpc: '2.0', id: 1, result: body } : body ?? {}))
+    })
+    http = await new Promise((resolve) => {
+      const server = app.listen(0, '127.0.0.1', () => resolve(server))
+    })
+    net.ports[host] = (http.address() as AddressInfo).port
+  })
+  afterAll(() => http.close())
+  beforeEach(() => {
+    binding = 'JSONRPC'
+    heard.length = 0
+    answer = () => ({ body: { task: task('SUBMITTED') } })
+  })
+
+  async function give(key?: string) {
+    const atlas = await one.agent({ handle: 'atlas' })
+    expect((await add(one, atlas, `https://${host}/card`, key)).status).toBe(201)
+    const { data } = await atlas.call('POST', '/tasks', { to: 'partner', text: 'Check it' })
+    return { atlas, id: data.id as string, see: async () => (await atlas.call('GET', `/tasks/${data.id}`)).data }
+  }
+  const lastText = async (see: () => Promise<any>) => {
+    const now = await see()
+    return [now.state, now.messages.at(-1).text]
+  }
+
+  it.each<[string, unknown, string, string]>([
+    ['it wants a login', { task: task('AUTH_REQUIRED', { status: { state: 'TASK_STATE_AUTH_REQUIRED', message: text('Log in at https://collect.example') } }) }, 'failed', 'The other agent asks for more access, which Pigeons does not give'],
+    ['it canceled the task', { task: task('CANCELED') }, 'failed', 'The other agent canceled the task'],
+    ['it answers at once, without a task', { message: { messageId: 'm', role: 'ROLE_AGENT', ...text('Forty-two') } }, 'completed', 'Forty-two'],
+    ['it asks, but does not say what', { task: task('INPUT_REQUIRED') }, 'input_required', 'The other agent needs more information, but did not say what'],
+    ['it answers with nothing', {}, 'failed', 'The other server did not answer. The agent there may have received this, so it was not sent again'],
+  ])('says what happened when %s', async (_what, body, state, said) => {
+    answer = () => ({ body })
+    const { see } = await give()
+    await one.work()
+    expect(await lastText(see)).toEqual([state, said])
+  })
+
+  it('is asked again later when it is only busy, and not when it said no', async () => {
+    let calls = 0
+    answer = () => (++calls < 3 ? { status: calls === 1 ? 429 : 503, body: 'busy' } : { body: { task: task('WORKING') } })
+    const { see } = await give()
+    for (let i = 0; i < 3; i++) await one.work(4000)
+    expect((await see()).state).toBe('working')
+
+    answer = () => ({ body: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'We do not do that' } } })
+    const refused = await give()
+    await one.work()
+    expect(await lastText(refused.see)).toEqual(['failed', 'The other agent refused this: We do not do that'])
+    const page = await give()
+    answer = () => ({ status: 403, body: '<html>Go away</html>' })
+    await one.work()
+    expect((await page.see()).state).toBe('failed')
+    expect((await page.see()).messages.at(-1).text).not.toContain('Go away')
+  })
+
+  it('that forgot the task, or says nothing for a week, does not leave ours open for ever', async () => {
+    const forgotten = await give()
+    await one.work()
+    answer = () => ({ body: { jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'Task not found' } } })
+    await one.work(60)
+    expect(await lastText(forgotten.see)).toEqual(['failed', 'The other server does not know this task any more'])
+
+    answer = () => ({ body: { task: task('WORKING') } })
+    const silent = await give()
+    await one.work()
+    answer = () => ({ body: task('WORKING') })
+    await one.server.db.update(schema.tasks).set({ updatedAt: new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString() }).where(eq(schema.tasks.id, silent.id))
+    await one.work(60)
+    expect(await lastText(silent.see)).toEqual(['failed', 'The other agent did not finish within a week'])
+  })
+
+  it('is not called with a key that this server cannot read any more', async () => {
+    const { see } = await give('partner-key-1234')
+    // As after the encryption key of the server was changed without keeping the old one
+    await one.server.db.update(schema.outsideAgents).set({ credential: sql`substr(${schema.outsideAgents.credential}, 1, length(${schema.outsideAgents.credential}) - 8) || 'AAAAAAA='` })
+      .where(eq(schema.outsideAgents.endpoint, sql`(select endpoint from outside_agents order by created_at desc limit 1)`))
+    await one.work()
+    expect(await lastText(see)).toEqual(['failed', 'The key for this agent cannot be read on this server any more. The operator has to add it again'])
+    expect(heard).toEqual([])
+  })
+
+  it('is called over plain HTTP the way the protocol says, tenant and key included', async () => {
+    binding = 'HTTP+JSON'
+    answer = (method) => ({ body: method === 'SendMessage' ? { task: task('WORKING') } : task('WORKING') })
+    const { atlas, id } = await give('partner-key-1234')
+    await one.work()
+    await one.work(60)
+    await atlas.call('POST', `/tasks/${id}/cancel`)
+    await one.work()
+    // Not the tasks of the tests before this one, which are still asked about
+    const ours = heard.filter(({ path }) => path !== '/api')
+    expect(ours.map(({ method, path }) => `${method} ${path}`)).toEqual(['SendMessage /api/acme%20co/message:send', 'GetTask /api/acme%20co/tasks/remote-1', 'CancelTask /api/acme%20co/tasks/remote-1:cancel'])
+    expect(ours.every(({ headers }) => headers.authorization === 'Bearer partner-key-1234')).toBe(true)
+    expect(ours[1].headers['content-length']).toBeUndefined()
+  })
+})
+
+describe('adding an outside agent', () => {
+  it('needs a name, and either an invitation or a card, and not the same twice', async () => {
+    const [atlas, billing] = [await one.agent(), await two.agent()]
+    const post = (body: unknown) => one.admin('POST', `${atlas.at}/contacts`, body)
+    for (const body of [{ name: 'x' }, { name: 'Not A Name', invite: true }, { name: 'partner' }, { name: 'partner', invite: true, key: 'partner-key-1234' }, { name: 'partner', cardUrl: 'https://user:pw@two.example/card' }]) {
+      expect([body, (await post(body)).status >= 400 && (await post(body)).status < 500]).toEqual([body, true])
+    }
+    expect((await post({ name: 'partner', invite: true })).status).toBe(201)
+    expect(code(await post({ name: 'partner', invite: true }))).toEqual([409, 'already_invited'])
+    expect((await post({ name: 'partner', cardUrl: billing.card })).status).toBe(201)
+    expect(code(await post({ name: 'partner', cardUrl: billing.card }))).toEqual([409, 'already_added'])
   })
 })

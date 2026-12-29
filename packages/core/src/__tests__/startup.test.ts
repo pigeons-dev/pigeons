@@ -39,6 +39,8 @@ async function start(settings: Record<string, string | undefined>, folder = mkdt
   const port = await freePort()
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
+    // When the run is measured, the started server is measured too
+    ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}),
     HOME: folder,
     // Nothing reaches AWS: the address answers nobody
     AWS_ENDPOINT_URL: 'http://127.0.0.1:1',

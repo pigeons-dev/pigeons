@@ -3,6 +3,8 @@
 /** Stands in for SES: remembers which domains exist, and records what was sent. */
 export const ses = {
   identities: new Set<string>(),
+  /** What SES says about the DKIM records of a domain. Left out, they were found */
+  dkim: {} as Record<string, { SigningEnabled?: boolean; Status: string }>,
   sent: [] as any[],
   /** Runs before each send, so a test can slow it down or make it fail */
   beforeSend: undefined as undefined | (() => Promise<void>),
@@ -34,7 +36,7 @@ export function mockSes() {
           throw named('NotFoundException')
         }
         if (kind === 'delete') ses.identities.delete(input.EmailIdentity)
-        return { DkimAttributes: { Tokens: ['a', 'b', 'c'], Status: 'SUCCESS' } }
+        return { DkimAttributes: { Tokens: ['a', 'b', 'c'], ...(ses.dkim[input.EmailIdentity] ?? { SigningEnabled: true, Status: 'SUCCESS' }) } }
       }
     },
     SendEmailCommand: command('send'),

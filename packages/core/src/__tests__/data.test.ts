@@ -24,6 +24,7 @@ import { processInboundEmail } from '../services/inbound.js'
 import { ORGANIZATION_TABLES } from '../services/organization-service.js'
 import { EXPORTED_TABLES, NOT_EXPORTED, pruneMessages, pruneRecords, struck } from '../services/retention.js'
 import { withoutAddresses } from '../utils/log.js'
+import { unseal } from '../middleware/idempotency.js'
 import { generateId } from '../utils/id.js'
 
 // What is kept, for how long, and how it is taken out again.
@@ -183,6 +184,25 @@ describe('a person who asks to be forgotten', () => {
     expect(again.data.error.code).toBe('recipient_suppressed')
     expect((await admin('GET', '/suppressions')).data.data[0].address).toMatch(/^sha256:[0-9a-f]{64}$/)
     expect((await admin('GET', '/audit?action=person.erased')).data.data[0].target).not.toContain('@')
+  })
+
+  it('is taken out of what was sent to webhooks, of stored answers, and of conversations that go on', async () => {
+    const person = 'passing@elsewhere.example'
+    const { data: hook } = await admin('POST', '/webhooks', { url: 'https://hooks.example/x', events: ['email.sent'] })
+    const row = (payload: Record<string, unknown>, responseBody: string | null = null) => ({ id: generateId('webhookDelivery'), organizationId: 'org_default', webhookId: hook.id, eventType: 'email.sent', payload, responseBody })
+    // More of them than are deleted at once
+    await server.db.insert(schema.webhookDeliveries).values([...Array.from({ length: 130 }, () => row({ to: [person] })), row({}, `Thanks for ${person}`), row({ to: [`not-${person}`] }, 'kept')])
+    const body = { to: person, subject: 'S', text: 'T' }
+    const stored = await server.call(server.defaultKey, 'POST', '/emails', body, { 'Idempotency-Key': 'passing-1' })
+    expect(stored.status).toBe(201)
+    await server.call(server.defaultKey, 'POST', '/emails', { ...body, to: 'else@elsewhere.example' }, { 'Idempotency-Key': 'passing-2' })
+
+    await admin('POST', '/organization/erase', { address: person })
+    const left = await server.db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.webhookId, hook.id))
+    expect(left.map((delivery) => delivery.responseBody)).toEqual(['kept'])
+    // They are encrypted here, so they can only be told apart by reading them the way the server does
+    const answers = (await server.db.select().from(schema.idempotencyKeys)).map((row) => JSON.stringify(unseal(row.response, row.key)))
+    expect([answers.some((answer) => answer.includes(person)), answers.some((answer) => answer.includes('else@elsewhere.example'))]).toEqual([false, true])
   })
 
   it('leaves alone an address that only ends or begins the same', () => {

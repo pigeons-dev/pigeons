@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import {
   agents, apiKeys, approvalLinks, approvals, attachments, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
@@ -10,6 +10,7 @@ import { audit } from './audit.js'
 import { clearSentContent, sweepAttachments } from './attachments.js'
 import { hashedAddress, PROTECTION } from './sending.js'
 import { FINISHED } from './tasks.js'
+import { unseal } from '../middleware/idempotency.js'
 import { NotFoundError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
@@ -140,6 +141,32 @@ export function struck(text: string, address: string): string {
 const names = (text: string | null, address: string): boolean => text !== null && struck(text, address) !== text
 
 /**
+ * Deletes stored answers that name the address. They are encrypted when the server has a key, so the database cannot
+ * look into them, and each has to be read here. One that cannot be read any more is deleted as well.
+ */
+async function eraseAnswers(db: DB, organizationId: string, address: string): Promise<void> {
+  const named = (row: { key: string; response: unknown }) => {
+    try {
+      return names(asText(unseal(row.response, row.key)), address)
+    } catch {
+      return true
+    }
+  }
+  for (let after = ''; ; ) {
+    const rows = await db
+      .select({ key: idempotencyKeys.key, response: idempotencyKeys.response })
+      .from(idempotencyKeys)
+      .where(inOrganization(idempotencyKeys, organizationId, gt(idempotencyKeys.key, after)))
+      .orderBy(asc(idempotencyKeys.key))
+      .limit(100)
+    const found = rows.filter(named).map((row) => row.key)
+    if (found.length > 0) await db.delete(idempotencyKeys).where(inOrganization(idempotencyKeys, organizationId, inArray(idempotencyKeys.key, found)))
+    if (rows.length < 100) return
+    after = rows[rows.length - 1].key
+  }
+}
+
+/**
  * Removes everything the organization holds about one address: the contact, the mail to and from it, held messages
  * and rules that name it. The address stays suppressed, as a hash, unless `keepContactable` is set: someone who asks
  * to be forgotten does not want the next campaign either.
@@ -194,14 +221,11 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
   ).length
 
   // Records that name the address in passing: what was sent to webhooks, stored answers, and the log
-  const sent = await db.select({ id: webhookDeliveries.id, text: webhookDeliveries.payload }).from(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, holds(webhookDeliveries.payload, address)))
-  for (const ids of inHundreds(sent.filter((row) => names(asText(row.text), address)).map((row) => row.id))) {
+  const sent = await db.select({ id: webhookDeliveries.id, text: webhookDeliveries.payload, answer: webhookDeliveries.responseBody }).from(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, or(holds(webhookDeliveries.payload, address), holds(webhookDeliveries.responseBody, address))))
+  for (const ids of inHundreds(sent.filter((row) => names(asText(row.text), address) || names(row.answer, address)).map((row) => row.id))) {
     await db.delete(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, inArray(webhookDeliveries.id, ids)))
   }
-  const answered = await db.select({ key: idempotencyKeys.key, text: idempotencyKeys.response }).from(idempotencyKeys).where(inOrganization(idempotencyKeys, organizationId, holds(idempotencyKeys.response, address)))
-  for (const keys of inHundreds(answered.filter((row) => names(asText(row.text), address)).map((row) => row.key))) {
-    await db.delete(idempotencyKeys).where(inOrganization(idempotencyKeys, organizationId, inArray(idempotencyKeys.key, keys)))
-  }
+  await eraseAnswers(db, organizationId, address)
   const logged = await db
     .select({ id: auditLog.id, actor: auditLog.actor, target: auditLog.target, detail: auditLog.detail })
     .from(auditLog)

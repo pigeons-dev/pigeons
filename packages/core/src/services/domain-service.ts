@@ -162,9 +162,8 @@ export async function verifyDomain(db: DB, config: Config, organizationId: strin
     new GetEmailIdentityCommand({ EmailIdentity: dom.domain }),
   )
 
-  const dkimVerified =
-    response.DkimAttributes?.Status === 'SUCCESS' ||
-    response.DkimAttributes?.SigningEnabled === true
+  // SES found the records in DNS. SigningEnabled says nothing about that: it is on from the start, for any domain
+  const dkimVerified = response.DkimAttributes?.Status === 'SUCCESS'
   const verificationStatus = dkimVerified ? 'verified' : 'pending'
 
   const updatedRecords = (dom.records ?? []).map((r) => {

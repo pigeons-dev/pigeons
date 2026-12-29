@@ -11,13 +11,16 @@ import { NotFoundError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
+/** What the worker understands. Anything else would be no delay at all, and the next email would go out at once */
+const DELAY = /^[1-9]\d{0,5}[smhd](?![\s\S])/
+
 const stepSchema = z.object({
   type: z.enum(['email', 'delay', 'condition']),
   topicId: z.string().optional(),
   templateId: z.string().optional(),
   templateData: z.record(z.string(), z.unknown()).optional(),
   subject: z.string().optional(),
-  delayDuration: z.string().optional(),
+  delayDuration: z.string().regex(DELAY, 'A delay is a number and s, m, h or d, such as 30m, 12h or 1d').optional(),
   condition: z.record(z.string(), z.unknown()).optional(),
 })
 

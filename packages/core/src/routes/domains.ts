@@ -12,11 +12,15 @@ import { actorOf, organizationOf } from '../middleware/context.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
+/** Names of up to 63 letters, digits and hyphens with dots between them, and one of letters at the end (or xn--..., in another alphabet) */
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])(?![\s\S])/i
+
 const addDomainSchema = z.object({
   domain: z
     .string()
     .min(1)
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, 'Invalid domain format'),
+    .max(253)
+    .regex(DOMAIN, 'Invalid domain format'),
   capabilities: z
     .object({
       sending: z.boolean().default(true),
