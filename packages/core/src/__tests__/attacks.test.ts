@@ -23,6 +23,7 @@ import { deliverWebhook, signStandardWebhook } from '../services/webhook-service
 import { formatSender } from '../utils/address.js'
 import { sendEmail } from '../services/email-sender.js'
 import { pruneRecords } from '../services/retention.js'
+import { ORGANIZATION_TABLES } from '../services/organization-service.js'
 import { generateId } from '../utils/id.js'
 
 // What someone who means harm would try. Each of these worked once, or was close to it.
@@ -570,6 +571,56 @@ describe('what the server answers', () => {
       direct.close()
     }
   })
+})
+
+describe('the doors that take no key', () => {
+  it('answer nonsense with a refusal, change nothing, and call nobody', async () => {
+    // Behind a proxy, so that each request can come from an address of its own and none is stopped by a limit
+    const open = await startServer({ ...config, baseUrl: 'https://pigeons.example.com', trustProxy: 1 })
+    let caller = 0
+    const called = vi.spyOn(globalThis, 'fetch')
+    try {
+      const { data: made } = await open.call(open.defaultKey, 'POST', '/agents', { handle: 'door', email: 'door@example.com' })
+      const rows = async () => JSON.stringify(await Promise.all(ORGANIZATION_TABLES.map((table) => open.db.select().from(table))))
+      const before = await rows()
+
+      const ids = ['none', made.id, '%00', '..%2f..%2fv1%2fapi-keys', 'x'.repeat(2000), '%F0%9F%90%A6', "'%20OR%201=1--"]
+      const unsigned = { Type: 'Notification', TopicArn: 'arn:aws:sns:us-east-1:123456789012:someone-elses', MessageId: 'm', Message: JSON.stringify({ eventType: 'Bounce', mail: { messageId: 'x' }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'door@example.com' }] } }) }
+      const subscribe = { Type: 'SubscriptionConfirmation', TopicArn: unsigned.TopicArn, SubscribeURL: 'https://collect.example/confirm', Token: 't' }
+      const bodies: Array<[string, string]> = [
+        ['application/json', ''], ['application/json', '{'], ['application/json', '[]'], ['application/json', 'null'], ['application/json', '"text"'],
+        ['application/json', JSON.stringify(unsigned)], ['text/plain', JSON.stringify(unsigned)], ['text/plain', JSON.stringify(subscribe)], ['application/json', JSON.stringify(subscribe)],
+        ['application/json', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: { role: 'user', parts: [{ kind: 'text', text: 'hi' }] } } })],
+        ['application/json', JSON.stringify({ type: 'url_verification', challenge: 'c' })],
+        ['application/x-www-form-urlencoded', 'id=apr_1&decision=approve&kind=message'], ['application/x-www-form-urlencoded', 'payload=%7B%22type%22%3A%22block_actions%22%7D'],
+        ['application/octet-stream', '\u0000\u0001\u0002'], ['text/xml', '<a/>'], ['application/json', '{"a":'.repeat(2000) + '1' + '}'.repeat(2000)],
+      ]
+      const doors: Array<[string, (id: string) => string]> = [
+        ['GET', () => '/health'], ['GET', (id) => `/v1/t/${id}`], ['GET', (id) => `/v1/u/${id}`], ['POST', (id) => `/v1/u/${id}`], ['GET', (id) => `/v1/a/${id}`], ['POST', (id) => `/v1/a/${id}`],
+        ['POST', () => '/v1/internal/ses/events'], ['POST', () => '/v1/internal/ses/inbound'], ['POST', (id) => `/v1/slack/events/${id}`], ['GET', () => '/v1/slack/oauth?code=x&state=y'],
+        ['GET', (id) => `/a2a/${id}/.well-known/agent-card.json`], ['POST', (id) => `/a2a/${id}`], ['GET', (id) => `/a2a/${id}/tasks/x`], ['POST', (id) => `/a2a/${id}/message:send`], ['DELETE', (id) => `/a2a/${id}`],
+      ]
+      const failures: string[] = []
+      for (const [method, door] of doors) {
+        for (const id of door('a') === door('b') ? ['none'] : ids) {
+          for (const [type, body] of method === 'POST' ? bodies : [['', '']]) {
+            const from = { 'x-forwarded-for': `198.51.${Math.floor(++caller / 250)}.${caller % 250}` }
+            const reply = await fetch(`${open.url}${door(id)}`, { method, headers: type ? { 'content-type': type, ...from } : from, body: method === 'POST' ? body : undefined })
+            if (reply.status >= 500 || reply.status === 429) failures.push(`${method} ${door(id).slice(0, 60)} ${type} ${body.slice(0, 40)} -> ${reply.status}`)
+            await reply.arrayBuffer()
+          }
+        }
+      }
+      expect(failures).toEqual([])
+      expect(await rows()).toBe(before)
+      // Nothing was fetched on the say-so of a stranger: not the address to confirm, and no certificate of a topic that is not ours
+      const outside = called.mock.calls.map(([url]) => String(url)).filter((url) => !url.startsWith(open.url))
+      expect(outside).toEqual([])
+    } finally {
+      called.mockRestore()
+      open.close()
+    }
+  }, 60_000)
 })
 
 describe('a webhook secret that got out', () => {

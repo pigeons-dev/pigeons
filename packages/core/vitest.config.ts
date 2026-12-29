@@ -6,5 +6,7 @@ export default defineConfig({
     include: ['src/**/*.test.ts'],
     // No test reaches AWS. A call that a test forgot to replace fails here, on this machine, at once
     env: { AWS_ENDPOINT_URL: 'http://127.0.0.1:1', AWS_MAX_ATTEMPTS: '1' },
+    // pnpm test:coverage. Templates render in a thread of their own, which the count does not see
+    coverage: { include: ['src/**/*.ts'], exclude: ['src/__tests__/**'], reporter: ['text-summary', 'json-summary'] },
   },
 })

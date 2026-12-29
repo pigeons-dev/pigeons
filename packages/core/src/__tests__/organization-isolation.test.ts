@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { eq, getTableName } from 'drizzle-orm'
 import type { Router } from 'express'
@@ -10,7 +11,8 @@ import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { ORGANIZATION_TABLES } from '../services/organization-service.js'
 import { createApprovalRoutes } from '../routes/approvals.js'
-import { createRuleRoutes } from '../routes/organizations.js'
+import { createOrganizationRoutes, createOwnOrganizationRoutes, createRuleRoutes } from '../routes/organizations.js'
+import { createAuditRoutes } from '../routes/audit.js'
 import { createAgentRoutes } from '../routes/agents.js'
 import { createApiKeyRoutes } from '../routes/api-keys.js'
 import { createCampaignRoutes } from '../routes/campaigns.js'
@@ -30,6 +32,9 @@ let server: Server
 let owner: string // organization A's id
 let ownerKey: string
 let otherKey: string
+let junkKey: string
+/** Keys of organization A that may do less than its admin key */
+const lesser = { reader: '', topicsOnly: '', watcher: '' }
 const ids: Record<string, string> = {}
 
 /** One row in every table, all belonging to organization A. */
@@ -87,6 +92,16 @@ async function fill() {
 
   const [thread] = await server.db.select().from(schema.threads)
   ids.thread = thread.id
+
+  // An agent that has nothing to do with any of the above, and two admin keys that may do less
+  await make('/agents', { handle: 'watcher' })
+  lesser.watcher = (await make('/api-keys', { name: 'watcher', agent: 'watcher' })).key
+  lesser.reader = (await make('/api-keys', { name: 'reader', readOnly: true })).key
+  lesser.topicsOnly = (await make('/api-keys', { name: 'topics', scopes: ['topics:read'] })).key
+  // An organization of its own for requests that make no sense, so that nothing above is touched by them
+  junkKey = (await server.call(PLATFORM_KEY, 'POST', '/organizations', { name: 'Junk' })).data.apiKey
+  // Used once, as a key in use is: one that never worked is told to wait when wrong keys come from its address
+  for (const key of Object.values(lesser)) expect((await server.call(key, 'GET', '/api-keys/self')).status).toBe(200)
   ids.delivery = generateId('webhookDelivery')
   await server.db.insert(schema.webhookDeliveries).values({
     id: ids.delivery, organizationId: owner, webhookId: ids.webhook, eventType: 'email.sent', payload: {},
@@ -99,6 +114,19 @@ async function ownerRows() {
     rows[getTableName(table)] = await server.db.select().from(table).where(eq(table.organizationId, owner))
   }
   return rows
+}
+
+/** The same, without the time a key was last used: asking with a key of the organization itself moves that, and nothing else may move. */
+async function ownerRowsButUse() {
+  const rows = await ownerRows()
+  return { ...rows, api_keys: (rows.api_keys as Array<Record<string, unknown>>).map((key) => ({ ...key, lastUsedAt: null, updatedAt: null })) }
+}
+
+/** The names of the tables in which something differs, with what, so a failure says where to look. */
+function differences(before: Record<string, unknown[]>, after: Record<string, unknown[]>) {
+  return Object.keys(before)
+    .filter((table) => JSON.stringify(before[table]) !== JSON.stringify(after[table]))
+    .map((table) => `${table}: ${JSON.stringify(after[table].filter((row) => !before[table].some((old) => JSON.stringify(old) === JSON.stringify(row)))).slice(0, 600)}`)
 }
 
 beforeAll(async () => {
@@ -225,6 +253,147 @@ describe('another organization', () => {
     expect((await server.call(otherKey, 'POST', '/api-keys', { name: 'k', agent: ids.agent })).status).toBe(404)
   })
 })
+
+// ---------------------------------------------------------------------------
+// The same routes, asked by someone of the organization itself who may not
+// ---------------------------------------------------------------------------
+
+/** Routers that take no id of a single thing first, or check who is asking by themselves */
+const more: Array<{ prefix: string; router: Router }> = [
+  { prefix: '/organization', router: createOwnOrganizationRoutes(db, multiConfig) },
+  { prefix: '/audit', router: createAuditRoutes(db) },
+]
+
+interface Asked {
+  method: string
+  /** As the router knows it, for the name of the test */
+  path: string
+  /** With the ids of organization A's things filled in */
+  url: string
+  prefix: string
+}
+
+const fillIn = (path: string, first: string) =>
+  path
+    .replace(/^\/:\w+/, `/${first}`)
+    .replace(':messageId', ids.message)
+    .replace(':threadId', ids.thread)
+    .replace(':taskId', ids.task)
+    .replace(':slackMessageId', ids.slackMessage)
+    .replace(':contact', ids.outside)
+    .replace(':ruleId', ids.rule)
+    .replace(':deliveryId', ids.delivery)
+    .replace(':change', 'pause')
+
+/** Every route of the API with the first id each router knows. Built when a test runs: the ids exist only then. */
+const everyRoute = (): Asked[] =>
+  [...routers, ...more.map((entry) => ({ ...entry, id: () => [] as string[] }))].flatMap(({ prefix, router, id }) =>
+    routesOf(router).map(({ method, path }) => ({ method, path, prefix, url: prefix + fillIn(path, id()[0] ?? 'none') })),
+  )
+
+const CONTENT = ['message', 'thread', 'email', 'contact', 'template', 'campaign', 'sequence', 'webhook', 'approval', 'task', 'slackMessage', 'rule', 'organizationRule', 'suppression', 'delivery', 'outside'] as const
+
+describe('every route of the API', () => {
+  it('is in the lists above, so that a new router cannot go untested', () => {
+    const source = readFileSync(new URL('../app.ts', import.meta.url), 'utf8')
+    const mounted = [...source.matchAll(/api\.use\('(\/[a-z/-]+)'/g)].map((match) => match[1]).sort()
+    expect(mounted.length).toBeGreaterThan(15)
+    expect([...routers, ...more].map(({ prefix }) => prefix).concat('/organizations', '/api-keys/self').sort()).toEqual(mounted)
+    for (const route of everyRoute()) expect(route.url, `${route.method} ${route.prefix}${route.path}`).not.toContain(':')
+  })
+
+  it('changes nothing for a key that only reads', async () => {
+    const before = await ownerRowsButUse()
+    for (const { method, url, path } of everyRoute()) {
+      if (method === 'GET') continue
+      const reply = await server.call(lesser.reader, method, url, bodyFor(method, path))
+      expect([`${method} ${url}`, reply.status, reply.data?.error?.code]).toEqual([`${method} ${url}`, 403, 'read_only_key'])
+    }
+    expect(differences(before, await ownerRowsButUse())).toEqual([])
+  })
+
+  it('is closed to a key whose scopes do not name it', async () => {
+    const before = await ownerRowsButUse()
+    for (const { method, url, path, prefix } of everyRoute()) {
+      if ((prefix === '/topics' && method === 'GET') || (prefix === '/organization' && method === 'GET' && path === '/')) continue
+      const reply = await server.call(lesser.topicsOnly, method, url, bodyFor(method, path))
+      expect([`${method} ${url}`, reply.status], JSON.stringify(reply.data)).toEqual([`${method} ${url}`, 403])
+    }
+    expect(differences(before, await ownerRowsButUse())).toEqual([])
+  })
+
+  it('shows an agent nothing of another agent and lets it change nothing of the organization', async () => {
+    const before = await ownerRowsButUse()
+    const hidden = CONTENT.map((name) => ids[name])
+    const opened: string[] = []
+    for (const { method, url, path } of everyRoute()) {
+      const reply = await server.call(lesser.watcher, method, url, bodyFor(method, path))
+      const name = `${method} ${url}`
+      expect(reply.status, `${name}: ${JSON.stringify(reply.data)}`).toBeLessThan(500)
+      if (reply.status < 300) opened.push(name)
+      // A refusal repeats the id that was asked for, and says nothing more
+      const seen = reply.status < 300 ? JSON.stringify(reply.data) : ''
+      for (const id of hidden) expect(seen.includes(id), `${name} shows ${id}`).toBe(false)
+    }
+    // What an agent's own key gets an answer from at all. Everything here is about itself
+    expect(opened.sort()).toEqual(AGENT_MAY.sort())
+    expect(differences(before, await ownerRowsButUse())).toEqual([])
+  })
+
+  it('is closed to the key of an organization where the platform key is needed, and to the platform key elsewhere', async () => {
+    for (const { method, path } of routesOf(createOrganizationRoutes(db, multiConfig))) {
+      const url = `/organizations${fillIn(path, owner).replace(':domain', 'alpha.example')}`
+      for (const key of [ownerKey, lesser.watcher, lesser.reader]) {
+        const reply = await server.call(key, method, url, method === 'GET' || method === 'DELETE' ? undefined : {})
+        expect([`${method} ${url}`, reply.status]).toEqual([`${method} ${url}`, 403])
+      }
+    }
+    for (const { method, url, path } of everyRoute()) {
+      const reply = await server.call(PLATFORM_KEY, method, url, bodyFor(method, path))
+      expect([`${method} ${url}`, reply.status], JSON.stringify(reply.data)).toEqual([`${method} ${url}`, 403])
+    }
+  })
+
+  it('answers what it cannot read with a refusal, and never with a server error', async () => {
+    const deep = JSON.parse('{"a":'.repeat(40) + '1' + '}'.repeat(40))
+    const bodies: unknown[] = [[], 'text', 7, null, { to: { $ne: null }, id: ['a', 'b'], limit: -1 }, deep, { name: 'x'.repeat(100_000) }, { email: 'a@b.example', tags: 'not-a-list', scopes: {}, events: 5, steps: 'now', policy: [], limits: 'none' }]
+    const strange = ['%00', '..%2f..%2fapi-keys', 'x'.repeat(3000), '%F0%9F%90%A6', "'%20OR%201=1--", '-1', 'null', '%7B%7D']
+    const queries = ['?limit=1e99&cursor=%00', '?cursor=bm90LWEtY3Vyc29y', '?limit[]=1&limit[]=2', '?status[$ne]=x&label=%00', '?direction=sideways&thread_id=..']
+    const failures: string[] = []
+    for (const { method, path, prefix } of everyRoute()) {
+      const asked: Array<[string, unknown]> = []
+      if (path.includes(':')) for (const id of strange) asked.push([prefix + path.replace(/:\w+/g, id), method === 'GET' || method === 'DELETE' ? undefined : {}])
+      if (method === 'GET') for (const query of queries) asked.push([prefix + fillIn(path, 'none') + query, undefined])
+      else if (method !== 'DELETE') for (const body of bodies) asked.push([prefix + fillIn(path, 'none'), body])
+      for (const [url, body] of asked) {
+        const reply = await fetch(`${server.url}/v1${url}`, { method, headers: { 'x-api-key': junkKey, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+        if (reply.status >= 500) failures.push(`${method} ${url.slice(0, 80)} ${JSON.stringify(body)?.slice(0, 60)} -> ${reply.status}`)
+      }
+    }
+    expect(failures).toEqual([])
+  }, 60_000)
+
+  // Last in this group: it uses up the wrong keys that this address may send in a minute
+  it('refuses a request without a key, and with one that is wrong, cut short or of another kind', async () => {
+    const wrong = [undefined, 'pgn_' + 'x'.repeat(40), ownerKey.slice(0, -1), 'pgn_a2a_' + 'x'.repeat(40), 'Bearer ' + ownerKey, '']
+    for (const { method, url } of everyRoute()) {
+      for (const key of wrong) {
+        const reply = await fetch(`${server.url}/v1${url}`, { method, headers: { 'content-type': 'application/json', ...(key === undefined ? {} : { 'x-api-key': key }) }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' })
+        // After thirty wrong keys the address is told to wait, which refuses just as well
+        expect([401, 429], `${method} ${url} with ${key === undefined ? 'no key' : key.slice(0, 12)}`).toContain(reply.status)
+        expect(Object.keys((await reply.json()) as object)).toEqual(['error'])
+      }
+    }
+    // The key is read from its own header and from nowhere else
+    expect([401, 429]).toContain((await fetch(`${server.url}/v1/agents?api_key=${ownerKey}&x-api-key=${ownerKey}`, { headers: { authorization: `Bearer ${ownerKey}` } })).status)
+  })
+})
+
+/**
+ * Everything that answers an agent's key when it asks with the ids of others. Each line is a decision: its own
+ * approvals, its own mailboxes, and the name of its organization. A route that turns up here unasked is a leak.
+ */
+const AGENT_MAY = ['GET /approvals/', 'GET /inboxes/', 'GET /organization/']
 
 describe('deleting an organization', () => {
   it('removes every row it had and leaves the others alone', async () => {

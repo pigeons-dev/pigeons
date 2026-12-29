@@ -112,7 +112,10 @@ export function loadConfig(): Config {
   })
 
   if (!result.success) {
-    const errors = result.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`)
+    // Named the way it is set: PIGEONS_AWS_REGION, not aws.region
+    const variable = (path: PropertyKey[]) =>
+      `PIGEONS_${path.filter((part) => typeof part === 'string').join('_').replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase()}`
+    const errors = result.error.issues.map((i) => `  - ${variable(i.path)}: ${i.message}`)
     console.error('Configuration errors:\n' + errors.join('\n'))
     process.exit(1)
   }

@@ -208,6 +208,11 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
   router.get('/sending', async (req, res, next) => {
     try {
       requireAdmin(req)
+      // These routes stand outside the scope check of the others. How much was sent and how it fared is statistics
+      const { scopes } = apiKeyOf(req)
+      if (!grants(scopes ?? null, 'stats', 'read') && !grants(scopes ?? null, 'domains', 'read')) {
+        throw new ForbiddenError("This API key needs the 'stats:read' or the 'domains:read' scope")
+      }
       res.json(await sendingOf(db, organizationOf(req)))
     } catch (err) {
       next(err)
@@ -262,11 +267,14 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
     try {
       requireAdmin(req)
       const key = apiKeyOf(req)
-      const body = settingsSchema.parse(req.body)
       const needs = (resource: 'domains' | 'agents') => {
         if (grants(key.scopes ?? null, resource, 'write')) return
         throw new ForbiddenError(`This API key needs the '${resource}:write' scope`)
       }
+      // Every setting belongs to one of the two. A key that may change neither is refused before anything is read
+      if (!grants(key.scopes ?? null, 'domains', 'write') && !grants(key.scopes ?? null, 'agents', 'write')) needs('domains')
+      const body = settingsSchema.parse(req.body)
+      if (Object.keys(body).length === 0) throw new ValidationError('Name a setting to change')
       if (body.defaultDomain !== undefined || body.fromEmail !== undefined) needs('domains')
       // Whoever sets the approver decides who can release held messages
       if (body.approverEmail !== undefined || body.aiNotice !== undefined) needs('agents')
