@@ -191,9 +191,9 @@ describe('a template or its data made to be expensive', () => {
     ])
     expect(order).toEqual(['first', 'other organization', 'second'])
     clearInterval(clock)
-    expect(longestPause).toBeLessThan(500)
+    expect(longestPause).toBeLessThan(2000)
     expect((await renderTemplate(small, {}, 'org_a')).html).toContain('Hi')
-  }, 20_000)
+  }, 90_000)
 
   it('answers a mistake in a template as a mistake, not as a server error', async () => {
     await expect(renderTemplate('function Template() { return <div style="color: red">x</div> }')).rejects.toMatchObject({

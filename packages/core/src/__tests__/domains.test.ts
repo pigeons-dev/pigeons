@@ -7,6 +7,7 @@ vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetc
 import { multiConfig, singleConfig, startServer, PLATFORM_KEY } from './helpers/multi-tenant.js'
 import { ses } from './helpers/ses.js'
 import * as schema from '../db/schema.js'
+import { organizationForAddress, requireOwnDomain, resolveSender } from '../services/domain-policy.js'
 
 // Who may use a domain, and when it counts as theirs. An organization's own verified domains do not count as outside,
 // so a domain that is called verified without proof is a way around the daily limit.
@@ -91,5 +92,45 @@ describe('a domain', () => {
       expect(ses.identities.has(`leaving-${forgotten}.example`)).toBe(false)
       expect((await one.call(one.defaultKey, 'GET', `/domains/${data.id}/verify`)).status).toBe(404)
     }
+  })
+})
+
+describe('who may send from an address', () => {
+  let other: { id: string; key: string }
+  beforeAll(async () => {
+    const { data } = await many.call(PLATFORM_KEY, 'POST', '/organizations', { name: 'Other' })
+    other = { id: data.id, key: data.apiKey }
+    await many.call(acme.key, 'POST', '/domains', { domain: 'acme-mail.example' })
+    await many.call(other.key, 'POST', '/domains', { domain: 'other-mail.example' })
+  })
+  const may = (organizationId: string, address: string, config = multiConfig) =>
+    requireOwnDomain(many.db, config, organizationId, address).then(() => true, (err) => err.code)
+
+  it('is the organization that registered its domain, and for a domain that nobody registered only the operator', async () => {
+    const DEFAULT = schema.DEFAULT_ORGANIZATION_ID
+    const refused = 'domain_not_registered'
+    const asked = ['a@acme-mail.example', 'a@news.acme-mail.example', 'a@other-mail.example', 'a@nobody.example', 'a@notacme-mail.example', 'a@example']
+    const verdicts = async (id: string) => Object.fromEntries(await Promise.all(asked.map(async (address) => [address, await may(id, address)])))
+    expect(await verdicts(acme.id)).toEqual({ [asked[0]]: true, [asked[1]]: true, [asked[2]]: refused, [asked[3]]: refused, [asked[4]]: refused, [asked[5]]: refused })
+    expect(await verdicts(other.id)).toEqual({ [asked[0]]: refused, [asked[1]]: refused, [asked[2]]: true, [asked[3]]: refused, [asked[4]]: refused, [asked[5]]: refused })
+    expect(await verdicts(DEFAULT)).toEqual({ [asked[0]]: refused, [asked[1]]: refused, [asked[2]]: refused, [asked[3]]: true, [asked[4]]: true, [asked[5]]: true })
+    // With one organization there is nobody to keep apart
+    expect(await may(DEFAULT, 'a@acme-mail.example', singleConfig as typeof multiConfig)).toBe(true)
+  })
+
+  it('is asked of an email that is sent, too', async () => {
+    for (const from of ['a@nobody.example', 'a@other-mail.example', multiConfig.fromEmail]) {
+      expect([from, ...code(await many.call(acme.key, 'POST', '/emails', { from, to: 'x@y.example', subject: 'S', text: 'T' }))]).toEqual([from, 422, 'domain_not_registered'])
+    }
+  })
+
+  it('falls back to the address of the server for the operator only', async () => {
+    expect(await resolveSender(many.db, multiConfig, schema.DEFAULT_ORGANIZATION_ID)).toBe(multiConfig.fromEmail)
+    expect(await resolveSender(one.db, singleConfig, schema.DEFAULT_ORGANIZATION_ID)).toBe(singleConfig.fromEmail)
+    await expect(resolveSender(many.db, multiConfig, acme.id)).rejects.toMatchObject({ code: 'sender_required' })
+  })
+
+  it('also decides whose mail it is that arrives', async () => {
+    expect(await Promise.all(['a@acme-mail.example', 'a@in.other-mail.example', 'a@nobody.example'].map((address) => organizationForAddress(many.db, address)))).toEqual([acme.id, other.id, null])
   })
 })

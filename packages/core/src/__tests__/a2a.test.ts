@@ -65,7 +65,7 @@ async function pigeons(name: string, base: Config = singleConfig) {
       await vi.waitFor(async () => {
         const jobs = await server.db.select().from(schema.jobs)
         if (jobs.some((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')) throw new Error('busy')
-      }, { timeout: 4000, interval: 10 })
+      }, { timeout: 30_000, interval: 10 })
       worker.stop()
     },
   }
@@ -352,7 +352,7 @@ describe('calls from outside', () => {
       expect(rest.status, `${path}${query} ${JSON.stringify(params)?.slice(0, 300)}`).toBeLessThan(500)
     }
     expect([...statuses]).toEqual([200])
-  }, 20_000)
+  }, 90_000)
 
   it('are safe to repeat, and wait for the result unless told not to', async () => {
     const agent = await two.agent()

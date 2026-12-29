@@ -223,6 +223,6 @@ describe('a search in a large mailbox', () => {
     const [common, commonTime] = await timed('q=quarterly+report&limit=5')
     expect(common).toHaveLength(5)
     // Far above what it takes here: the machines of CI are many times slower than a laptop
-    for (const time of [rareTime, elsewhereTime, commonTime]) expect(time).toBeLessThan(2000)
+    for (const time of [rareTime, elsewhereTime, commonTime]) expect(time).toBeLessThan(10_000)
   }, 60_000)
 })

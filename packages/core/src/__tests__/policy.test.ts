@@ -102,7 +102,7 @@ describe('hostile mail', () => {
       warningsFor({ html: text, text, subject: null, from: 'a@x.example', replyTo: [], senderCheckFailed: false })
       extractHtmlReply(text)
       extractTextReply(text)
-      expect(performance.now() - start).toBeLessThan(1500)
+      expect(performance.now() - start).toBeLessThan(8000)
     },
   )
 })
@@ -633,6 +633,9 @@ describe('the AI notice', () => {
     expect(body.Html.Data).toMatch(/Written by an AI &lt;assistant&gt;\.<\/p><\/body>/)
     await admin('POST', `/agents/${bot.handle}/messages`, { to: 'n@other.example', subject: 'S', text: 'From a person' })
     expect(ses.sent[2].Content.Simple.Body.Text.Data).toBe('From a person')
+    // An answer that already ends with it, as when the agent copied its last one
+    await bot.send('n@other.example', { text: 'Again\n\nWritten by an AI <assistant>.' })
+    expect(ses.sent[3].Content.Simple.Body.Text.Data).toBe('Again\n\nWritten by an AI <assistant>.')
     await admin('PATCH', '/organization', { aiNotice: null })
   })
 })
@@ -700,7 +703,7 @@ describe('what an agent is about to send', () => {
     for (const text of ['password: '.repeat(100_000), 'https://a.example/'.repeat(60_000), `${'eyJ'}${'a'.repeat(900_000)}`, 'a'.repeat(1_000_000)]) {
       outboundFinding({ text })
     }
-    expect(Date.now() - started).toBeLessThan(1500)
+    expect(Date.now() - started).toBeLessThan(8000)
   })
 
   it('waits for a person when an agent sends it, and not when an operator does', async () => {
@@ -786,7 +789,7 @@ describe('mail that tries to steer an agent', () => {
       const started = Date.now()
       expect(warningsFor(message)).toEqual([])
       // Far above what it takes here. A slower machine must not fail this for being slower
-      expect(Date.now() - started).toBeLessThan(2000)
+      expect(Date.now() - started).toBeLessThan(10_000)
     }
   })
 

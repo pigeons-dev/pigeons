@@ -108,7 +108,7 @@ describe('starting the server', () => {
     expect(server.output()).toContain(named)
     // What was set is not repeated in the output
     for (const value of Object.values(settings)) if (value && value.length > 12) expect(server.output()).not.toContain(value)
-  }, 20_000)
+  }, 90_000)
 
   it('gives a new server one key, once, and keeps its database to itself', async () => {
     const first = await start({})

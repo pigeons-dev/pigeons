@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { eq } from 'drizzle-orm'
 
 vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
 vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn(async () => new Response('ok')) }))
 
 import { multiConfig, startServer, PLATFORM_KEY } from './helpers/multi-tenant.js'
+import * as schema from '../db/schema.js'
 import { storable } from '../middleware/idempotency.js'
 
 // Requests that are nearly right. Each has to be refused by name: an option that is quietly ignored looks like it worked.
@@ -48,6 +50,16 @@ describe('a request that is nearly right', () => {
       const reply = await server.call(key.key, 'GET', path)
       expect([path, reply.status >= 400 && reply.status < 500]).toEqual([path, true])
     }
+  })
+
+  it('to switch a webhook on again gives it a new start, or the next failure would switch it off', async () => {
+    const { data: hook } = await admin('POST', '/webhooks', { url: 'https://hooks.example/y', events: ['email.sent'] })
+    const failures = async () => (await server.db.select().from(schema.webhooks).where(eq(schema.webhooks.id, hook.id)))[0].failureCount
+    await server.db.update(schema.webhooks).set({ status: 'disabled', failureCount: 10 }).where(eq(schema.webhooks.id, hook.id))
+    await admin('PATCH', `/webhooks/${hook.id}`, { events: ['email.failed'] })
+    expect(await failures()).toBe(10)
+    await admin('PATCH', `/webhooks/${hook.id}`, { status: 'active' })
+    expect(await failures()).toBe(0)
   })
 
   it('for a delivery that is not there, or a webhook that is off, sends nothing again', async () => {

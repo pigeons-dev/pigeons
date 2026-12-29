@@ -271,7 +271,7 @@ describe('an export', () => {
     expect(next.status).toBe(200)
     expect(JSON.parse(await next.text()).messages.length).toBeGreaterThanOrEqual(400)
     await server.db.delete(schema.inboxMessages).where(eq(schema.inboxMessages.text, large))
-  }, 20_000)
+  }, 90_000)
 
   it('names every table of an organization, or says why it leaves one out', () => {
     expect(new Set([...EXPORTED_TABLES, ...NOT_EXPORTED.keys()])).toEqual(new Set(ORGANIZATION_TABLES))

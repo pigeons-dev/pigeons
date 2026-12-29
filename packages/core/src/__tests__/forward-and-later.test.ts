@@ -198,6 +198,7 @@ describe('a message for later', () => {
     // Who set it, and with what key, is not shown, and the files are not in the row
     expect(Object.keys(waiting)).not.toContain('actor')
     expect(JSON.stringify(await server.db.select().from(schema.scheduledMessages))).not.toContain(base64(PDF))
+    expect((await bot.call('GET', '/scheduled?status=waiting')).status).toBe(400)
     expect((await bot.call('GET', '/scheduled?status=scheduled')).data.data.map((row: { id: string }) => row.id)).toEqual([waiting.id])
     // The job is set for that moment, and not before
     expect((await server.db.select().from(schema.jobs)).filter((job) => job.type === 'message.send_scheduled').map((job) => job.runAt)).toEqual([at])
@@ -220,7 +221,7 @@ describe('a message for later', () => {
     const worker = createWorker(server.db, config)
     worker.start()
     try {
-      await vi.waitFor(async () => expect((await scheduled(accepted.data.scheduledId)).status).toBe('sent'), { timeout: 5000, interval: 20 })
+      await vi.waitFor(async () => expect((await scheduled(accepted.data.scheduledId)).status).toBe('sent'), { timeout: 30_000, interval: 20 })
     } finally {
       worker.stop()
     }

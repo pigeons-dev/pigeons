@@ -70,7 +70,7 @@ async function work() {
   await vi.waitFor(async () => {
     const jobs = await server.db.select().from(schema.jobs)
     if (jobs.some((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')) throw new Error('busy')
-  }, { timeout: 3000, interval: 10 })
+  }, { timeout: 30_000, interval: 10 })
   worker.stop()
 }
 
@@ -559,23 +559,23 @@ describe('socket mode', () => {
       expect(data).toMatchObject({ mode: 'socket', installUrl: expect.stringMatching(/^https:\/\/api\.slack\.com\/apps\/A\d+\/oauth$/) })
       expect(slack.sockets.size).toBe(0)
       await admin('POST', `${at}/tokens`, { botToken: 'xoxb-bot' })
-      await vi.waitFor(() => expect(slack.sockets.size).toBe(1), { timeout: 3000 })
+      await vi.waitFor(() => expect(slack.sockets.size).toBe(1), { timeout: 30_000 })
       expect(slack.of('apps.connections.open')[0].token).toMatch(/^xapp-/)
 
       const id = slack.push('events_api', { type: 'event_callback', event: { ...direct, type: 'message', ts: nextTs(), text: 'Over the socket' } })
-      await vi.waitFor(() => expect(slack.acks).toContain(id), { timeout: 3000 })
+      await vi.waitFor(() => expect(slack.acks).toContain(id), { timeout: 30_000 })
       await work()
       expect((await bot.call('GET', '/messages')).data.data).toMatchObject([{ text: 'Over the socket', trust: 'member' }])
 
       await admin('PATCH', at, { channel: '#team', approvers: ['@sam'], on: ['approvals'] })
       const held = await server.call(bot.key, 'POST', '/agents/me/messages', { to: 'socket@other.example', subject: 'S', text: 'T' })
       slack.push('interactive', { type: 'block_actions', user: { id: 'U0SAM000' }, channel: { id: 'C0TEAM00' }, actions: [{ action_id: 'pigeons_reject', value: held.data.approvalId }] })
-      await vi.waitFor(async () => expect((await admin('GET', `/approvals/${held.data.approvalId}`)).data.status).toBe('rejected'), { timeout: 3000 })
+      await vi.waitFor(async () => expect((await admin('GET', `/approvals/${held.data.approvalId}`)).data.status).toBe('rejected'), { timeout: 30_000 })
       // the event address is not for apps in socket mode
       expect((await fetch(`${server.url}/v1/slack/events/${data.id}`, { method: 'POST', body: '{}' })).status).toBe(404)
 
       await admin('DELETE', at)
-      await vi.waitFor(() => expect(slack.sockets.size).toBe(0), { timeout: 3000 })
+      await vi.waitFor(() => expect(slack.sockets.size).toBe(0), { timeout: 30_000 })
     } finally {
       await connections.stop()
     }

@@ -412,7 +412,7 @@ describe('the size of a request', () => {
     expect(await post(`/agents/${bot.handle}/messages`, padded(3), `pgn_${'x'.repeat(40)}`)).toBe(401)
     await server.db.delete(schema.emails)
     await server.db.delete(schema.jobs)
-  }, 30_000)
+  }, 90_000)
 
   it('keeps its place until it is answered, and not only until it is read', async () => {
     const bot = await agent()
@@ -437,7 +437,7 @@ describe('the size of a request', () => {
       for (const release of held) release()
     }
     expect(await post('/emails', body)).toBe(201)
-  }, 30_000)
+  }, 90_000)
 
   it('is read for a few at a time, so that many large ones cannot use up the memory', async () => {
     const body = JSON.stringify({ to: 'ana@other.example', subject: 'S', text: 'T', attachments: [file('big.bin', Buffer.alloc(8 * 1024 * 1024, 3))] })

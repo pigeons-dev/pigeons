@@ -40,7 +40,7 @@ let worker: ReturnType<typeof createWorker>
 const admin = (method: string, path: string, body?: unknown) => server.call(server.defaultKey, method, path, body)
 const seen = (event: string, url?: string) => received.filter((r) => r.body.event === event && (!url || r.url === url))
 const arrives = (event: string, url?: string) =>
-  vi.waitFor(() => expect(seen(event, url).length, event).toBeGreaterThan(0), { timeout: 3000 }).then(() => seen(event, url)[0].body.data)
+  vi.waitFor(() => expect(seen(event, url).length, event).toBeGreaterThan(0), { timeout: 30_000 }).then(() => seen(event, url)[0].body.data)
 
 beforeAll(async () => {
   slack = await startSlack()
@@ -201,7 +201,7 @@ describe('webhook events', () => {
 
     const missing = WEBHOOK_EVENTS.filter((event) => seen(event).length === 0)
     expect(missing).toEqual([])
-  }, 20_000)
+  }, 90_000)
 
   it('reach a webhook of one agent only for that agent', async () => {
     await admin('POST', '/agents', { handle: 'other', email: 'other@example.com' })

@@ -791,9 +791,12 @@ describe('request handling', () => {
         headers: { 'Content-Type': 'text/plain' },
         body: JSON.stringify({ Type: 'Notification', TopicArn: 'arn:aws:sns:us-east-1:999999999999:other', Message: '{}' }),
       }).then((res) => res.status)
-    const statuses = await Promise.all(Array.from({ length: 260 }, send))
+    // All within one second, however long this machine takes for them
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    const statuses = await Promise.all(Array.from({ length: 260 }, send)).finally(() => now.mockRestore())
     expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(0)
     expect(statuses.filter((status) => status === 403).length).toBeGreaterThan(0)
+    // That second has to pass, or the tests after this one are over the limit too
     await new Promise((resolve) => setTimeout(resolve, 1100))
   })
 })
