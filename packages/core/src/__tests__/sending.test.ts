@@ -54,8 +54,8 @@ async function agent(options: Record<string, unknown> = {}) {
 }
 
 /** Sets what the organization has sent and got back today, as if it had happened. */
-const record = (base: Server, organizationId: string, counts: { recipients: number; bounces?: number; complaints?: number }) =>
-  base.db.update(schema.sendingCounters).set({ bounces: 0, complaints: 0, ...counts }).where(eq(schema.sendingCounters.organizationId, organizationId))
+const record = (base: Server, organizationId: string, counts: { recipients: number; outside?: number; bounces?: number; complaints?: number }) =>
+  base.db.update(schema.sendingCounters).set({ bounces: 0, complaints: 0, outside: counts.recipients, ...counts }).where(eq(schema.sendingCounters.organizationId, organizationId))
 
 beforeAll(async () => {
   server = await startServer(singleConfig)
@@ -156,7 +156,7 @@ describe('an organization whose mail comes back too often', () => {
     await record(server, 'org_default', { recipients: 1000, bounces: 49 })
     await report(server, row.sesMessageId, bounce(['b1@elsewhere.example']))
     expect((await admin('GET', '/organization/sending')).data).toMatchObject({
-      status: 'paused', pausedReason: 'bounce_rate', lastDays: { recipients: 1000, bounces: 50, bounceRate: 0.05 },
+      status: 'paused', pausedReason: 'bounce_rate', lastDays: { recipients: 1000, outsideRecipients: 1000, bounces: 50, bounceRate: 0.05 },
     })
 
     const refused = await email(server, server.defaultKey, 'anyone@elsewhere.example')
@@ -182,6 +182,15 @@ describe('an organization whose mail comes back too often', () => {
     await record(server, 'org_default', { recipients: 4000, complaints: 3 })
     await report(server, row.sesMessageId, complaint(['c2@elsewhere.example']))
     expect((await admin('GET', '/organization/sending')).data).toMatchObject({ status: 'paused', pausedReason: 'complaint_rate' })
+    await admin('POST', '/organization/sending/resume')
+  })
+
+  it('cannot water down its bounces with mail to its own domains', async () => {
+    const row = await sentOne()
+    // 100,000 messages to itself, 200 to others, and 20 of those bounced
+    await record(server, 'org_default', { recipients: 100_200, outside: 200, bounces: 19 })
+    await report(server, row.sesMessageId, bounce(['b4@elsewhere.example']))
+    expect((await admin('GET', '/organization/sending')).data).toMatchObject({ status: 'paused', lastDays: { bounceRate: 0.1 } })
     await admin('POST', '/organization/sending/resume')
   })
 
@@ -269,7 +278,7 @@ describe('on a server with several organizations', () => {
     const sent = await bad.send('x@elsewhere.example')
     await handleSendEmail(shared.db, multiConfig, { emailId: sent.data.id })
     const [row] = await shared.db.select().from(schema.emails).where(eq(schema.emails.id, sent.data.id))
-    await record(shared, bad.id, { recipients: 500, bounces: 30 })
+    await record(shared, bad.id, { recipients: 500, outside: 150, bounces: 30 })
     await report(shared, row.sesMessageId, bounce(['y@elsewhere.example']))
 
     expect((await bad.send('z@elsewhere.example')).data.error.code).toBe('sending_paused')

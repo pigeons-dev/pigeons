@@ -173,13 +173,12 @@ describe('webhook events', () => {
     await ses({ eventType: 'Complaint', ...about, complaint: { complainedRecipients: [] } })
     await arrives('inbox.message.complained')
     // 3 in 100 bounced: worth a warning, not yet a pause
-    await server.db.update(schema.sendingCounters).set({ recipients: 1000, bounces: 29 })
+    await server.db.update(schema.sendingCounters).set({ recipients: 1000, outside: 1000, bounces: 29 })
     await ses({ eventType: 'Bounce', ...about, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'gone2@x.example' }] } })
     expect(await arrives('sending.warning')).toMatchObject({ recipients: 1000, bounce_rate: 0.03 })
 
     // a day that is full stops a campaign where it is
-    const [{ outside }] = await server.db.select().from(schema.sendingCounters)
-    await server.db.update(schema.organizations).set({ dailyRecipientLimit: outside })
+    await server.db.update(schema.organizations).set({ dailyRecipientLimit: 1000 })
     await admin('POST', '/contacts', { email: 'd@x.example' })
     const second = (await admin('POST', '/campaigns', { name: 'D', subject: 'S' })).data
     await admin('POST', `/campaigns/${second.id}/send`)

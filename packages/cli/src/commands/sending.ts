@@ -9,7 +9,7 @@ export interface Sending {
   pausedAt: string | null
   dailyRecipientLimit: number | null
   today: { recipients: number; outsideRecipients: number }
-  lastDays: { days: number; recipients: number; bounces: number; complaints: number; bounceRate: number; complaintRate: number }
+  lastDays: { days: number; recipients: number; outsideRecipients: number; bounces: number; complaints: number; bounceRate: number; complaintRate: number }
   thresholds: { minimumRecipients: number; bounceRate: { warn: number; pause: number }; complaintRate: { warn: number; pause: number } }
 }
 
@@ -29,9 +29,9 @@ export function showSending(sending: Sending) {
   console.log(`Sending:     ${sending.status === 'paused' ? `paused since ${sending.pausedAt}, because ${WHY[sending.pausedReason ?? 'operator']}` : 'active'}`)
   console.log(`Today:       ${sending.today.recipients} recipients, ${sending.today.outsideRecipients} of them outside your domains`)
   console.log(`Daily limit: ${sending.dailyRecipientLimit === null ? 'none' : `${sending.dailyRecipientLimit} outside recipients`}`)
-  console.log(`Last ${last.days} days: ${last.recipients} recipients, ${last.bounces} bounced (${percent(last.bounceRate)}), ${last.complaints} reported as spam (${percent(last.complaintRate)})`)
+  console.log(`Last ${last.days} days: ${last.outsideRecipients} recipients outside your domains, ${last.bounces} bounced (${percent(last.bounceRate)}), ${last.complaints} reported as spam (${percent(last.complaintRate)})`)
   console.log(
-    `Paused at:   ${percent(thresholds.bounceRate.pause)} bounced or ${percent(thresholds.complaintRate.pause)} reported as spam, once ${thresholds.minimumRecipients} recipients were written to`,
+    `Paused at:   ${percent(thresholds.bounceRate.pause)} bounced or ${percent(thresholds.complaintRate.pause)} reported as spam, once ${thresholds.minimumRecipients} outside recipients were written to`,
   )
 }
 

@@ -270,7 +270,7 @@ The Default organization belongs to you, the operator. It can use any domain tha
 Every organization on a server sends through one SES account, and AWS pauses that account for everyone when too much of its mail bounces or is reported as spam.
 
 - **Suppression list.** An address that bounced for good or whose owner reported a message as spam is not written to again, by single emails, agents, campaigns or sequences. The answer is `422` with `recipient_suppressed`. See and change the list at `/v1/suppressions`, or with `pigeons suppressions`.
-- **Pause.** An organization is paused when 5% of the recipients of its last 7 days bounced or 0.1% complained, once it wrote to 100. Everything it sends is then refused with `sending_paused` until an operator resumes it: `pigeons sending resume`, or `pigeons org resume-sending <id>` with the platform key. `PIGEONS_SENDING_PROTECTION=false` turns the pause off.
+- **Pause.** An organization is paused when 5% of the recipients outside its own domains in its last 7 days bounced or 0.1% complained, once it wrote to 100 of them. Everything it sends is then refused with `sending_paused` until an operator resumes it: `pigeons sending resume`, or `pigeons org resume-sending <id>` with the platform key. `PIGEONS_SENDING_PROTECTION=false` turns the pause off.
 - **Daily limit.** With the platform key you set how many recipients outside its own domains an organization may write to in a day: `pigeons org limit <id> 5000`. A new organization on a server with several starts at 200.
 - **Delivery status.** A message from a mailbox carries `deliveryStatus` and `failedRecipients`, so an agent learns that an address is gone.
 

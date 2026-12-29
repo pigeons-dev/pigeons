@@ -24,7 +24,7 @@ export type PauseReason = NonNullable<Organization['sendingPausedReason']>
 export const PROTECTION = {
   /** Days the rates are counted over */
   days: 7,
-  /** Rates say nothing before this many recipients */
+  /** Rates say nothing before this many recipients outside the organization's own domains */
   minimum: 100,
   bounce: { warn: 0.025, pause: 0.05 },
   complaint: { warn: 0.0005, pause: 0.001 },
@@ -240,11 +240,15 @@ export const isSendingStop = (err: unknown) => err instanceof AppError && (err.c
 
 const rate = (part: number, whole: number) => (whole > 0 ? Math.min(1, part / whole) : 0)
 
-/** The numbers behind the pause, for the current period of the organization. */
+/**
+ * The numbers behind the pause, for the current period of the organization. The rates are shares of the recipients
+ * outside its own domains: mail to itself costs an organization nothing, and counting it would let it water down
+ * its bounces.
+ */
 async function record(db: DB, org: Organization) {
   const since = day(Date.now() - (PROTECTION.days - 1) * 24 * HOUR)
   const sums = await counted(db, org.id, since, org.sendingPeriod)
-  return { ...sums, bounceRate: rate(sums.bounces, sums.recipients), complaintRate: rate(sums.complaints, sums.recipients) }
+  return { ...sums, bounceRate: rate(sums.bounces, sums.outside), complaintRate: rate(sums.complaints, sums.outside) }
 }
 
 /**
@@ -266,8 +270,8 @@ export async function recordFeedback(
   if (config.sendingProtection === false || org.sendingStatus === 'paused') return
 
   const now = await record(db, org)
-  if (now.recipients < PROTECTION.minimum) return
-  const numbers = { recipients: now.recipients, bounce_rate: now.bounceRate, complaint_rate: now.complaintRate }
+  if (now.outside < PROTECTION.minimum) return
+  const numbers = { recipients: now.outside, bounce_rate: now.bounceRate, complaint_rate: now.complaintRate }
   const reason: PauseReason | null =
     now.complaintRate >= PROTECTION.complaint.pause ? 'complaint_rate' : now.bounceRate >= PROTECTION.bounce.pause ? 'bounce_rate' : null
   if (reason) {
@@ -313,7 +317,8 @@ export async function resumeSending(db: DB, organizationId: string, actor: strin
 export async function sendingOf(db: DB, organizationId: string) {
   const org = await organization(db, organizationId)
   const today = await counted(db, organizationId, day())
-  const { outside: _outside, ...lastDays } = await record(db, org)
+  const { outside, ...counts } = await record(db, org)
+  const lastDays = { recipients: counts.recipients, outsideRecipients: outside, bounces: counts.bounces, complaints: counts.complaints, bounceRate: counts.bounceRate, complaintRate: counts.complaintRate }
   return {
     status: org.sendingStatus,
     pausedReason: org.sendingPausedReason,
