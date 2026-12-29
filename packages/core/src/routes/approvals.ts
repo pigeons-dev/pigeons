@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { actorOf, callingAgent, organizationOf, requireAdmin } from '../middleware/context.js'
+import { actorOf, callingAgent, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
 import { approve, cancel, getApproval, listApprovals, reject } from '../services/approvals.js'
 import { getAgent } from '../services/agent-service.js'
 import { ValidationError } from '../utils/errors.js'
@@ -43,11 +43,8 @@ export function createApprovalRoutes(db: DB, config: Config): Router {
 
   router.get('/:id', async (req, res, next) => {
     try {
-      let closed = false
-      res.on('close', () => (closed = true))
-      const waitSeconds = Number(req.query.wait) || 0
       const approval = await getApproval(db, organizationOf(req), req.params.id, {
-        agentId: callingAgent(req) ?? undefined, waitSeconds, closed: () => closed,
+        agentId: callingAgent(req) ?? undefined, ...waitFor(req, res),
       })
       res.json(approval)
     } catch (err) {

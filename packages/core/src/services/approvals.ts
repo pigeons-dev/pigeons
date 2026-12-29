@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm'
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
 import { agents, approvalLinks, approvals, jobs, organizations, type HeldMessage } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
@@ -13,7 +13,7 @@ import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
 import { hashApiKey } from '../utils/crypto.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
-import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { AppError, ConflictError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -21,6 +21,8 @@ import type { Config } from '../config.js'
 type Approval = InferSelectModel<typeof approvals>
 
 export const MAX_WAIT_HOURS = 72
+/** Messages of one agent that can wait at the same time. Nobody reads more, and a flood would bury the real ones */
+const MAX_WAITING = 100
 /** Messages held within this time of the last email are gathered into the next one */
 const GATHER_MS = 10 * 60 * 1000
 
@@ -64,6 +66,14 @@ export async function holdMessage(
     actor: string
   },
 ): Promise<PresentedApproval> {
+  const [{ waiting }] = await db
+    .select({ waiting: count() })
+    .from(approvals)
+    .where(inOrganization(approvals, organizationId, eq(approvals.agentId, held.agentId), eq(approvals.status, 'pending')))
+  if (waiting >= MAX_WAITING) {
+    throw new AppError('rate_limit_error', `${waiting} messages of this agent already wait for approval. Wait for decisions, or cancel some`, 'too_many_held', 429)
+  }
+
   const id = generateId('approval')
   const hours = Math.min(held.expiresInHours ?? MAX_WAIT_HOURS, MAX_WAIT_HOURS)
   const expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString()

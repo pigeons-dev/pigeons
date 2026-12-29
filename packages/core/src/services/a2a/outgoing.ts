@@ -119,7 +119,7 @@ export async function syncTask(db: DB, payload: { organizationId: string; taskId
         return
       }
       const remote = reply.task!
-      await note(db, task, { remoteTaskId: String(remote.id), remoteContextId: remote.contextId ? String(remote.contextId) : null })
+      await note(db, task, { remoteTaskId: String(remote.id).slice(0, 500), remoteContextId: remote.contextId ? String(remote.contextId).slice(0, 500) : null })
       task = (await find(db, organizationId, taskId))!
       await apply(db, task, contact, remote)
     } catch (err) {

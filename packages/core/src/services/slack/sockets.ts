@@ -2,6 +2,7 @@ import { LogLevel, SocketModeClient } from '@slack/socket-mode'
 import { clientOptions, slackError } from './client.js'
 import { noteError, open, slackChanges, socketApps, type SlackApp } from './apps.js'
 import { receiveEvent } from './messages.js'
+import { logError } from '../../utils/log.js'
 import { handleInteraction } from './notices.js'
 import type { DB } from '../../db/index.js'
 import type { Config } from '../../config.js'
@@ -36,7 +37,7 @@ export function createSlackConnections(db: DB, config: Config) {
           if (type === 'interactive') await handleInteraction(db, config, current, body ?? {})
         }
       } catch (err) {
-        console.error('A Slack event could not be handled:', err instanceof Error ? err.message : err)
+        logError('A Slack event could not be handled', err)
       }
     })
     client.on('connected', () => void noteError(db, app, null).catch(() => {}))
@@ -71,7 +72,7 @@ export function createSlackConnections(db: DB, config: Config) {
       return
     }
     running = reconcile()
-      .catch((err) => console.error('Slack connections could not be checked:', err instanceof Error ? err.message : err))
+      .catch((err) => logError('Slack connections could not be checked', err))
       .finally(() => {
         running = null
         if (again) {

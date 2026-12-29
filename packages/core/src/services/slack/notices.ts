@@ -1,8 +1,9 @@
 import { eq } from 'drizzle-orm'
-import { agents, approvals, inboxMessages, jobs, outsideAgents, taskMessages, tasks } from '../../db/schema.js'
+import { agents, approvals, inboxMessages, jobs, organizations, outsideAgents, taskMessages, tasks } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { approve, getApproval, reject } from '../approvals.js'
 import { AppError } from '../../utils/errors.js'
+import { logError } from '../../utils/log.js'
 import { generateId } from '../../utils/id.js'
 import { findApp, withApp, type SlackApp } from './apps.js'
 import { slackError } from './client.js'
@@ -88,6 +89,7 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   if (approval.slackNotice) return
 
   if (approval.reason) blocks.push(plain(`The agent says: ${approval.reason}`))
+  if (approval.why === 'outside_workspace') blocks.push(plain('People outside your workspace can read this.'))
   if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
   // Nobody approves here what they cannot read here
   const readable = !message.html && text.length <= MAX_SHOWN
@@ -127,6 +129,8 @@ export async function handleInteraction(db: DB, config: Config, app: SlackApp, p
   const id = action?.value
   if (app.status !== 'connected' || payload.type !== 'block_actions' || !action || !userId || !id) return
   if (!Object.values(ACTIONS).includes(action.action_id ?? '')) return
+  const [organization] = await db.select({ status: organizations.status }).from(organizations).where(eq(organizations.id, app.organizationId)).limit(1)
+  if (organization?.status !== 'active') return
 
   const tell = (text: string) =>
     payload.channel?.id
@@ -145,7 +149,7 @@ export async function handleInteraction(db: DB, config: Config, app: SlackApp, p
     if (action.action_id === ACTIONS.reject) await reject(db, app.organizationId, id, { by })
     else await approve(db, config, app.organizationId, id, { by, allow: action.action_id === ACTIONS.allow ? 'address' : undefined })
   } catch (err) {
-    if (!(err instanceof AppError)) console.error('Approval in Slack failed:', err)
+    if (!(err instanceof AppError)) logError('Approval in Slack failed', err)
     await tell(err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.')
   }
 }

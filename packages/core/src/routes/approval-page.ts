@@ -2,6 +2,7 @@ import express, { Router } from 'express'
 import { approve, openLink, reject, type PresentedApproval, type Scope } from '../services/approvals.js'
 import { isPublicMailDomain } from '../services/contact-rules.js'
 import { domainOf } from '../services/domain-policy.js'
+import { logError } from '../utils/log.js'
 import { AppError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -153,7 +154,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
           notes[id!] = 'Choose one of the buttons.'
         }
       } catch (err) {
-        if (!(err instanceof AppError)) console.error('Approval failed:', err)
+        if (!(err instanceof AppError)) logError('Approval failed', err)
         notes[id!] = err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.'
       }
       const updated = await openLink(db, req.params.token)

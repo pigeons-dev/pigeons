@@ -1,4 +1,4 @@
-import type { Request } from 'express'
+import type { Request, Response } from 'express'
 import type { InferSelectModel } from 'drizzle-orm'
 import type { apiKeys } from '../db/schema.js'
 import { ForbiddenError } from '../utils/errors.js'
@@ -35,4 +35,29 @@ export function requireAdmin(req: Request): void {
 
 export function isPlatformRequest(req: Request): boolean {
   return (req as any).platform === true
+}
+
+/** Requests of one key that are held open at the same time */
+const MAX_WAITING = 20
+const waiting = new Map<string, number>()
+
+/**
+ * How long a request may wait for news, from its `wait` parameter, and whether the caller hung up. A key with too many
+ * waiting requests gets its next answers at once.
+ */
+export function waitFor(req: Request, res: Response): { waitSeconds: number; closed: () => boolean } {
+  let closed = false
+  res.on('close', () => (closed = true))
+  const asked = Number(req.query.wait) || 0
+  const { id } = apiKeyOf(req)
+  const open = waiting.get(id) ?? 0
+  if (asked <= 0 || open >= MAX_WAITING) return { waitSeconds: 0, closed: () => closed }
+
+  waiting.set(id, open + 1)
+  res.on('close', () => {
+    const left = (waiting.get(id) ?? 1) - 1
+    if (left > 0) waiting.set(id, left)
+    else waiting.delete(id)
+  })
+  return { waitSeconds: asked, closed: () => closed }
 }

@@ -9,6 +9,7 @@ import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { oneAtATime } from '../utils/one-at-a-time.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 
@@ -221,7 +222,10 @@ export async function receiveTask(db: DB, from: OutsideAgent, input: NewTask) {
   return storeTask(db, to, from, to, input, { actor: `outside:${from.id}`, asAgent: true })
 }
 
-async function storeTask(db: DB, ours: Agent, from: Party, to: Party, input: NewTask, { actor, asAgent }: TaskActor) {
+const storeTask = (db: DB, ours: Agent, from: Party, to: Party, input: NewTask, by: TaskActor) =>
+  oneAtATime(`tasks:${from.id}`, () => store(db, ours, from, to, input, by))
+
+async function store(db: DB, ours: Agent, from: Party, to: Party, input: NewTask, { actor, asAgent }: TaskActor) {
   const { organizationId } = ours
   if (!input.text && !input.data) throw new ValidationError('Either text or data is required')
 
@@ -296,14 +300,12 @@ async function move(db: DB, task: Task, state: TaskState): Promise<void> {
   if (moved.length === 0) throw new ConflictError('This task changed at the same moment. Read it again', 'task_changed')
 }
 
-export async function addTaskMessage(
-  db: DB,
-  organizationId: string,
-  agentId: string,
-  taskId: string,
-  input: Content & { state?: WorkerState },
-  { actor, asAgent }: TaskActor,
-) {
+type TaskReply = Content & { state?: WorkerState }
+
+export const addTaskMessage = (db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, by: TaskActor) =>
+  oneAtATime(`task:${taskId}`, () => reply(db, organizationId, agentId, taskId, input, by))
+
+async function reply(db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, { actor, asAgent }: TaskActor) {
   const task = await findTask(db, organizationId, agentId, taskId)
   const isWorker = task.toAgentId === agentId
   const hasContent = Boolean(input.text || input.data)

@@ -6,7 +6,7 @@ vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).
 vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn() }))
 
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
-import { slackHeaders, startSlack } from './helpers/slack.js'
+import { PEOPLE, slackHeaders, startSlack } from './helpers/slack.js'
 import { ses } from './helpers/ses.js'
 import * as schema from '../db/schema.js'
 import { createWorker } from '../workers/queue.js'
@@ -376,6 +376,34 @@ describe('approvals and news in Slack', () => {
     expect(JSON.stringify(slack.of('chat.update').at(-1)!.params.blocks)).toContain('Approved and sent')
     await bot.press('U0SAM000', 'pigeons_reject', id)
     expect(ses.sent).toHaveLength(1)
+  })
+
+  it('says that an outsider will read it, whatever that person is called', async () => {
+    const bot = await connected()
+    await news(bot, ['approvals'])
+    // someone of another company who took the name of a colleague
+    PEOPLE.U0FAKE00 = { id: 'U0FAKE00', team_id: 'T0ELSE00', name: 'x', profile: { display_name: 'sam' } }
+    expect((await bot.send('U0FAKE00', 'The numbers')).status).toBe(202)
+    await work()
+    const shown = JSON.stringify(posts()[0].blocks)
+    expect(shown).toContain('U0FAKE00')
+    expect(shown).toContain('outside your workspace')
+    delete PEOPLE.U0FAKE00
+  })
+
+  it('does nothing for a suspended organization', async () => {
+    const bot = await connected()
+    await news(bot, ['approvals'])
+    const id = await hold(bot)
+    const status = (value: 'active' | 'suspended') => server.db.update(schema.organizations).set({ status: value }).where(eq(schema.organizations.id, 'org_default'))
+    await status('suspended')
+    try {
+      // the jobs of a suspended organization wait, so there is no end of work to wait for
+      await bot.press('U0SAM000', 'pigeons_approve', id).catch(() => {})
+      expect(ses.sent).toHaveLength(0)
+    } finally {
+      await status('active')
+    }
   })
 
   it('only decides on messages of its own agent', async () => {

@@ -14,7 +14,7 @@ import { dropUnchecked } from './services/slack/messages.js'
 import { createSlackConnections } from './services/slack/sockets.js'
 import { encryptStoredWebhookSecrets } from './services/webhook-service.js'
 import { configureEncryption } from './utils/secret-box.js'
-import { createWorker } from './workers/queue.js'
+import { createWorker, resumeOutsideJobs } from './workers/queue.js'
 
 async function main() {
   // `npx @pigeons/core` picks up a .env in the current directory; variables already set win
@@ -45,6 +45,7 @@ async function main() {
   if (outsideKeys.unreadable > 0) {
     console.warn(`${outsideKeys.unreadable} key(s) for agents on other servers cannot be decrypted, so tasks for them will fail. Set the key they were encrypted with.`)
   }
+  await resumeOutsideJobs(db)
   await resumeSyncs(db)
 
   const apiKeyInfo = await ensureApiKey(db, config.apiKey)

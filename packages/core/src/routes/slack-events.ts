@@ -5,6 +5,7 @@ import { slackError } from '../services/slack/client.js'
 import { receiveEvent } from '../services/slack/messages.js'
 import { handleInteraction } from '../services/slack/notices.js'
 import { sameSecret } from '../utils/crypto.js'
+import { logError } from '../utils/log.js'
 import { AppError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -64,7 +65,7 @@ export function createSlackEventRoutes(db: DB, config: Config): Router {
         return
       }
       res.status(200).end()
-      await handleInteraction(db, config, app, body).catch((err) => console.error('A Slack button could not be handled:', err))
+      await handleInteraction(db, config, app, body).catch((err) => logError('A Slack button could not be handled', err))
     } catch (err) {
       next(err)
     }
@@ -80,7 +81,7 @@ export function createSlackEventRoutes(db: DB, config: Config): Router {
       if (done) res.type('html').send(page('Connected to Slack', 'The agent can now be used in Slack. You can close this page.'))
       else res.status(400).type('html').send(page('Not connected', 'This link was used already, is too old, or the installation was canceled. Get a new one with: pigeons slack status'))
     } catch (err) {
-      if (!(err instanceof AppError) && !slackError(err)) console.error('A Slack installation failed:', err)
+      if (!(err instanceof AppError) && !slackError(err)) logError('A Slack installation failed', err)
       res.status(502).type('html').send(page('Not connected', 'Slack did not confirm the installation. Get a new link with: pigeons slack status'))
     }
   })

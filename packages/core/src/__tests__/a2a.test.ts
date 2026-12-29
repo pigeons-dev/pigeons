@@ -326,6 +326,33 @@ describe('calls from outside', () => {
     expect(await error('SendMessage', text('more', { taskId: result.task.id }))).toBe(-32004)
   })
 
+  it('of any shape never break the server', async () => {
+    const agent = await two.agent({ limits: { tasksPerAgentPerHour: 100_000, tasksPerHour: 100_000 } })
+    const key = await invite(two, agent)
+    const odd = [null, true, 0, -1, 1e308, '', 'x', '\u0000', '../..', '__proto__', [], {}, [[]], { a: { b: [] } }, 'TASK_STATE_WORKING', '2026-01-01T00:00:00Z', JSON.parse('['.repeat(3000) + ']'.repeat(3000))]
+    const pick = () => odd[Math.floor(Math.random() * odd.length)]
+    const statuses = new Set<number>()
+    for (let i = 0; i < 250; i++) {
+      const params: any = Math.random() < 0.1 ? pick() : {
+        id: pick(), contextId: pick(), status: pick(), pageSize: pick(), pageToken: pick(), historyLength: pick(), statusTimestampAfter: pick(), includeArtifacts: pick(),
+        message: Math.random() < 0.2 ? pick() : { messageId: Math.random() < 0.5 ? `f-${i}` : pick(), role: Math.random() < 0.8 ? 'ROLE_USER' : pick(), parts: Math.random() < 0.3 ? pick() : [{ text: pick(), data: pick(), url: pick() }, pick()], taskId: Math.random() < 0.5 ? undefined : pick(), contextId: undefined },
+        configuration: { returnImmediately: true, historyLength: Math.random() < 0.5 ? 1 : pick() },
+      }
+      const method = ['SendMessage', 'GetTask', 'ListTasks', 'CancelTask'][i % 4]
+      const res = await raw(agent, key, { jsonrpc: '2.0', id: pick(), method, params })
+      const body = await res.text()
+      statuses.add(res.status)
+      expect(body, JSON.stringify(params)?.slice(0, 300)).not.toContain('-32603')
+      const path = [`/tasks/${encodeURIComponent(String(pick()))}`, '/tasks', '/tasks/%E0%A4%A', '/message:send', '/tasks/x:cancel'][i % 5]
+      const query = i % 5 === 1 ? `?${new URLSearchParams({ pageToken: String(pick()), pageSize: String(pick()), status: String(pick()) })}` : ''
+      const rest = await fetch(`http://127.0.0.1:${net.ports['two.example']}/a2a/${agent.id}${path}${query}`, {
+        method: i % 5 > 2 ? 'POST' : 'GET', headers: { authorization: `Bearer ${key}`, 'a2a-version': '1.0' }, ...(i % 5 > 2 ? { body: JSON.stringify(params) } : {}),
+      })
+      expect(rest.status, `${path}${query} ${JSON.stringify(params)?.slice(0, 300)}`).toBeLessThan(500)
+    }
+    expect([...statuses]).toEqual([200])
+  }, 20_000)
+
   it('are safe to repeat, and wait for the result unless told not to', async () => {
     const agent = await two.agent()
     const key = await invite(two, agent)

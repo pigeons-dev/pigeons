@@ -9,6 +9,7 @@ import type { Hold } from '../inbox-sender.js'
 import { afterCursor, encodeCursor } from '../../utils/cursor.js'
 import { isUniqueViolation } from '../../utils/db-errors.js'
 import { AppError, ConflictError, ForbiddenError, NotFoundError, UnprocessableError, ValidationError } from '../../utils/errors.js'
+import { oneAtATime } from '../../utils/one-at-a-time.js'
 import { generateId } from '../../utils/id.js'
 import { connectedApp, findApp, markDisconnected, withApp, type SlackApp } from './apps.js'
 import { slackError } from './client.js'
@@ -292,7 +293,8 @@ async function resolve(db: DB, app: SlackApp, input: SlackSendInput): Promise<Ta
     if (channel.type !== 'direct') return { channel, thread, ids: [channel.id], outside: channel.outside, name: channel.name }
     const other = channel.user ? await person(client, app, channel.user) : null
     return {
-      channel, thread, ids: [channel.id, ...(channel.user ? [channel.user] : [])], outside: channel.outside || !other || other.outside, name: other ? `@${other.name}` : channel.id,
+      channel, thread, ids: [channel.id, ...(channel.user ? [channel.user] : [])], outside: channel.outside || !other || other.outside, // A name can be copied, so an outsider is shown with the id
+      name: !other ? channel.id : other.outside ? `@${other.name} (${other.id}, outside your workspace)` : `@${other.name}`,
     }
   }).catch((err) => {
     const error = slackError(err)
@@ -335,13 +337,17 @@ async function judge(db: DB, agent: Agent, target: Target, text: string, asAgent
   return null
 }
 
-export async function sendSlackMessage(
-  db: DB,
-  organizationId: string,
-  agentId: string,
-  input: SlackSendInput,
-  sender: { actor: string; asAgent: boolean; approved?: boolean },
-): Promise<SlackSendResult> {
+interface SlackSender {
+  actor: string
+  asAgent: boolean
+  approved?: boolean
+}
+
+export function sendSlackMessage(db: DB, organizationId: string, agentId: string, input: SlackSendInput, sender: SlackSender): Promise<SlackSendResult> {
+  return oneAtATime(`slack:${agentId}`, () => send(db, organizationId, agentId, input, sender))
+}
+
+async function send(db: DB, organizationId: string, agentId: string, input: SlackSendInput, sender: SlackSender): Promise<SlackSendResult> {
   const [agent] = await db.select().from(agents).where(inOrganization(agents, organizationId, eq(agents.id, agentId))).limit(1)
   if (!agent) throw new NotFoundError('Agent', agentId)
   if (agent.status === 'paused') throw new ForbiddenError('This agent is paused', 'agent_paused')

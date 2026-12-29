@@ -4,11 +4,22 @@ import { eq, lt } from 'drizzle-orm'
 import { idempotencyKeys } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { isPlatformRequest, apiKeyOf } from './context.js'
+import { decryptSecret, encryptSecret, encryptionEnabled, isEncrypted } from '../utils/secret-box.js'
 import { AppError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 
 /** Responses from these paths contain a new API key, which is shown once and never stored, so they are not kept */
 const NEVER_STORED = /^\/(api-keys|organizations)(\/|$)|^\/agents\/[^/]+\/a2a(\/|$)/
+
+const context = (key: string) => `idempotency:${key}`
+
+/** Some answers hold a secret, such as that of a new webhook, so they are kept encrypted like the secret itself. */
+const seal = (body: unknown, key: string) => (encryptionEnabled() ? { sealed: encryptSecret(JSON.stringify(body), context(key)) } : body)
+
+function unseal(stored: unknown, key: string): unknown {
+  const sealed = (stored as { sealed?: unknown } | null)?.sealed
+  return typeof sealed === 'string' && isEncrypted(sealed) ? JSON.parse(decryptSecret(sealed, context(key)).value) : stored
+}
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
@@ -52,7 +63,7 @@ export function createIdempotencyMiddleware(db: DB) {
           ),
         )
       }
-      res.status(existing.statusCode).json(existing.response)
+      res.status(existing.statusCode).json(unseal(existing.response, scopedKey))
       return
     }
 
@@ -63,7 +74,7 @@ export function createIdempotencyMiddleware(db: DB) {
           organizationId: organizationId,
           key: scopedKey,
           requestHash,
-          response: body,
+          response: seal(body, scopedKey),
           statusCode: res.statusCode,
           expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
         })

@@ -71,7 +71,7 @@ export async function readCard(cardUrl: string): Promise<{ endpoint: Endpoint; n
     endpoint: {
       url: target.href.replace(/\/+$/, ''),
       binding: chosen.protocolBinding,
-      ...(chosen.tenant ? { tenant: String(chosen.tenant) } : {}),
+      ...(chosen.tenant ? { tenant: String(chosen.tenant).slice(0, 200) } : {}),
       ...(!bearer && typeof header === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(header) ? { keyHeader: header } : {}),
     },
     name: pick(card.name, 255),

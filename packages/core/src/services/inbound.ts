@@ -1,4 +1,4 @@
-import { simpleParser, type ParsedMail } from 'mailparser'
+import { simpleParser, type ParsedMail, type AddressObject } from 'mailparser'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { eq } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, agents, inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
@@ -51,6 +51,9 @@ function getS3Client(config: Config): S3Client {
   }
   return s3Client
 }
+
+/** Each one is looked up. Honest mail names the messages of its conversation, newest last */
+const MAX_REFERENCES = 100
 
 export async function processInboundEmail(
   db: DB,
@@ -140,10 +143,13 @@ export async function processInboundEmail(
     ? (typeof parsed.inReplyTo === 'string' ? parsed.inReplyTo : undefined)
     : undefined
   const references = parsed.references
-    ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references])
+    ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references]).slice(-MAX_REFERENCES)
     : undefined
 
-  const fromEmail = extractEmail(parsed.from?.text ?? mail.source)
+  const sender = soleSender(parsed)
+  const fromEmail = sender ?? (addressesIn(parsed.from)[0] || extractEmail(mail.source))
+  // SES checked one domain. When the message does not name exactly one sender, nobody knows whether it was this one
+  if (!sender) authentication.dmarc = 'FAIL'
   const toEmails = destination
 
   const [agent] = await db
@@ -195,7 +201,7 @@ export async function processInboundEmail(
     direction: 'inbound',
     from: fromEmail,
     to: toEmails,
-    cc: parsed.cc ? extractEmails(Array.isArray(parsed.cc) ? parsed.cc.map((a) => a.text).join(', ') : parsed.cc.text) : null,
+    cc: parsed.cc ? addressesIn(parsed.cc) : null,
     subject: parsed.subject ?? null,
     html,
     text: parsed.text ?? null,
@@ -218,7 +224,7 @@ export async function processInboundEmail(
       text: parsed.text ?? null,
       subject: parsed.subject ?? null,
       from: fromEmail,
-      replyTo: parsed.replyTo ? extractEmails(parsed.replyTo.text) : [],
+      replyTo: addressesIn(parsed.replyTo),
       senderCheckFailed: verification(authentication) === 'failed',
     }),
   })
@@ -264,8 +270,20 @@ function extractEmail(text: string): string {
   return match ? match[1].toLowerCase() : text.toLowerCase().trim()
 }
 
-function extractEmails(text: string): string[] {
-  return text.split(',').map((e) => extractEmail(e.trim())).filter(Boolean)
+/** The addresses of a header as the parser found them. A name can hold something that looks like an address. */
+function addressesIn(header: AddressObject | AddressObject[] | undefined): string[] {
+  const entries = [header ?? []].flat().flatMap(({ value }) => value)
+  return entries
+    .flatMap((entry) => entry.group ?? [entry])
+    .map(({ address }) => address?.toLowerCase().trim() ?? '')
+    .filter((address) => address.includes('@'))
+}
+
+/** The sender, when the message has exactly one From line with exactly one address in it. */
+function soleSender(parsed: ParsedMail): string | null {
+  if (parsed.headerLines.filter(({ key }) => key === 'from').length !== 1) return null
+  const addresses = addressesIn(parsed.from)
+  return addresses.length === 1 && parsed.from!.value.length === 1 && !parsed.from!.value[0].group ? addresses[0] : null
 }
 
 function headersToRecord(headers: ParsedMail['headers']): Record<string, string> {

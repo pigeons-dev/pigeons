@@ -5,6 +5,7 @@ import { audit } from './audit.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { judgeOutbound, type OutboundVerdict } from './policy.js'
 import { fireWebhooks } from './webhook-service.js'
+import { oneAtATime } from '../utils/one-at-a-time.js'
 import { generateId } from '../utils/id.js'
 import { sendEmail } from './email-sender.js'
 import {
@@ -61,7 +62,18 @@ function withNotice<T extends { text?: string; html?: string }>(message: T, noti
  * Sends a message from a mailbox, or reports that a person has to approve it first. Every message an agent sends
  * goes through here, whichever endpoint it came from.
  */
-export async function sendInboxMessage(
+export function sendInboxMessage(
+  db: DB,
+  config: Config,
+  organizationId: string,
+  inboxId: string,
+  request: SendInboxMessageInput,
+  sender: Sender,
+): Promise<SendResult> {
+  return oneAtATime(`mailbox:${inboxId}`, () => send(db, config, organizationId, inboxId, request, sender))
+}
+
+async function send(
   db: DB,
   config: Config,
   organizationId: string,

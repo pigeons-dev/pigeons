@@ -4,6 +4,7 @@ import express, { Router, type Request, type Response } from 'express'
 import { rateLimit } from '../middleware/rate-limit.js'
 import { authenticate, publicAgent, publicBase } from '../services/a2a/contacts.js'
 import { A2A_VERSION, A2aError, cardFor, errors } from '../services/a2a/protocol.js'
+import { logError } from '../utils/log.js'
 import { OPERATIONS } from '../services/a2a/server.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -19,7 +20,13 @@ function restOperation(method: string, path: string): { name: string; params: Re
   if (/^\/tasks\/[^/]+\/pushNotificationConfigs(\/[^/]+)?$/.test(path)) return { name: 'CreateTaskPushNotificationConfig', params: {} }
   const task = /^\/tasks\/([^/:]+)(?::(cancel|subscribe))?$/.exec(path)
   if (!task) return null
-  const params = { id: decodeURIComponent(task[1]) }
+  let id: string
+  try {
+    id = decodeURIComponent(task[1])
+  } catch {
+    return null
+  }
+  const params = { id }
   if (!task[2]) return method === 'GET' ? { name: 'GetTask', params } : null
   if (task[2] === 'cancel') return method === 'POST' ? { name: 'CancelTask', params } : null
   return { name: 'SubscribeToTask', params }
@@ -44,7 +51,7 @@ function callLimit(max: number) {
 
 const asA2a = (err: unknown): A2aError => {
   if (err instanceof A2aError) return err
-  console.error('An A2A call failed:', err)
+  logError('An A2A call failed', err)
   return new A2aError('INTERNAL', -32603, 500, 'Internal error')
 }
 

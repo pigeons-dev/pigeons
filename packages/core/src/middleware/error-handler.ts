@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express'
+import { logError } from '../utils/log.js'
 import { AppError } from '../utils/errors.js'
 import { ZodError } from 'zod'
 
@@ -41,7 +42,7 @@ export function errorHandler(err: Error, _req: Request, res: Response, _next: Ne
     return
   }
 
-  console.error('Unhandled error:', err)
+  logError('Unhandled error', err)
   res.status(500).json({
     error: {
       type: 'internal_error',

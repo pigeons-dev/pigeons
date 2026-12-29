@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { actorOf, callingAgent, organizationOf } from '../middleware/context.js'
+import { actorOf, callingAgent, organizationOf, waitFor } from '../middleware/context.js'
 import { getAgent } from '../services/agent-service.js'
 import { WORKER_STATES, addTaskMessage, cancelTask, createTask, getTask, listDirectory, listTasks } from '../services/tasks.js'
 import { TASK_STATES } from '../db/schema.js'
@@ -50,11 +50,8 @@ export function addTaskRoutes(router: Router, db: DB, agentOf: (req: Request) =>
 
   router.get('/:agent/tasks', async (req, res, next) => {
     try {
-      let closed = false
-      res.on('close', () => (closed = true))
       const { context_id: contextId, ...query } = listSchema.parse(req.query)
-      const wait = { waitSeconds: Number(req.query.wait) || 0, closed: () => closed }
-      res.json(await listTasks(db, organizationOf(req), await agentId(req), { ...query, contextId, ...wait }))
+      res.json(await listTasks(db, organizationOf(req), await agentId(req), { ...query, contextId, ...waitFor(req, res) }))
     } catch (err) {
       next(err)
     }
@@ -62,10 +59,7 @@ export function addTaskRoutes(router: Router, db: DB, agentOf: (req: Request) =>
 
   router.get('/:agent/tasks/:taskId', async (req, res, next) => {
     try {
-      let closed = false
-      res.on('close', () => (closed = true))
-      const wait = { waitSeconds: Number(req.query.wait) || 0, closed: () => closed }
-      res.json(await getTask(db, organizationOf(req), await agentId(req), req.params.taskId, wait))
+      res.json(await getTask(db, organizationOf(req), await agentId(req), req.params.taskId, waitFor(req, res)))
     } catch (err) {
       next(err)
     }
