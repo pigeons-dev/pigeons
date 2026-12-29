@@ -60,6 +60,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_TRUST_PROXY` | No | | The number of proxies in front of the server, usually `1`. Set it behind a reverse proxy or a tunnel, so limits count each caller and not the proxy |
+| `PIGEONS_SENDING_PROTECTION` | No | `true` | Pause an organization whose mail bounces or is reported as spam too often |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
 
@@ -263,6 +264,15 @@ With a platform key set, domains are checked too, because all organizations send
 - All keys of one organization share a rate limit of five times that of a single key.
 
 The Default organization belongs to you, the operator. It can use any domain that no other organization has added.
+
+## Sending protection
+
+Every organization on a server sends through one SES account, and AWS pauses that account for everyone when too much of its mail bounces or is reported as spam.
+
+- **Suppression list.** An address that bounced for good or whose owner reported a message as spam is not written to again, by single emails, agents, campaigns or sequences. The answer is `422` with `recipient_suppressed`. See and change the list at `/v1/suppressions`, or with `pigeons suppressions`.
+- **Pause.** An organization is paused when 5% of the recipients of its last 7 days bounced or 0.1% complained, once it wrote to 100. Everything it sends is then refused with `sending_paused` until an operator resumes it: `pigeons sending resume`, or `pigeons org resume-sending <id>` with the platform key. `PIGEONS_SENDING_PROTECTION=false` turns the pause off.
+- **Daily limit.** With the platform key you set how many recipients outside its own domains an organization may write to in a day: `pigeons org limit <id> 5000`. A new organization on a server with several starts at 200.
+- **Delivery status.** A message from a mailbox carries `deliveryStatus` and `failedRecipients`, so an agent learns that an address is gone.
 
 ## Templates
 

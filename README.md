@@ -38,7 +38,7 @@ We wanted one system we own. Send and receive on our own domain, at Amazon SES p
 - **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes. Every marketing email carries a one-click unsubscribe link (RFC 8058).
 - **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, approvals, tasks, Slack messages, contacts, campaigns and sequences.
 - **Domains.** Add and verify sending domains (DKIM, SPF, DMARC) and watch deliverability stats, with warmup guidance for new domains.
-- **MCP server.** 37 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
+- **MCP server.** 49 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
 - **Scoped API keys.** Limit a key to one agent, or to reading or writing one resource.
 - **Organizations.** Serve several customers or teams from one server. Each has its own agents, domains, contacts and keys, and cannot see the others.
 
@@ -155,6 +155,7 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_TRUST_PROXY` | No | | The number of proxies in front of the server, usually `1`. Set it behind a reverse proxy or a tunnel, so limits count each caller and not the proxy |
+| `PIGEONS_SENDING_PROTECTION` | No | `true` | Pause an organization whose mail bounces or is reported as spam too often |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 
 More in the [self-hosting docs](https://pigeons.dev/docs/self-hosting).
