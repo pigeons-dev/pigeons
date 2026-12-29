@@ -82,10 +82,6 @@ The inbox tools take an agent handle or an inbox id. With an agent key they need
 
 [mcp-claude-agent](https://github.com/pigeons-dev/pigeons/tree/main/examples/mcp-claude-agent) has more workflows.
 
-## License
-
-MIT
-
 ## In your own program
 
 The package exports the tools as a library:
@@ -96,3 +92,7 @@ import { createPigeonsMcpServer } from '@pigeons/mcp'
 const server = createPigeonsMcpServer({ baseUrl: 'https://pigeons.example.com', apiKey: process.env.PIGEONS_API_KEY!, readOnly: true })
 await server.connect(transport)
 ```
+
+## License
+
+MIT

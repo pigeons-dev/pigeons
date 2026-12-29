@@ -26,9 +26,9 @@
   },
   "releasePackages": {
     "npm": [
+      "packages/mcp",
       "packages/core",
-      "packages/cli",
-      "packages/mcp"
+      "packages/cli"
     ],
     "checks": [
       "pnpm typecheck",
