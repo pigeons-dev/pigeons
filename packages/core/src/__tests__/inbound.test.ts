@@ -165,7 +165,7 @@ describe('processInboundEmail sender authentication', () => {
     s3.raw = raw('auth-1')
     const result = await processInboundEmail(db, config, notification('ses-auth-1'))
     const row = await storedMessage(result!.messageId)
-    expect(row.authentication).toEqual({ spf: 'PASS', dkim: 'PASS', dmarc: 'PASS', spam: 'PASS', virus: 'PASS' })
+    expect(row.authentication).toEqual({ spf: 'PASS', spfAligned: true, dkim: 'PASS', dmarc: 'PASS', spam: 'PASS', virus: 'PASS' })
   })
 
   it('keeps a message that fails DMARC when the sender policy is not reject, and records it', async () => {

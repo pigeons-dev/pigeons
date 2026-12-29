@@ -91,6 +91,7 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   if (approval.reason) blocks.push(plain(`The agent says: ${approval.reason}`))
   if (approval.why === 'outside_workspace') blocks.push(plain('People outside your workspace can read this.'))
   if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
+  if (approval.why === 'sender_not_confirmed') blocks.push(plain('Nobody could confirm that the mail from this address really came from there.'))
   // Nobody approves here what they cannot read here
   const readable = !message.html && text.length <= MAX_SHOWN
   blocks.push(plain(readable ? text : `${text.slice(0, MAX_SHOWN)}${text.length > MAX_SHOWN ? '...' : ''}`))

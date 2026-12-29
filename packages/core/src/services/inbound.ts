@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, agents, inboxes, inboxMessages, type MessageAuthentication } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
-import { isMultiTenant, organizationForAddress } from './domain-policy.js'
+import { domainOf, isMultiTenant, organizationForAddress } from './domain-policy.js'
 import { isAutomatic, warningsFor } from './message-checks.js'
 import { judgeInbound, verification } from './policy.js'
 import { generateId } from '../utils/id.js'
@@ -55,6 +55,50 @@ function getS3Client(config: Config): S3Client {
 /** Each one is looked up. Honest mail names the messages of its conversation, newest last */
 const MAX_REFERENCES = 100
 
+// Strangers decide how large a message is. The whole of it stays in S3. What is read into the database, and from
+// there into answers and into the context of a model, is cut to these sizes.
+const MAX_INBOUND_SIZE = 30 * 1024 * 1024
+/** Turning HTML into text takes time that grows with the square of its size: 10 MB of table cells took 50 seconds */
+const MAX_HTML_TO_TEXT = 256 * 1024
+const MAX_BODY = 1024 * 1024
+const MAX_SUBJECT = 998
+const MAX_HEADERS = 200
+const MAX_HEADER_VALUE = 2000
+const MAX_ATTACHMENTS = 100
+const MAX_ADDRESSES = 100
+/** A message id as mail programs write it. Anything else would break the headers of an answer */
+const MESSAGE_ID = /^<[^<>\s]{1,250}>$/
+
+const cut = (text: string, length: number) => (text.length > length ? text.slice(0, length) : text)
+
+/** Removes `<tag ...>` up to its `</tag>` by walking forward once, however often the tag is opened. */
+function withoutElement(html: string, tag: string): string {
+  const lower = html.toLowerCase()
+  let out = ''
+  let at = 0
+  for (;;) {
+    const start = lower.indexOf(`<${tag}`, at)
+    if (start === -1) return out + html.slice(at)
+    out += html.slice(at, start)
+    const end = lower.indexOf(`</${tag}`, start)
+    if (end === -1) return out
+    const close = lower.indexOf('>', end)
+    at = close === -1 ? html.length : close + 1
+  }
+}
+
+const ENTITIES: Record<string, string> = { '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" }
+
+/** The words of HTML that is too large to convert properly, without its layout. */
+function roughText(html: string): string {
+  return withoutElement(withoutElement(cut(html, MAX_HTML_TO_TEXT), 'style'), 'script')
+    .replace(/<[^<>]*>/g, ' ')
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity])
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/(?:\s*\n){3,}/g, '\n\n')
+    .trim()
+}
+
 export async function processInboundEmail(
   db: DB,
   config: Config,
@@ -95,8 +139,6 @@ export async function processInboundEmail(
     throw new Error(`Invalid S3 key: ${key}`)
   }
 
-  const MAX_INBOUND_SIZE = 30 * 1024 * 1024
-
   const s3Response = await s3.send(
     new GetObjectCommand({ Bucket: bucket, Key: key }),
   )
@@ -104,17 +146,33 @@ export async function processInboundEmail(
   const bodyStream = s3Response.Body
   if (!bodyStream) throw new Error(`Empty S3 object: ${bucket}/${key}`)
 
+  // Asking again would not make it smaller or readable, so these are dropped and SNS is not made to send them again
   if (s3Response.ContentLength && s3Response.ContentLength > MAX_INBOUND_SIZE) {
-    throw new Error(`Inbound email too large: ${s3Response.ContentLength} bytes (max ${MAX_INBOUND_SIZE})`)
+    console.warn(`Dropped an inbound email of ${s3Response.ContentLength} bytes, which is over the limit of ${MAX_INBOUND_SIZE}`)
+    return null
   }
 
   const bodyBytes = await bodyStream.transformToByteArray()
 
   if (bodyBytes.length > MAX_INBOUND_SIZE) {
-    throw new Error(`Inbound email too large: ${bodyBytes.length} bytes (max ${MAX_INBOUND_SIZE})`)
+    console.warn(`Dropped an inbound email of ${bodyBytes.length} bytes, which is over the limit of ${MAX_INBOUND_SIZE}`)
+    return null
   }
 
-  const parsed = await simpleParser(Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength))
+  let parsed: ParsedMail
+  try {
+    parsed = await simpleParser(Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength), {
+      maxHtmlLengthToParse: MAX_HTML_TO_TEXT,
+      // Not used here, and both read the whole text once more
+      skipTextToHtml: true,
+      skipTextLinks: true,
+      // Pictures stay attachments. Written into the HTML they would make it many times larger
+      skipImageLinks: true,
+    })
+  } catch (err) {
+    console.warn(`Dropped an inbound email that cannot be read: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown reason'}`)
+    return null
+  }
 
   // Route to inbox by matching destination addresses
   const destination = mail.destination.map((d) => d.toLowerCase())
@@ -139,18 +197,17 @@ export async function processInboundEmail(
   }
 
   // Resolve or create thread
-  const inReplyTo = parsed.inReplyTo
-    ? (typeof parsed.inReplyTo === 'string' ? parsed.inReplyTo : undefined)
-    : undefined
-  const references = parsed.references
-    ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references]).slice(-MAX_REFERENCES)
-    : undefined
+  const inReplyTo = typeof parsed.inReplyTo === 'string' ? firstMessageId(parsed.inReplyTo) : undefined
+  const listed = [parsed.references ?? []].flat().filter((id) => MESSAGE_ID.test(id)).slice(-MAX_REFERENCES)
+  const references = listed.length > 0 ? listed : undefined
 
-  const sender = soleSender(parsed)
+  const sender = soleSender(parsed, mail.commonHeaders?.from)
   const fromEmail = sender ?? (addressesIn(parsed.from)[0] || extractEmail(mail.source))
   // SES checked one domain. When the message does not name exactly one sender, nobody knows whether it was this one
   if (!sender) authentication.dmarc = 'FAIL'
+  else if (authentication.spf === 'PASS' && domainOf(extractEmail(mail.source ?? '')) === domainOf(sender)) authentication.spfAligned = true
   const toEmails = destination
+  const subject = parsed.subject ? cut(parsed.subject, MAX_SUBJECT) : undefined
 
   const [agent] = await db
     .select()
@@ -165,32 +222,47 @@ export async function processInboundEmail(
   const thread = blocked ? null : await resolveThread(db, organizationId, inbox.id, {
     inReplyTo,
     references,
-    subject: parsed.subject,
+    subject,
     from: fromEmail,
     to: toEmails,
   })
 
   const threadId = thread?.threadId ?? null
 
-  // Extract reply content
-  const extractedText = parsed.text ? extractTextReply(parsed.text) : null
   // mailparser sets html to false (not undefined) when there is no HTML part
-  const html = typeof parsed.html === 'string' ? parsed.html : null
+  const wholeHtml = typeof parsed.html === 'string' ? parsed.html : null
+  // HTML that was too large to convert still has words in it
+  const wholeText = parsed.text?.trim() ? parsed.text : wholeHtml ? roughText(wholeHtml) : null
+  const truncated = (wholeHtml?.length ?? 0) > MAX_BODY || (wholeText?.length ?? 0) > MAX_BODY
+  const html = wholeHtml && cut(wholeHtml, MAX_BODY)
+  const text = wholeText && cut(wholeText, MAX_BODY)
+
+  // Extract reply content
+  const extractedText = text ? extractTextReply(text) : null
   const extractedHtml = html ? extractHtmlReply(html) : null
 
   // Parse attachments
-  const attachments = (parsed.attachments ?? []).map((att) => {
-    const rawName = att.filename ?? att.cid ?? 'unnamed'
+  const attachments = (parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((att) => {
+    const rawName = cut(att.filename ?? att.cid ?? 'unnamed', 255)
     const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '.')
     return {
-      filename: att.filename ?? 'attachment',
-      contentType: att.contentType,
+      filename: att.filename ? cut(att.filename, 255) : 'attachment',
+      contentType: cut(String(att.contentType), 255),
       size: att.size,
       s3Key: `${key}/attachments/${safeName}`,
     }
   })
 
   const headers = headersToRecord(parsed.headers)
+  const warnings = warningsFor({
+    html,
+    text,
+    subject: subject ?? null,
+    from: fromEmail,
+    replyTo: addressesIn(parsed.replyTo),
+    senderCheckFailed: verification(authentication) === 'failed',
+  })
+  if (truncated) warnings.push('truncated')
 
   // Store message
   const messageId = generateId('inboxMessage')
@@ -202,13 +274,13 @@ export async function processInboundEmail(
     from: fromEmail,
     to: toEmails,
     cc: parsed.cc ? addressesIn(parsed.cc) : null,
-    subject: parsed.subject ?? null,
+    subject: subject ?? null,
     html,
-    text: parsed.text ?? null,
+    text,
     extractedHtml,
     extractedText,
     threadId,
-    messageId: parsed.messageId ?? null,
+    messageId: typeof parsed.messageId === 'string' ? (firstMessageId(parsed.messageId) ?? null) : null,
     inReplyTo: inReplyTo ?? null,
     references: references ?? null,
     sesMessageId: mail.messageId,
@@ -219,14 +291,7 @@ export async function processInboundEmail(
     trust,
     blocked,
     automatic: parsed.headers.has('list') || isAutomatic(headers, fromEmail),
-    warnings: warningsFor({
-      html,
-      text: parsed.text ?? null,
-      subject: parsed.subject ?? null,
-      from: fromEmail,
-      replyTo: addressesIn(parsed.replyTo),
-      senderCheckFailed: verification(authentication) === 'failed',
-    }),
+    warnings,
   })
 
   if (threadId) await incrementThreadCount(db, organizationId, threadId, fromEmail)
@@ -270,6 +335,8 @@ function extractEmail(text: string): string {
   return match ? match[1].toLowerCase() : text.toLowerCase().trim()
 }
 
+const firstMessageId = (header: string) => header.match(/<[^<>\s]{1,250}>/)?.[0]
+
 /** The addresses of a header as the parser found them. A name can hold something that looks like an address. */
 function addressesIn(header: AddressObject | AddressObject[] | undefined): string[] {
   const entries = [header ?? []].flat().flatMap(({ value }) => value)
@@ -277,24 +344,52 @@ function addressesIn(header: AddressObject | AddressObject[] | undefined): strin
     .flatMap((entry) => entry.group ?? [entry])
     .map(({ address }) => address?.toLowerCase().trim() ?? '')
     .filter((address) => address.includes('@'))
+    .slice(0, MAX_ADDRESSES)
 }
 
-/** The sender, when the message has exactly one From line with exactly one address in it. */
-function soleSender(parsed: ParsedMail): string | null {
-  if (parsed.headerLines.filter(({ key }) => key === 'from').length !== 1) return null
+/** Anything that looks like an address, wherever it stands in a line */
+const ADDRESS_LIKE = /[^\s<>()[\]",;:\\]+@[^\s<>()[\]",;:\\]+/g
+/** An address that every mail program reads the same way: one @, no quotes, and a domain of plain letters */
+const PLAIN_ADDRESS = /^[^\s@"<>()[\],;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/
+
+/**
+ * The sender, when the message has exactly one From line that names exactly one address, whoever reads it.
+ *
+ * SES checked the domain of the address it found in that line, and this parser may find another one: mail programs do
+ * not agree on lines such as `<a@one.example> <b@two.example>`. So when the line holds anything else that looks like
+ * an address, in the name, in a comment or after decoding, the sender counts as not confirmed.
+ */
+function soleSender(parsed: ParsedMail, readBySes: string[] | undefined): string | null {
+  const lines = parsed.headerLines.filter(({ key }) => key === 'from')
+  if (lines.length !== 1) return null
   const addresses = addressesIn(parsed.from)
-  return addresses.length === 1 && parsed.from!.value.length === 1 && !parsed.from!.value[0].group ? addresses[0] : null
+  if (addresses.length !== 1 || parsed.from!.value.length !== 1 || parsed.from!.value[0].group) return null
+  const [sender] = addresses
+  if (!PLAIN_ADDRESS.test(sender)) return null
+
+  // The line itself has one of the three shapes everybody reads alike: the address, a name before the address in
+  // brackets, or the address before a name in parentheses
+  const line = lines[0].line.replace(/^from:/i, '').replace(/\r?\n[ \t]+/g, ' ').trim().toLowerCase()
+  const name = line.endsWith(`<${sender}>`) ? line.slice(0, -sender.length - 2) : null
+  const shaped = line === sender || (name !== null && !/[<>]/.test(name)) || (line.startsWith(sender) && /^\s*\([^()<>]*\)$/.test(line.slice(sender.length)))
+  if (!shaped) return null
+
+  const written = [line, parsed.from!.text, parsed.from!.value[0].name, ...(Array.isArray(readBySes) ? readBySes : [])]
+  const named = written.flatMap((text) => String(text ?? '').toLowerCase().match(ADDRESS_LIKE) ?? [])
+  const same = (address: string) => address.replace(/^'+|['.]+$/g, '') === sender
+  return named.every(same) ? sender : null
 }
 
 function headersToRecord(headers: ParsedMail['headers']): Record<string, string> {
   const result: Record<string, string> = {}
+  let kept = 0
   if (headers) {
     headers.forEach((value, key) => {
-      if (typeof value === 'string') {
-        result[key] = value
-      } else if (value && typeof value === 'object' && 'text' in value) {
-        result[key] = (value as { text: string }).text
-      }
+      if (kept >= MAX_HEADERS) return
+      const text = typeof value === 'string' ? value : value && typeof value === 'object' && 'text' in value ? (value as { text: unknown }).text : undefined
+      if (typeof text !== 'string') return
+      result[cut(key, 100)] = cut(text, MAX_HEADER_VALUE)
+      kept++
     })
   }
   return result

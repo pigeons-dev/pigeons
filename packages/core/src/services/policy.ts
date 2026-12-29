@@ -102,10 +102,15 @@ export async function agentsMayTalk(db: DB, from: Agent, others: Agent[]): Promi
 
 type Verification = 'passed' | 'failed' | 'unknown'
 
-/** Whether SES could confirm the From address. A domain without DMARC can be neither confirmed nor ruled out. */
+/**
+ * Whether SES could confirm the From address. A domain without DMARC is confirmed when the server that sent the mail
+ * may send for exactly that domain (SPF), which is one of the two things DMARC would have checked. Otherwise it can
+ * be neither confirmed nor ruled out.
+ */
 export function verification(authentication: MessageAuthentication | null | undefined): Verification {
   if (authentication?.dmarc === 'PASS') return 'passed'
-  return authentication?.dmarc === 'FAIL' ? 'failed' : 'unknown'
+  if (authentication?.dmarc === 'FAIL') return 'failed'
+  return authentication?.spfAligned === true && authentication.spf === 'PASS' ? 'passed' : 'unknown'
 }
 
 const addressesOf = (row: { to: string[]; cc: string[] | null }) =>
@@ -125,7 +130,8 @@ function mentioning(addresses: string[]): SQL {
 /**
  * Which of these addresses the agent already talks to: anyone it has sent a message to, and anyone who wrote to
  * it themselves. People a stranger only copied in do not count, or a stranger could use the agent to reach them.
- * Neither does a sender whose address was shown to be forged.
+ * Neither does a sender whose address was not confirmed: anyone can write an address in From, and the agent's
+ * answer would then go to a person who never wrote.
  */
 export async function knownAmong(
   db: DB,
@@ -162,7 +168,7 @@ export async function knownAmong(
   for (const row of rows) {
     if (row.direction === 'outbound') {
       addressesOf(row).forEach((address) => writtenTo.add(address))
-    } else if (verification(row.authentication) !== 'failed') {
+    } else if (verification(row.authentication) === 'passed') {
       wroteFirst.add(row.from.toLowerCase())
       if (row.trust === 'allowed' || row.trust === 'known') addressesOf(row).forEach((address) => wroteFirst.add(address))
     }
@@ -197,7 +203,7 @@ export async function judgeInbound(
 export type OutboundVerdict =
   | { kind: 'send' }
   | { kind: 'refuse'; code: string; message: string; status: 403 | 409 | 429 }
-  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed' | 'outside_workspace'; recipients: string[] }
+  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed' | 'sender_not_confirmed' | 'outside_workspace'; recipients: string[] }
 
 const HOUR = 60 * 60 * 1000
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
@@ -243,15 +249,15 @@ export async function judgeOutbound(
   if (agent.outboundPolicy === 'approve_new') {
     const unknown = unlisted.filter((address) => !writtenTo.has(address) && !wroteFirst.has(address))
     if (unknown.length > 0) {
-      const forged = await failedSenders(db, organizationId, inboxId, unknown)
-      return { kind: 'hold', why: forged ? 'sender_check_failed' : 'new_recipient', recipients: unknown }
+      const doubt = await doubtfulSenders(db, organizationId, inboxId, unknown)
+      return { kind: 'hold', why: doubt ?? 'new_recipient', recipients: unknown }
     }
   }
   return { kind: 'send' }
 }
 
-/** Whether any of these addresses only appears on mail whose sender check failed. */
-async function failedSenders(db: DB, organizationId: string, inboxId: string, addresses: string[]): Promise<boolean> {
+/** Whether any of these addresses wrote, but in mail whose sender check failed or could not be made. */
+async function doubtfulSenders(db: DB, organizationId: string, inboxId: string, addresses: string[]): Promise<'sender_check_failed' | 'sender_not_confirmed' | null> {
   const rows = await db
     .select({ authentication: inboxMessages.authentication })
     .from(inboxMessages)
@@ -261,10 +267,12 @@ async function failedSenders(db: DB, organizationId: string, inboxId: string, ad
         organizationId,
         eq(inboxMessages.inboxId, inboxId),
         eq(inboxMessages.direction, 'inbound'),
+        eq(inboxMessages.blocked, false),
         inArray(sql`lower(${inboxMessages.from})`, addresses),
       ),
     )
-  return rows.some((row) => verification(row.authentication) === 'failed')
+  if (rows.some((row) => verification(row.authentication) === 'failed')) return 'sender_check_failed'
+  return rows.length > 0 ? 'sender_not_confirmed' : null
 }
 
 async function overLimit(

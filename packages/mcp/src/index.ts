@@ -126,7 +126,7 @@ interface InboxMessage {
   html?: unknown
   extractedHtml?: unknown
   headers?: unknown
-  authentication?: { spf?: string; dkim?: string; dmarc?: string } | null
+  authentication?: { spf?: string; dkim?: string; dmarc?: string; spfAligned?: boolean } | null
   [key: string]: unknown
 }
 
@@ -140,7 +140,10 @@ function presentMessage(message: InboxMessage, includeHtml: boolean): Record<str
   if (message.direction === 'inbound') {
     const auth = message.authentication
     presented.senderVerified =
-      auth?.dmarc === 'PASS' ? 'yes' : auth?.dmarc === 'FAIL' ? 'no, the From address may be forged' : 'unknown'
+      auth?.dmarc === 'PASS' ? 'yes'
+      : auth?.dmarc === 'FAIL' ? 'no, the From address may be forged'
+      : auth?.spfAligned && auth.spf === 'PASS' ? 'yes'
+      : 'unknown, the From address may be forged'
   }
   return presented
 }

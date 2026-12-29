@@ -68,6 +68,8 @@ function card(approval: Shown, note?: string): string {
       ? `People outside your workspace can read ${escape(people.join(', '))}.`
       : approval.why === 'sender_check_failed'
       ? `Mail from ${escape(people.join(', '))} failed its sender check, so the address may be forged and this reply may reach someone who never wrote.`
+      : approval.why === 'sender_not_confirmed'
+      ? `Nobody could confirm that the mail from ${escape(people.join(', '))} really came from there. If the address was forged, this reply reaches someone who never wrote.`
       : `This agent has not talked to ${escape(people.join(', '))} before.`
   // What the recipient will see: the HTML version when there is one, in a frame that can run and load nothing
   const content = message.html

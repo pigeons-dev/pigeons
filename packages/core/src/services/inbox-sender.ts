@@ -12,6 +12,7 @@ import {
   generateMessageId,
   generateThreadIndex,
   buildReferences,
+  isMessageId,
   resolveThread,
   incrementThreadCount,
   stripSubjectPrefix,
@@ -157,7 +158,8 @@ async function send(
     (await resolveThread(db, organizationId, inboxId, { subject, from: inbox.emailAddress, to, direction: 'outbound' })).threadId
 
   // Threading headers, so the reply lands in the same conversation in the recipient's mail client
-  const parentMessageId = parent?.messageId ?? parent?.sesMessageId ?? undefined
+  // Mail stored by an older version can hold ids that are not ids
+  const parentMessageId = isMessageId(parent?.messageId) ? parent.messageId : undefined
   const messageId = generateMessageId(inbox.emailAddress.split('@')[1], threadId)
   const references = parentMessageId ? buildReferences(parent?.references ?? [], parentMessageId) : [messageId]
   const headers: Record<string, string> = {

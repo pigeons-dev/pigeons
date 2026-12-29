@@ -17,8 +17,11 @@ export function generateMessageId(domain: string, threadId?: string): string {
   return `<${ts}.${random}@${domain}>`
 }
 
+/** A message id as mail programs write it. Ids come from other people's mail and go into the headers of an answer */
+export const isMessageId = (value: unknown): value is string => typeof value === 'string' && /^<[^<>\s]{1,250}>$/.test(value)
+
 export function buildReferences(parentReferences: string[], parentMessageId: string): string[] {
-  const chain = [...parentReferences, parentMessageId]
+  const chain = [...parentReferences.filter(isMessageId), parentMessageId]
   if (chain.length <= MAX_REFERENCES) return chain
   return [chain[0], ...chain.slice(-(MAX_REFERENCES - 1))]
 }
@@ -52,6 +55,8 @@ export function generateThreadIndex(parentThreadIndex?: string): string {
     return buf.toString('base64')
   }
   const parent = Buffer.from(parentThreadIndex, 'base64')
+  // The parent comes from somebody's email. One that is not a thread index would only break the headers of the answer
+  if (!/^[A-Za-z0-9+/=]{28,700}$/.test(parentThreadIndex) || parent.length < 22 || (parent.length - 22) % 5 !== 0) return generateThreadIndex()
   const child = Buffer.alloc(parent.length + 5)
   parent.copy(child)
   const now = Date.now()

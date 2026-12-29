@@ -35,13 +35,13 @@ async function agent(options: Record<string, unknown> = {}) {
 }
 
 /** An email as SES hands it over. The checks passed, for the domain it really came from. */
-async function receive(to: string, headers: string[], dmarc = 'PASS') {
+async function receive(to: string, headers: string[], dmarc = 'PASS', more: { body?: string; readBySes?: string[] } = {}) {
   const id = `m-${++count}`
-  mail.raw = [...headers, `To: ${to}`, 'Subject: Hi', `Message-ID: <${id}@evil.example>`, '', 'Hello', ''].join('\r\n')
+  mail.raw = [...headers, `To: ${to}`, 'Subject: Hi', `Message-ID: <${id}@evil.example>`, '', more.body ?? 'Hello', ''].join('\r\n')
   const pass = { status: 'PASS' }
   const result = await processInboundEmail(server.db, config, {
     notificationType: 'Received',
-    mail: { messageId: id, source: 'me@evil.example', destination: [to], commonHeaders: {}, headers: [] } as any,
+    mail: { messageId: id, source: 'me@evil.example', destination: [to], commonHeaders: more.readBySes ? { from: more.readBySes } : {}, headers: [] } as any,
     receipt: { action: { type: 'S3', bucketName: 'b', objectKey: id }, spamVerdict: pass, virusVerdict: pass, spfVerdict: pass, dkimVerdict: pass, dmarcVerdict: { status: dmarc } } as any,
   } as any)
   const [row] = await server.db.select().from(schema.inboxMessages).where(eq(schema.inboxMessages.id, result!.messageId))
@@ -63,12 +63,43 @@ describe('pretending to be someone else', () => {
     ['two senders', 'From: boss@trusted.example, me@evil.example'],
     ['two From lines', 'From: boss@trusted.example\r\nFrom: me@evil.example'],
     ['a group', 'From: Team: boss@trusted.example, me@evil.example;'],
+    // Mail programs read these lines differently, so the domain SES checked need not be the one shown here
+    ['two addresses in brackets', 'From: <boss@trusted.example> <me@evil.example>'],
+    ['a bracket that never closes', 'From: me@evil.example <boss@trusted.example'],
+    ['an address before a comment', 'From: me@evil.example(c) <boss@trusted.example>'],
+    ['an address in a comment', 'From: (me@evil.example) boss@trusted.example'],
+    ['an empty address after a name', 'From: boss@trusted.example <>'],
+    ['a route', 'From: <@evil.example:boss@trusted.example>'],
+    ['a quoted address before the domain', 'From: "boss@trusted.example"@evil.example'],
+    ['a dot after the domain', 'From: <boss@trusted.example.>'],
   ])('does not work with %s', async (_what, from) => {
     const bot = await agent()
     await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'trusted.example' })
     const message = await receive(bot.address, [from])
     expect(message.trust).not.toBe('allowed')
     if (message.from === 'boss@trusted.example') expect(message.trust).toBe('unverified')
+  })
+
+  it('does not work when SES read another address in the line', async () => {
+    const bot = await agent()
+    await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'trusted.example' })
+    const message = await receive(bot.address, ['From: Boss <boss@trusted.example>'], 'PASS', { readBySes: ['Boss <me@evil.example>'] })
+    expect(message.trust).toBe('unverified')
+  })
+
+  it.each([
+    ['a name', 'From: The Boss <boss@trusted.example>', ['The Boss <boss@trusted.example>']],
+    ['no name', 'From: boss@trusted.example', ['boss@trusted.example']],
+    ['its own address as the name', 'From: "boss@trusted.example" <Boss@Trusted.example>', undefined],
+    ['an encoded name', `From: =?utf-8?B?${Buffer.from('Böss').toString('base64')}?= <boss@trusted.example>`, undefined],
+    ['a quoted name with a comma', 'From: "Boss, The" <boss@trusted.example>', ['"Boss, The" <boss@trusted.example>']],
+    ['a name after the address', 'From: boss@trusted.example (The Boss)', undefined],
+    ['a folded line', 'From: The Boss\r\n <boss@trusted.example>', undefined],
+  ])('still knows an honest sender with %s', async (_what, from, readBySes) => {
+    const bot = await agent()
+    await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'trusted.example' })
+    const message = await receive(bot.address, [from], 'PASS', { readBySes })
+    expect(message).toMatchObject({ from: 'boss@trusted.example', trust: 'allowed' })
   })
 })
 
@@ -188,5 +219,53 @@ describe('reading the database', () => {
     expect(JSON.stringify(await server.db.select().from(schema.idempotencyKeys))).not.toContain(first.data.secret)
     // and the same request still gets the same answer
     expect((await admin('POST', '/webhooks', { url: 'https://hooks.example/h', events: ['email.sent'] }, headers)).data).toEqual(first.data)
+  })
+})
+
+describe('an email made to be expensive', () => {
+  const html = (body: string) => ['From: me@evil.example', 'MIME-Version: 1.0', 'Content-Type: text/html; charset=utf-8']
+
+  it('does not hold up the server with a huge table', async () => {
+    const bot = await agent()
+    // Turning this into text took 5 seconds, and 50 seconds at 10 MB
+    const table = `<table>${`<tr>${'<td>a</td>'.repeat(550)}</tr>`.repeat(550)}</table>`
+    const started = Date.now()
+    const message = await receive(bot.address, html(table), 'PASS', { body: table })
+    expect(Date.now() - started).toBeLessThan(1500)
+    expect(message.html!.length).toBeLessThanOrEqual(1024 * 1024)
+    expect(message.text).toMatch(/^a a a/)
+    expect(message.warnings).toContain('truncated')
+  })
+
+  it('keeps only the start of a very long text', async () => {
+    const bot = await agent()
+    const message = await receive(bot.address, ['From: me@evil.example'], 'PASS', { body: 'word '.repeat(600_000) })
+    expect(message.text!.length).toBeLessThanOrEqual(1024 * 1024)
+    expect(message.warnings).toContain('truncated')
+    expect(JSON.stringify(message).length).toBeLessThan(3 * 1024 * 1024)
+  })
+
+  it('keeps long headers, names and ids out of the database', async () => {
+    const bot = await agent()
+    const long = 'x'.repeat(5000)
+    const message = await receive(bot.address, [
+      'From: me@evil.example', `X-Long: ${long}`, `In-Reply-To: <${long}@evil.example>`, `References: <${long}@evil.example> <ok@evil.example>`,
+      `Thread-Index: ${long}`,
+    ])
+    expect(message.headers!['x-long'].length).toBeLessThanOrEqual(2000)
+    expect(message.inReplyTo).toBeNull()
+    expect(message.references).toEqual(['<ok@evil.example>'])
+  })
+
+  it('is dropped without an error when it cannot be read', async () => {
+    const parts = '--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n'.repeat(5000)
+    mail.raw = `From: me@evil.example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n${parts}--b--\r\n`
+    const pass = { status: 'PASS' }
+    const result = await processInboundEmail(server.db, config, {
+      notificationType: 'Received',
+      mail: { messageId: 'unreadable', source: 'me@evil.example', destination: ['nobody@example.com'], commonHeaders: {}, headers: [] } as any,
+      receipt: { action: { type: 'S3', bucketName: 'b', objectKey: 'unreadable' }, spamVerdict: pass, virusVerdict: pass, spfVerdict: pass, dkimVerdict: pass, dmarcVerdict: pass } as any,
+    } as any)
+    expect(result).toBeNull()
   })
 })

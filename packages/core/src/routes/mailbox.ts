@@ -98,6 +98,8 @@ export function addMailboxRoutes(
         message:
           approval.why === 'sender_check_failed'
             ? `Not sent yet: mail from ${approval.recipients.join(', ')} failed its sender check, so a person has to approve this reply.`
+            : approval.why === 'sender_not_confirmed'
+            ? `Not sent yet: nobody could confirm that the mail from ${approval.recipients.join(', ')} really came from there, so a person has to approve this reply.`
             : `Not sent yet: this agent has not talked to ${approval.recipients.join(', ')} before, so a person has to approve this message.`,
         expiresAt: approval.expiresAt,
       })

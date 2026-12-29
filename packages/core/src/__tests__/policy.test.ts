@@ -48,7 +48,7 @@ async function agent(options: Record<string, unknown> = {}) {
 async function receive(
   to: string,
   from: string,
-  options: { dmarc?: string; cc?: string; headers?: string; body?: string; html?: string } = {},
+  options: { dmarc?: string; cc?: string; headers?: string; body?: string; html?: string; source?: string } = {},
 ) {
   const id = Math.random().toString(36).slice(2)
   const type = options.html ? 'text/html' : 'text/plain'
@@ -56,7 +56,7 @@ async function receive(
   const pass = { status: 'PASS' }
   const result = await processInboundEmail(server.db, config, {
     notificationType: 'Received',
-    mail: { messageId: id, source: from, destination: [to], commonHeaders: {} as any, headers: [] },
+    mail: { messageId: id, source: options.source ?? from, destination: [to], commonHeaders: {} as any, headers: [] },
     receipt: {
       action: { type: 'S3', bucketName: 'b', objectKey: id }, spamVerdict: pass, virusVerdict: pass, spfVerdict: pass,
       dkimVerdict: pass, dmarcVerdict: { status: options.dmarc ?? 'PASS' }, processingTimeMillis: 1,
@@ -133,6 +133,20 @@ describe('writing to someone new', () => {
     expect(ses.sent.map((sent) => sent.Destination.ToAddresses)).toEqual([['new@other.example']])
     // now they know each other
     expect((await bot.send('new@other.example')).status).toBe(201)
+  })
+
+  it('waits before answering mail whose sender nobody could confirm', async () => {
+    // Anyone can write an address in From. Answering without a check would let a stranger make the agent write to a victim
+    const bot = await agent()
+    const message = await receive(bot.address, 'victim@other.example', { dmarc: 'GRAY', source: 'attacker@evil.example' })
+    expect(message.trust).toBe('unverified')
+    const reply = await bot.send('victim@other.example', { inReplyTo: message.id })
+    expect(reply.status).toBe(202)
+    expect(reply.data.message).toContain('nobody could confirm')
+    expect((await admin('GET', `/approvals/${reply.data.approvalId}`)).data.why).toBe('sender_not_confirmed')
+    // A sender that was confirmed is answered at once
+    const honest = await receive(bot.address, 'person@other.example', { dmarc: 'GRAY' })
+    expect((await bot.send('person@other.example', { inReplyTo: honest.id })).status).toBe(201)
   })
 
   it('does not wait for a reply to someone who wrote first', async () => {
@@ -448,7 +462,11 @@ describe('inbound mail', () => {
   it('is labelled by how far its sender can be trusted', async () => {
     const bot = await agent()
     expect((await receive(bot.address, 'who@other.example')).trust).toBe('stranger')
-    expect((await receive(bot.address, 'who@other.example', { dmarc: 'GRAY' })).trust).toBe('unverified')
+    // The domain has no DMARC, and the server that sent the mail did so for another domain
+    expect((await receive(bot.address, 'who@other.example', { dmarc: 'GRAY', source: 'bounce@mailer.example' })).trust).toBe('unverified')
+    // Without DMARC, SPF for exactly that domain says the same
+    expect((await receive(bot.address, 'who@other.example', { dmarc: 'GRAY' })).trust).toBe('stranger')
+    expect((await receive(bot.address, 'who@other.example', { dmarc: 'GRAY', source: 'who@sub.other.example' })).trust).toBe('unverified')
     await bot.send('who@other.example')
     expect((await receive(bot.address, 'who@other.example')).trust).toBe('known')
     await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'other.example' })
