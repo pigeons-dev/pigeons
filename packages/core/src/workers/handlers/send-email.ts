@@ -24,8 +24,13 @@ export async function handleSendEmail(
   }
   const { organizationId } = email
 
-  // The domain may have been removed since the email was queued
-  await requireOwnDomain(db, config, organizationId, email.from)
+  // The domain may have been removed since the email was queued. Trying again would not help, so it fails now.
+  try {
+    await requireOwnDomain(db, config, organizationId, email.from)
+  } catch (err) {
+    await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+    throw err
+  }
 
   const recipients = email.to as string[]
   const knownContacts = await db

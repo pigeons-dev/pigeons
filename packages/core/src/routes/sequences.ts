@@ -5,6 +5,7 @@ import { sequences, sequenceSteps, sequenceEnrollments, contacts, jobs } from '.
 import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
+import { resolveSender } from '../services/domain-policy.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -203,6 +204,8 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       if (steps.length === 0) {
         throw new ValidationError('Sequence must have at least one step')
       }
+      // Its emails come from the organization's default sender, so there has to be one
+      if (steps.some((step) => step.type === 'email')) await resolveSender(db, config, organizationOf(req))
 
       await db.update(sequences).set({ status: 'active' }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
 

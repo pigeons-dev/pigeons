@@ -150,6 +150,8 @@ describe('an agent key', () => {
     const body = { to: 'person@example.com', subject: 'From the agent', text: 'Hi' }
     expect((await atlas('POST', '/agents/atlas/messages', body)).status).toBe(201)
     expect((await atlas('POST', `/inboxes/${inboxId}/messages`, body)).status).toBe(201)
+    expect((await atlas('POST', '/agents/me/messages', body)).data.from).toBe('atlas@example.com')
+    expect((await admin('POST', '/agents/me/messages', body)).data.error.code).toBe('agent_key_required')
     expect((await atlas('GET', '/agents/atlas/threads')).status).toBe(200)
     expect((await atlas('GET', '/inboxes')).data.data.map((box: any) => box.id)).toEqual([inboxId])
   })

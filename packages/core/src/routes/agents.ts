@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { apiKeyOf, organizationOf } from '../middleware/context.js'
 import {
@@ -39,18 +39,17 @@ const updateAgentSchema = z.object({
   email: z.string().email().optional(),
 })
 
+/** The agent a request names: a handle, an id, or `me` for the calling key's own agent. */
+function agentOf(req: Request): string {
+  const named = req.params.agent as string
+  if (named !== 'me') return named
+  const { agentId } = apiKeyOf(req)
+  if (!agentId) throw new ForbiddenError('Only an agent key has an agent of its own', 'agent_key_required')
+  return agentId
+}
+
 export function createAgentRoutes(db: DB, config: Config): Router {
   const router = Router()
-
-  router.get('/me', async (req, res, next) => {
-    try {
-      const key = apiKeyOf(req)
-      if (!key.agentId) throw new ForbiddenError('Only an agent key has an agent of its own', 'agent_key_required')
-      res.json(await getAgent(db, key.organizationId, key.agentId))
-    } catch (err) {
-      next(err)
-    }
-  })
 
   // An agent key reads its own agent and uses its mailbox. Any other agent looks as if it did not exist.
   router.use(async (req, _res, next) => {
@@ -68,7 +67,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
         throw new NotFoundError('Agent', param)
       }
       const agent = await getAgent(db, organizationOf(req), own)
-      if (requested !== agent.id && requested !== agent.handle) throw new NotFoundError('Agent', requested)
+      if (requested !== 'me' && requested !== agent.id && requested !== agent.handle) throw new NotFoundError('Agent', requested)
       if (section !== 'messages' && section !== 'threads' && req.method !== 'GET') throw adminOnly()
       next()
     } catch (err) {
@@ -103,7 +102,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
 
   router.get('/:agent', async (req, res, next) => {
     try {
-      res.json(await getAgent(db, organizationOf(req), req.params.agent))
+      res.json(await getAgent(db, organizationOf(req), agentOf(req)))
     } catch (err) {
       next(err)
     }
@@ -112,7 +111,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
   router.patch('/:agent', async (req, res, next) => {
     try {
       const body = updateAgentSchema.parse(req.body)
-      res.json(await updateAgent(db, config, organizationOf(req), req.params.agent, body))
+      res.json(await updateAgent(db, config, organizationOf(req), agentOf(req), body))
     } catch (err) {
       next(err)
     }
@@ -120,15 +119,13 @@ export function createAgentRoutes(db: DB, config: Config): Router {
 
   router.delete('/:agent', async (req, res, next) => {
     try {
-      res.json(await deleteAgent(db, organizationOf(req), req.params.agent))
+      res.json(await deleteAgent(db, organizationOf(req), agentOf(req)))
     } catch (err) {
       next(err)
     }
   })
 
-  addMailboxRoutes(router, db, config, '/:agent', (req) =>
-    requireMailbox(db, organizationOf(req), req.params.agent as string),
-  )
+  addMailboxRoutes(router, db, config, '/:agent', async (req) => requireMailbox(db, organizationOf(req), agentOf(req)))
 
   return router
 }

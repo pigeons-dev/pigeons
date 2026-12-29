@@ -153,7 +153,7 @@ describe('domains', () => {
   it('stop sending once removed, for queued email too', async () => {
     const org = await organization('Leaver', 'leaver.example')
     await org.call('POST', '/agents', { handle: 'bot', email: 'bot@leaver.example' })
-    await org.call('POST', '/emails', { from: 'a@leaver.example', to: 'late@example.com', subject: 'S', text: 'T' })
+    const queued = await org.call('POST', '/emails', { from: 'a@leaver.example', to: 'late@example.com', subject: 'S', text: 'T' })
     expect((await platform('DELETE', `/organizations/${org.id}/domains/leaver.example`)).status).toBe(200)
     expect(ses.identities.has('leaver.example')).toBe(false)
     const send = await org.call('POST', '/agents/bot/messages', { to: 'x@example.com', subject: 'S', text: 'T' })
@@ -164,6 +164,7 @@ describe('domains', () => {
     await new Promise((resolve) => setTimeout(resolve, 80))
     worker.stop()
     expect(ses.sent.filter((sent) => sent.Destination.ToAddresses.includes('late@example.com'))).toHaveLength(0)
+    expect((await org.call('GET', `/emails/${queued.data.id}`)).data.status).toBe('failed')
   })
 
   it('give new agents their address and email its sender, once set as defaults', async () => {
@@ -175,6 +176,22 @@ describe('domains', () => {
     expect((await org.call('POST', '/agents', { handle: 'nova' })).data.email.address).toBe('nova@defaults.example')
     expect((await org.call('POST', '/agents', { handle: 'mute', email: null })).data.email).toBeNull()
     expect((await org.call('POST', '/emails', { to: 'x@example.com', subject: 'S', text: 'T' })).data.from).toBe('hi@defaults.example')
+  })
+
+  it('must give a sequence a sender before it starts', async () => {
+    const org = await organization('Dripper', 'dripper.example')
+    const { data } = await org.call('POST', '/sequences', { name: 'S', steps: [{ type: 'email', subject: 'Hi' }] })
+    const refused = await org.call('POST', `/sequences/${data.id}/activate`)
+    expect([refused.status, refused.data.error.code]).toEqual([422, 'sender_required'])
+    await org.call('PATCH', '/organization', { fromEmail: 'drip@dripper.example' })
+    expect((await org.call('POST', `/sequences/${data.id}/activate`)).status).toBe(200)
+
+    const { data: contact } = await org.call('POST', '/contacts', { email: 'reader@example.com' })
+    await org.call('POST', `/sequences/${data.id}/enroll`, { contactId: contact.id })
+    const worker = createWorker(server.db, multiConfig)
+    worker.start()
+    await vi.waitFor(() => expect(ses.sent.map((sent) => sent.FromEmailAddress)).toContain('drip@dripper.example'))
+    worker.stop()
   })
 
   it('are not checked when the server has one organization', async () => {
