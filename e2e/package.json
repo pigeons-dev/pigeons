@@ -17,7 +17,7 @@
     "dotenv": "^16.4.0",
     "drizzle-orm": "^0.45.4",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "@pigeons/core": "workspace:*"

@@ -1,0 +1,10 @@
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    // Only the sources: the build leaves compiled copies of the tests in dist, which must not run a second time
+    include: ['src/**/*.test.ts'],
+    // No test reaches AWS. A call that a test forgot to replace fails here, on this machine, at once
+    env: { AWS_ENDPOINT_URL: 'http://127.0.0.1:1', AWS_MAX_ATTEMPTS: '1' },
+  },
+})
