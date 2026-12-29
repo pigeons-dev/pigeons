@@ -55,6 +55,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
 | `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
+| `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
@@ -71,25 +72,50 @@ SES reports deliveries, bounces, complaints and opens, and hands over inbound ma
 
 The server confirms the subscriptions itself. It checks the signature of every SNS message and only accepts topics in your own AWS account, or only the topics listed in `PIGEONS_SNS_TOPIC_ARNS` when that is set.
 
+## Agents
+
+An agent is what you create for each program that has its own email. It has a handle, a name, labels and a mailbox.
+
+```bash
+curl https://pigeons.example.com/v1/agents -H "x-api-key: $PIGEONS_API_KEY" -H "Content-Type: application/json" \
+  -d '{ "handle": "atlas", "email": "atlas@example.com" }'
+```
+
+- **The handle** is 2 to 40 lowercase letters, digits and hyphens. Use it or the `agt_...` id wherever an agent is named. It can be changed; the id cannot.
+- **The mailbox** is optional. Leave `email` out to use the organization's `defaultDomain`, or send `null` for an agent without one.
+- **A paused agent** cannot send and its keys stop working. Its mail is still stored.
+- **Deleting an agent** revokes its keys. Its mail is kept in an archived inbox, so its address cannot be used again.
+
+An inbox is the mailbox of an agent. The `/v1/inboxes` endpoints keep working, and creating an inbox creates its agent. When you upgrade from a version before 0.2.0, every inbox that is not archived gets an agent, with a handle made from its address.
+
 ## The API
 
 Every request sends the API key in the `x-api-key` header.
 
-A key created without scopes has full access. Scopes limit it:
+| Key | Looks like | Can do |
+|---|---|---|
+| Admin | `pgn_...` | Everything in its organization, or what its scopes allow |
+| Agent | `pgn_agt_...` | Act as one agent: read it, read and send its mail, read and update its threads |
+| Platform | `pgn_plat_...` | Manage [organizations](#organizations), and nothing inside them |
+
+Create an agent key with `POST /v1/api-keys` and `{ "name": "atlas runtime", "agent": "atlas" }`. With it, `me` stands for the agent, as in `GET /v1/agents/me/messages`. `GET /v1/api-keys/self` says what a key is.
+
+An admin key created without scopes has full access. Scopes limit it:
 
 | Scope | Allows |
 |---|---|
-| `contacts` | Reading and writing one resource: `emails`, `inboxes`, `contacts`, `templates`, `campaigns`, `sequences`, `topics`, `webhooks`, `domains`, `api_keys` or `stats` |
+| `contacts` | Reading and writing one resource: `emails`, `agents`, `inboxes`, `contacts`, `templates`, `campaigns`, `sequences`, `topics`, `webhooks`, `domains`, `api_keys` or `stats` |
 | `contacts:read` | Only `GET` requests on that resource |
 | `contacts:write` | Only `POST`, `PATCH`, `PUT` and `DELETE` requests on that resource. `emails:send` is the same as `emails:write` |
-| `inbox:inb_...` | One inbox: read it, read and send its messages, read and update its threads. Made for one agent per inbox |
+| `inbox:inb_...` | One inbox: read it, read and send its messages, read and update its threads. For an agent, use an agent key instead |
 
 A key cannot create a key with more access than it has. A request outside a key's scopes gets `403`.
 
 | Path | What it does |
 |---|---|
 | `/v1/emails` | Send, schedule, batch, look up and cancel email |
-| `/v1/inboxes` | Agent inboxes, their messages and their threads |
+| `/v1/agents` | Agents, their messages and their threads |
+| `/v1/inboxes` | The same mailboxes by inbox id |
 | `/v1/domains` | Sending domains, DNS verification and deliverability stats |
 | `/v1/templates` | Templates, with previews |
 | `/v1/contacts` | Contacts, tags, properties and unsubscribes |
@@ -97,9 +123,46 @@ A key cannot create a key with more access than it has. A request outside a key'
 | `/v1/webhooks` | Webhooks for email, inbox, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks). URLs must use https |
 | `/v1/u/:token` | The public unsubscribe link in marketing email. No key needed |
 | `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
+| `/v1/organization` | The key's own organization, its default domain and its default sender |
+| `/v1/organizations` | Every organization on the server. Needs the platform key |
 | `/health` | Health check with the server version, no key needed |
 
 Use the API from the [TypeScript and Python SDKs](https://github.com/pigeons-dev/pigeons-sdks), the [CLI](https://www.npmjs.com/package/@pigeons/cli) or the [MCP server](https://www.npmjs.com/package/@pigeons/mcp). The full reference is in the [docs](https://pigeons.dev/docs).
+
+## Organizations
+
+A server starts with one organization, called Default, and you never have to think about it. To serve several customers or teams from one server, set `PIGEONS_PLATFORM_KEY`:
+
+```bash
+echo "PIGEONS_PLATFORM_KEY=pgn_plat_$(openssl rand -hex 32)" >> .env
+```
+
+The platform key creates organizations. The answer holds the organization's first admin key, which is shown once:
+
+```bash
+curl https://pigeons.example.com/v1/organizations -H "x-api-key: $PIGEONS_PLATFORM_KEY" \
+  -H "Content-Type: application/json" -d '{ "name": "Acme", "externalId": "acme-123" }'
+```
+
+| Request | What it does |
+|---|---|
+| `POST /v1/organizations` | Create one. `externalId` is your own id for it, and using one twice gives `409` |
+| `GET /v1/organizations`, `GET /v1/organizations/:id` | List them, or find one with `?external_id=` |
+| `PATCH /v1/organizations/:id` | Rename it, or suspend it with `{ "status": "suspended" }`. Its keys stop working and its queued email waits. Inbound mail is still stored |
+| `DELETE /v1/organizations/:id?confirm=:id` | Delete it and everything in the database that belongs to it. Raw inbound messages stay in your S3 bucket |
+| `POST /v1/organizations/:id/api-keys` | Create another admin key, when its keys are lost |
+| `DELETE /v1/organizations/:id/domains/:domain` | Take a domain away from it |
+
+An organization sees only its own data. Anything that belongs to another one answers `404`.
+
+With a platform key set, domains are checked too, because all organizations send through your one AWS account:
+
+- An organization can only create mailboxes on, and send from, domains it added with `POST /v1/domains`. A domain covers its subdomains.
+- A domain belongs to one organization. Nobody else can add it, a domain above it or a domain below it. A domain that already exists in your SES account cannot be claimed either.
+- `PIGEONS_FROM_EMAIL` is the sender of the Default organization only. The others name a `from` address, or set `fromEmail` with `PATCH /v1/organization`. Sequences always use the default sender, so they need it set.
+- All keys of one organization share a rate limit of five times that of a single key.
+
+The Default organization belongs to you, the operator. It can use any domain that no other organization has added.
 
 ## Templates
 

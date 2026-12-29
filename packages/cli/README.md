@@ -2,7 +2,7 @@
 
 # @pigeons/cli
 
-`pigeons`, the command line for [Pigeons](https://github.com/pigeons-dev/pigeons): open source, self-hosted email for developers and AI agents. It sets up the AWS resources a Pigeons server needs, and manages a running server: email, agent inboxes, domains, templates, contacts, campaigns, sequences and webhooks.
+`pigeons`, the command line for [Pigeons](https://github.com/pigeons-dev/pigeons): open source, self-hosted email for developers and AI agents. It sets up the AWS resources a Pigeons server needs, and manages a running server: email, agents, inboxes, API keys, domains, templates, contacts, campaigns, sequences and webhooks.
 
 ## Install
 
@@ -34,6 +34,8 @@ pigeons whoami
 pigeons status
 ```
 
+`whoami` also shows what the key is: an admin key with its scopes, or the agent it acts as.
+
 `login` saves the URL and key to `~/.config/pigeons/config.json`, readable only by you, and asks for whichever you leave out. `PIGEONS_URL` and `PIGEONS_API_KEY` in the environment take precedence over the saved file, and `--url` and `--api-key` on any command take precedence over both.
 
 ## Commands
@@ -42,6 +44,9 @@ pigeons status
 |---|---|
 | `pigeons send` | Send an email: `--to`, `--subject`, `--html` or `--text`, optional `--from` |
 | `pigeons emails` | `list`, `get` |
+| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send` |
+| `pigeons key` | `create` (with `--agent` for an agent key), `list`, `revoke` |
+| `pigeons org` | `create`, `list`, `get`, `suspend`, `resume`, `delete`, `create-key`. For servers with several organizations, needs `PIGEONS_PLATFORM_KEY` |
 | `pigeons inboxes` | `create`, `list`, `get`, `pause`, `resume`, `messages-list`, `messages-get`, `messages-send`, `threads-list`, `threads-get` |
 | `pigeons domains` | `add`, `list`, `verify` |
 | `pigeons templates` | `list`, `get`, `push` (from a file or a directory), `pull` (to a directory), `preview`, `delete` |
@@ -54,13 +59,19 @@ pigeons status
 
 `pigeons <command> --help` lists the options of each one.
 
-## An agent inbox from the command line
+## An agent from the command line
 
 ```bash
-pigeons inboxes create --name "Support agent" --email support@example.com
-pigeons inboxes messages-list inb_...
-pigeons inboxes messages-send inb_... --to customer@example.com --subject "Re: Login issue" \
-  --in-reply-to imsg_... --text "Thanks, it's fixed."
+pigeons agent create support --email support@example.com
+pigeons agent messages support
+pigeons agent send support --to customer@example.com --in-reply-to imsg_... --text "Thanks, it's fixed."
+```
+
+Give the program that runs the agent a key of its own. It can only act as that agent, and calls it `me`:
+
+```bash
+pigeons key create --name "support runtime" --agent support
+PIGEONS_API_KEY=pgn_agt_... pigeons agent messages me
 ```
 
 Replying with `--in-reply-to` keeps the conversation in one thread for both sides.
