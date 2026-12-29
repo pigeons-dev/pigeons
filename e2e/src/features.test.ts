@@ -235,7 +235,7 @@ describe.concurrent('a campaign', () => {
     const person = await agent()
     const { data: contact } = await admin('POST', '/contacts', { email: person.address, firstName: 'Ana', tags: [person.handle] })
     const { data: template } = await admin('POST', '/templates', { slug: person.handle, name: 'News', subject: 'News for {{firstName}}', body: 'function Template({ firstName, unsubscribeUrl }) { return <html><body><p>Hi {firstName}</p><a href={unsubscribeUrl}>Stop</a></body></html> }' })
-    const { data: campaign } = await admin('POST', '/campaigns', { name: person.handle, templateId: template.id, fromEmail: `news@${SENDER}`, audienceFilter: { tags: [person.handle] } })
+    const { data: campaign } = await admin('POST', '/campaigns', { name: person.handle, templateId: template.id, fromEmail: `news@${SENDER}`, audienceFilter: { tags: { contains: person.handle } } })
     await admin('POST', `/campaigns/${campaign.id}/send`, {})
     const mail = await person.next()
     expect(mail.subject).toBe('News for Ana')
