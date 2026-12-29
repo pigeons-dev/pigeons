@@ -22,6 +22,13 @@ export function serverPolicy(opts: { region: string; accountId: string; bucketNa
       ],
       Resource: `arn:aws:ses:${opts.region}:${opts.accountId}:*`,
     },
+    {
+      // Read only, and only to say at startup whether the account suppresses bounced addresses by itself
+      Sid: 'ReadAccountSettings',
+      Effect: 'Allow',
+      Action: 'ses:GetAccount',
+      Resource: '*',
+    },
   ]
   if (opts.bucketName) {
     statements.push({

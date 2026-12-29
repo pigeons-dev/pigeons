@@ -26,6 +26,7 @@ import { sequencesCommand } from './commands/sequences.js'
 import { topicsCommand } from './commands/topics.js'
 import { statusCommand } from './commands/status.js'
 import { settingsCommand } from './commands/settings.js'
+import { sendingCommand, suppressionsCommand } from './commands/sending.js'
 import { protectTerminal } from './terminal.js'
 import { setupCommand } from './commands/setup.js'
 
@@ -56,6 +57,8 @@ program.addCommand(emailsCommand)
 program.addCommand(domainsCommand)
 program.addCommand(templatesCommand)
 program.addCommand(contactsCommand)
+program.addCommand(suppressionsCommand)
+program.addCommand(sendingCommand)
 program.addCommand(agentCommand)
 program.addCommand(approvalsCommand)
 program.addCommand(taskCommand)

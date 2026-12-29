@@ -2,6 +2,7 @@ import { Command } from 'commander'
 import { resolveConfig } from '../config.js'
 import { createClient } from '../client.js'
 import { run } from '../run.js'
+import { showSending, type Sending } from './sending.js'
 
 interface Organization {
   id: string
@@ -10,6 +11,7 @@ interface Organization {
   status: 'active' | 'suspended'
   defaultDomain: string | null
   fromEmail: string | null
+  dailyRecipientLimit: number | null
 }
 
 /** These commands manage every organization on a server, so they use the platform key and never the saved one. */
@@ -28,6 +30,7 @@ function show(organization: Organization) {
   console.log(`Status:         ${organization.status}`)
   console.log(`Default domain: ${organization.defaultDomain ?? '-'}`)
   console.log(`Default sender: ${organization.fromEmail ?? '-'}`)
+  console.log(`Daily limit:    ${organization.dailyRecipientLimit === null ? 'none' : `${organization.dailyRecipientLimit} outside recipients`}`)
 }
 
 export const orgCommand = new Command('org')
@@ -38,9 +41,11 @@ orgCommand
   .command('create <name>')
   .description('Create an organization and its first admin key. The key is shown once')
   .option('--external-id <id>', 'Your own id for it')
+  .option('--daily-limit <recipients>', 'Recipients outside its own domains it may write to in a day (200 when left out)')
   .action(
-    run(async (name: string, opts) => {
-      const organization = await platform().post<Organization & { apiKey: string }>('/v1/organizations', { name, ...opts })
+    run(async (name: string, { dailyLimit, ...opts }) => {
+      const limit = dailyLimit === undefined ? {} : { dailyRecipientLimit: dailyLimit === 'none' ? null : Number(dailyLimit) }
+      const organization = await platform().post<Organization & { apiKey: string }>('/v1/organizations', { name, ...opts, ...limit })
       console.log(`✓ Created ${organization.name} (${organization.id}). Save its admin key now, it is not shown again:`)
       console.log(`  ${organization.apiKey}`)
     }),
@@ -77,6 +82,29 @@ for (const [verb, status, effect] of [
     .description(`${verb === 'suspend' ? 'Suspend' : 'Resume'} an organization. ${effect}`)
     .action(run(async (id: string) => show(await platform().patch<Organization>(at(id), { status }))))
 }
+
+orgCommand
+  .command('sending <id>')
+  .description('See whether an organization may send email, and how its mail has fared')
+  .action(run(async (id: string) => showSending(await platform().get<Sending>(`${at(id)}/sending`))))
+
+for (const verb of ['pause', 'resume'] as const) {
+  orgCommand
+    .command(`${verb}-sending <id>`)
+    .description(verb === 'pause' ? 'Stop all email an organization sends. Its keys go on working' : 'Let a paused organization send again. Its bounces and complaints are counted afresh')
+    .action(run(async (id: string) => showSending(await platform().post<Sending>(`${at(id)}/sending/${verb}`, {}))))
+}
+
+orgCommand
+  .command('limit <id> <recipients>')
+  .description('Set how many recipients outside its own domains an organization may write to in a day. "none" takes the limit away')
+  .action(
+    run(async (id: string, recipients: string) => {
+      const dailyRecipientLimit = recipients === 'none' ? null : Number(recipients)
+      if (dailyRecipientLimit !== null && (!Number.isInteger(dailyRecipientLimit) || dailyRecipientLimit < 0)) throw new Error('Give a whole number, or "none"')
+      show(await platform().patch<Organization>(at(id), { dailyRecipientLimit }))
+    }),
+  )
 
 orgCommand
   .command('delete <id>')

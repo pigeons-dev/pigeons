@@ -211,6 +211,9 @@ const ANNOTATIONS: Record<string, ToolAnnotations> = {
   create_contact: WRITE,
   search_contacts: READ,
   update_contact: WRITE,
+  list_suppressions: READ,
+  add_suppression: WRITE,
+  get_sending_status: READ,
   list_templates: READ,
   preview_template: READ,
   create_campaign: WRITE,
@@ -750,6 +753,36 @@ registerTool(
     })
     return textResult(result)
   },
+)
+
+// Taking an address off the list, and resuming a paused organization, are left to a person: there is no tool for them
+
+registerTool(
+  'list_suppressions',
+  'List the addresses nothing is sent to any more, because mail to them bounced, they reported it as spam, or an operator added them.',
+  {
+    reason: z.enum(['bounce', 'complaint', 'manual']).optional().describe('Only entries with this reason'),
+    limit: z.number().optional().describe('Max results'),
+    cursor: z.string().optional().describe('Pagination cursor'),
+  },
+  async (params) => textResult(await api('/suppressions', { params: { reason: params.reason, limit: params.limit?.toString(), cursor: params.cursor } })),
+)
+
+registerTool(
+  'add_suppression',
+  'Stop sending to an address, for example because its owner asked for it.',
+  {
+    address: z.string().describe('The email address'),
+    note: z.string().optional().describe('Why, for whoever reads the list later'),
+  },
+  async (params) => textResult(await api('/suppressions', { body: params })),
+)
+
+registerTool(
+  'get_sending_status',
+  'Whether the organization may send email, its daily limit, and how much of its mail bounced or was reported as spam in the last days.',
+  {},
+  async () => textResult(await api('/organization/sending')),
 )
 
 // ---------------------------------------------------------------------------

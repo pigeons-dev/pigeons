@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts'
-import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand } from '@aws-sdk/client-sesv2'
+import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand, PutAccountSuppressionAttributesCommand } from '@aws-sdk/client-sesv2'
 import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand } from '@aws-sdk/client-ses'
 import { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand } from '@aws-sdk/client-s3'
 import { SNSClient, CreateTopicCommand } from '@aws-sdk/client-sns'
@@ -118,6 +118,16 @@ setupCommand
           fail(`Configuration set: ${err.message}`)
           failures.push('SES configuration set  - requires ses:CreateConfigurationSet permission')
         }
+      }
+
+      // SES itself then drops mail for addresses that bounced or complained, whatever the server asks for
+      step('Turning on the suppression list of the SES account')
+      try {
+        await sesv2.send(new PutAccountSuppressionAttributesCommand({ SuppressedReasons: ['BOUNCE', 'COMPLAINT'] }))
+        ok('SES keeps bounced and complained addresses from being written to')
+      } catch (err: any) {
+        fail(`Suppression list: ${err.message}`)
+        failures.push('SES suppression list  - requires ses:PutAccountSuppressionAttributes permission')
       }
 
       // 7. Create SNS topic for events (delivery/bounce/complaint)
