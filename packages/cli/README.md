@@ -44,7 +44,10 @@ pigeons status
 |---|---|
 | `pigeons send` | Send an email: `--to`, `--subject`, `--html` or `--text`, optional `--from` |
 | `pigeons emails` | `list`, `get` |
-| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send` |
+| `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send`, and `rules` with `list`, `add`, `remove` |
+| `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
+| `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender |
+| `pigeons audit` | Who did what, and why messages were stopped |
 | `pigeons key` | `create` (with `--agent` for an agent key), `list`, `revoke` |
 | `pigeons org` | `create`, `list`, `get`, `suspend`, `resume`, `delete`, `create-key`. For servers with several organizations, needs `PIGEONS_PLATFORM_KEY` |
 | `pigeons inboxes` | `create`, `list`, `get`, `pause`, `resume`, `messages-list`, `messages-get`, `messages-send`, `threads-list`, `threads-get` |
@@ -54,7 +57,7 @@ pigeons status
 | `pigeons campaigns` | `list`, `get`, `create`, `send`, `cancel`, `stats` |
 | `pigeons sequences` | `list`, `get`, `create`, `activate`, `pause`, `enroll`, `enrollments` |
 | `pigeons topics` | `list`, `get`, `create`, `delete` |
-| `pigeons webhooks` | `create`, `list`, `get`, `delete` |
+| `pigeons webhooks` | `create`, `list`, `get`, `delete`, `deliveries`, `replay` |
 | `pigeons setup aws` | Create the AWS resources, see above |
 
 `pigeons <command> --help` lists the options of each one.
@@ -75,6 +78,32 @@ PIGEONS_API_KEY=pgn_agt_... pigeons agent messages me
 ```
 
 Replying with `--in-reply-to` keeps the conversation in one thread for both sides.
+
+## Approve what agents send
+
+An agent's first message to someone new waits for a person. Say who gets the email about it, or decide here:
+
+```bash
+pigeons settings set --approver-email you@example.com
+pigeons approvals list
+pigeons approvals show apr_...
+pigeons approvals approve apr_... --allow domain
+pigeons approvals reject apr_... --reason "Not a customer" --block address
+```
+
+`--allow` and `--block` remember the decision for that `address` or its whole `domain`. Set rules directly, for one agent or for `all`:
+
+```bash
+pigeons agent rules add support --allow partner.example
+pigeons agent rules add all --block spam.example
+pigeons agent update support --outbound allow
+```
+
+A script that runs with an agent key can wait for the answer. It exits with 0 when the message was sent, 10 when it was rejected, 11 when there is no answer yet and 12 when it expired:
+
+```bash
+pigeons agent send me --to new@example.com --subject "Hello" --text "Hi" --reason "Asked for a quote" --wait
+```
 
 ## License
 

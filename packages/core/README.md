@@ -53,7 +53,8 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links |
+| `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
@@ -88,6 +89,30 @@ curl https://pigeons.example.com/v1/agents -H "x-api-key: $PIGEONS_API_KEY" -H "
 
 An inbox is the mailbox of an agent. The `/v1/inboxes` endpoints keep working, and creating an inbox creates its agent. When you upgrade from a version before 0.2.0, every inbox that is not archived gets an agent, with a handle made from its address.
 
+## Approvals and contact rules
+
+An agent key can answer anyone who wrote to the agent, unless that mail failed its sender check. Its first message to someone new is held until a person approves it. The request answers `202` with `{ "status": "held", "approvalId": "apr_..." }`, and nothing is sent.
+
+```bash
+# Get an email with a link to each decision. The link needs PIGEONS_BASE_URL
+curl -X PATCH https://pigeons.example.com/v1/organization -H "x-api-key: $PIGEONS_API_KEY" \
+  -H "Content-Type: application/json" -d '{ "approverEmail": "you@example.com" }'
+
+# Or decide from the command line
+pigeons approvals list
+pigeons approvals approve apr_... --allow domain
+```
+
+- **Silence never sends.** An approval that nobody answers expires after 72 hours, and a decision counts once. An agent key can wait for a decision or withdraw its message, and can never approve one.
+- **The policy** of an agent says who it may write to (`outbound`: `approve_new`, `allow` or `rules_only`) and hear from (`inbound`: `allow` or `rules_only`).
+- **Contact rules** allow or block an address or a domain, for one agent (`/v1/agents/:agent/rules`) or for all of them (`/v1/rules`). A block for the whole organization always wins.
+- **Limits** stop an agent that runs away: 20 messages an hour to one person, 50 new people a day, 20 messages an hour in one thread, and never the same message to the same person twice within ten minutes. Change the first three with the agent's `limits`.
+- **Admin keys** are you: only blocks apply to them.
+
+Each inbound message carries a `trust` label (`allowed`, `known`, `stranger` or `unverified`), `warnings` such as `hidden_text`, and `automatic` when a program sent it. A sender counts as verified only when DMARC passes.
+
+Set `aiNotice` on the organization to add a line to every email agents send, such as "Written by an AI agent". It is off by default. Laws such as the EU AI Act can require you to tell people, and that is for you to decide.
+
 ## The API
 
 Every request sends the API key in the `x-api-key` header.
@@ -95,7 +120,7 @@ Every request sends the API key in the `x-api-key` header.
 | Key | Looks like | Can do |
 |---|---|---|
 | Admin | `pgn_...` | Everything in its organization, or what its scopes allow |
-| Agent | `pgn_agt_...` | Act as one agent: read it, read and send its mail, read and update its threads |
+| Agent | `pgn_agt_...` | Act as one agent: read it, read and send its mail, read and update its threads, follow its approvals |
 | Platform | `pgn_plat_...` | Manage [organizations](#organizations), and nothing inside them |
 
 Create an agent key with `POST /v1/api-keys` and `{ "name": "atlas runtime", "agent": "atlas" }`. With it, `me` stands for the agent, as in `GET /v1/agents/me/messages`. `GET /v1/api-keys/self` says what a key is.
@@ -104,7 +129,7 @@ An admin key created without scopes has full access. Scopes limit it:
 
 | Scope | Allows |
 |---|---|
-| `contacts` | Reading and writing one resource: `emails`, `agents`, `inboxes`, `contacts`, `templates`, `campaigns`, `sequences`, `topics`, `webhooks`, `domains`, `api_keys` or `stats` |
+| `contacts` | Reading and writing one resource: `emails`, `agents`, `inboxes`, `contacts`, `templates`, `campaigns`, `sequences`, `topics`, `webhooks`, `domains`, `approvals`, `audit`, `api_keys` or `stats` |
 | `contacts:read` | Only `GET` requests on that resource |
 | `contacts:write` | Only `POST`, `PATCH`, `PUT` and `DELETE` requests on that resource. `emails:send` is the same as `emails:write` |
 | `inbox:inb_...` | One inbox: read it, read and send its messages, read and update its threads. For an agent, use an agent key instead |
@@ -116,14 +141,17 @@ A key cannot create a key with more access than it has. A request outside a key'
 | `/v1/emails` | Send, schedule, batch, look up and cancel email |
 | `/v1/agents` | Agents, their messages and their threads |
 | `/v1/inboxes` | The same mailboxes by inbox id |
+| `/v1/approvals` | Messages held for a person: list, wait, approve, reject, cancel |
+| `/v1/rules` | Contact rules for every agent |
+| `/v1/audit` | Who did what, and why messages were stopped |
 | `/v1/domains` | Sending domains, DNS verification and deliverability stats |
 | `/v1/templates` | Templates, with previews |
 | `/v1/contacts` | Contacts, tags, properties and unsubscribes |
 | `/v1/campaigns`, `/v1/sequences`, `/v1/topics` | Campaigns, multi-step sequences and subscription topics |
-| `/v1/webhooks` | Webhooks for email, inbox, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks). URLs must use https |
+| `/v1/webhooks` | Webhooks for email, inbox, approval, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks), with a delivery log and replay. URLs must use https |
 | `/v1/u/:token` | The public unsubscribe link in marketing email. No key needed |
 | `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
-| `/v1/organization` | The key's own organization, its default domain and its default sender |
+| `/v1/organization` | The key's own organization: default domain, default sender, approver and AI notice |
 | `/v1/organizations` | Every organization on the server. Needs the platform key |
 | `/health` | Health check with the server version, no key needed |
 

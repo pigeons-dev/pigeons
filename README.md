@@ -32,10 +32,11 @@ We wanted one system we own. Send and receive on our own domain, at Amazon SES p
 
 - **Transactional email.** Send from the API, the SDKs or the CLI, with templates (React Email), scheduled sends and idempotency keys. Delivery, bounce, complaint and open events are tracked, and addresses that bounce or complain are suppressed automatically.
 - **Agents.** Create an agent and it gets a mailbox with a real address, and a key that can only act as that agent. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Each message records whether SES could verify its sender (SPF, DKIM, DMARC), and mail that fails a sender's DMARC reject policy is dropped. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
+- **A person in the loop.** An agent's first message to someone new waits until you approve it, by email link, CLI or API. Contact rules allow or block people and domains, limits stop an agent that runs away, and an audit log says who did what. Inbound mail is labelled by how well its sender is known.
 - **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes. Every marketing email carries a one-click unsubscribe link (RFC 8058).
-- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, contacts, campaigns and sequences.
+- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, approvals, contacts, campaigns and sequences.
 - **Domains.** Add and verify sending domains (DKIM, SPF, DMARC) and watch deliverability stats, with warmup guidance for new domains.
-- **MCP server.** 34 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
+- **MCP server.** 37 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
 - **Scoped API keys.** Limit a key to one agent, or to reading or writing one resource.
 - **Organizations.** Serve several customers or teams from one server. Each has its own agents, domains, contacts and keys, and cannot see the others.
 
@@ -125,7 +126,7 @@ const answer = await agent.respond(message.extractedText ?? message.text)
 await pigeons.agents.messages.send(data.agent_id, { to: message.from, text: answer, inReplyTo: message.id })
 ```
 
-A client made with the agent's own `key` can do the same with `me` as the agent, and nothing else.
+A client made with the agent's own `key` can do the same with `me` as the agent, and nothing else. It can answer anyone who wrote to it. Its first message to someone new waits for your approval, unless you [change its policy](packages/core/README.md#approvals-and-contact-rules).
 
 The same flow in Python is in the [Python SDK](https://github.com/pigeons-dev/pigeons-sdks/tree/main/packages/python), and [ai-support-agent](examples/ai-support-agent/) is a complete agent that answers support mail with an LLM.
 
@@ -145,7 +146,8 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links |
+| `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](packages/core/README.md#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
