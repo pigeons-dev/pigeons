@@ -366,7 +366,7 @@ describe('adding outside agents', () => {
     app.get('/moved', (_req, res) => res.redirect('https://two.example/'))
     app.get('/huge', (_req, res) => void res.json(card({ description: 'x'.repeat(3 * 1024 * 1024) })))
     cards = await new Promise((resolve) => {
-      const listening = app.listen(0, () => resolve(listening))
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
     })
     net.ports['cards.example'] = (cards.address() as AddressInfo).port
   })
@@ -383,7 +383,8 @@ describe('adding outside agents', () => {
     ]
     for (const [value, expected] of attempts) {
       served = value
-      expect(code(await add(one, agent, 'https://cards.example/card', 'k'))).toEqual([422, expected])
+      const reply = await add(one, agent, 'https://cards.example/card', 'k')
+      expect(code(reply), reply.data.error?.message).toEqual([422, expected])
     }
     for (const path of ['moved', 'huge', 'missing']) expect(code(await add(one, agent, `https://cards.example/${path}`, 'k'))).toEqual([422, 'card_unreadable'])
     expect(code(await add(one, agent, 'http://cards.example/card', 'k'))).toEqual([422, 'invalid_address'])
@@ -505,7 +506,7 @@ describe('the official SDK', () => {
     app.use('/rpc', jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }))
     app.use('/rest', restHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }))
     const running = await new Promise<HttpServer>((resolve) => {
-      const listening = app.listen(0, () => resolve(listening))
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
     })
     net.ports[host] = (running.address() as AddressInfo).port
     try {

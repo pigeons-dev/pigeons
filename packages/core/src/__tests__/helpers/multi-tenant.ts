@@ -33,7 +33,7 @@ export async function startServer(config: Config) {
 
   const app = createApp(db, { ...config, rateLimits: unlimited })
   const server = await new Promise<Server>((resolve) => {
-    const listening = app.listen(0, () => resolve(listening))
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
   })
   const { port } = server.address() as { port: number }
 
