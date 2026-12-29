@@ -26,7 +26,8 @@ beforeAll(async () => {
   await migrate(db, { migrationsFolder: 'drizzle' })
 })
 
-vi.mock('../services/email-sender.js', () => ({
+vi.mock('../services/email-sender.js', async (original) => ({
+  ...(await original<typeof import('../services/email-sender.js')>()),
   sendEmail: vi.fn().mockResolvedValue({ messageId: 'ses_mock_id' }),
 }))
 
