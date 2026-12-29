@@ -23,6 +23,15 @@ function unseal(stored: unknown, key: string): unknown {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+/**
+ * Whether an answer is the answer to the request, and so the one to give again. A refusal for a limit and an error
+ * of the server are about that moment: kept, they would be repeated for a day to a caller that tries again as told.
+ */
+export const storable = (status: number) => status < 500 && status !== 429
+
+/** Requests that are being carried out. The same one sent again meanwhile has no answer to be given yet */
+const inProgress = new Set<string>()
+
 export function createIdempotencyMiddleware(db: DB) {
   setInterval(() => {
     db.delete(idempotencyKeys)
@@ -45,6 +54,17 @@ export function createIdempotencyMiddleware(db: DB) {
     const requestHash = createHash('sha256')
       .update(`${req.method} ${req.originalUrl}\n${JSON.stringify(req.body ?? null)}`)
       .digest('hex')
+
+    // Checked and noted in one step, before anything is awaited: two copies that arrive together would otherwise
+    // both find nothing stored, and both be carried out
+    if (inProgress.has(scopedKey)) {
+      return next(
+        new AppError('idempotency_error', 'A request with this Idempotency-Key is still being carried out. Try again shortly', 'request_in_progress', 409),
+      )
+    }
+    inProgress.add(scopedKey)
+    let stored: Promise<unknown> = Promise.resolve()
+    res.on('close', () => void stored.finally(() => inProgress.delete(scopedKey)))
 
     const [existing] = await db
       .select()
@@ -69,18 +89,21 @@ export function createIdempotencyMiddleware(db: DB) {
 
     const originalJson = res.json.bind(res)
     res.json = function (body: any) {
-      db.insert(idempotencyKeys)
-        .values({
-          organizationId: organizationId,
-          key: scopedKey,
-          requestHash,
-          response: seal(body, scopedKey),
-          statusCode: res.statusCode,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-        })
-        .onConflictDoNothing()
-        .run()
-        .catch(() => {})
+      if (storable(res.statusCode)) {
+        stored = db
+          .insert(idempotencyKeys)
+          .values({
+            organizationId: organizationId,
+            key: scopedKey,
+            requestHash,
+            response: seal(body, scopedKey),
+            statusCode: res.statusCode,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          })
+          .onConflictDoNothing()
+          .run()
+          .catch(() => {})
+      }
       return originalJson(body)
     }
 
