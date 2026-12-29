@@ -70,7 +70,17 @@ const parsing = () => ({
  * original is read again and the file taken out of it. `at` is the place of the file in the message's list.
  */
 export async function readReceivedFile(config: Config, rawMimePath: string | null, at: number, expected: { filename: string; size: number }) {
-  const gone = new NotFoundError('Attachment', String(at), 'The original of this message is no longer in storage')
+  const file = (await readReceivedFiles(config, rawMimePath, String(at)))[at]
+  // The same message read twice gives the same files. If it does not, it is not the file that was listed
+  if (!file || file.size !== expected.size) throw originalGone(String(at))
+  return { filename: expected.filename, contentType: file.contentType, size: file.size, content: file.content }
+}
+
+const originalGone = (what: string) => new NotFoundError('Attachment', what, 'The original of this message is no longer in storage')
+
+/** Every file of a received message, in the order the message lists them. */
+export async function readReceivedFiles(config: Config, rawMimePath: string | null, what = 'files') {
+  const gone = originalGone(what)
   if (!rawMimePath) throw gone
   const slash = rawMimePath.indexOf('/')
   const [bucket, key] = [rawMimePath.slice(0, slash), rawMimePath.slice(slash + 1)]
@@ -86,10 +96,7 @@ export async function readReceivedFile(config: Config, rawMimePath: string | nul
   }
   if (bytes.length > MAX_INBOUND_SIZE) throw gone
   const parsed = await simpleParser(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), parsing())
-  const file = (parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS)[at]
-  // The same message read twice gives the same files. If it does not, it is not the file that was listed
-  if (!file || file.size !== expected.size) throw gone
-  return { filename: expected.filename, contentType: String(file.contentType), size: file.size, content: file.content }
+  return (parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((file) => ({ filename: file.filename ?? 'attachment', contentType: String(file.contentType), size: file.size, content: file.content }))
 }
 
 /** Each one is looked up. Honest mail names the messages of its conversation, newest last */

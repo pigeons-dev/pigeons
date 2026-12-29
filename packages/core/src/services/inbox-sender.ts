@@ -45,12 +45,20 @@ export interface Sender {
   approved?: boolean
   /** Where the files of an approved message are kept. They are sent from there, and not from the request */
   filesFrom?: Owner
+  /** Files that were checked already, such as those of a message that is passed on */
+  files?: Attachment[]
+  /** Only say whether the message could go out as it is. Nothing is sent, counted or written down */
+  checkOnly?: boolean
 }
 
 type Message = typeof inboxMessages.$inferSelect
 export type Hold = Extract<OutboundVerdict, { kind: 'hold' }>
 type HeldInput = Omit<SendInboxMessageInput, 'attachments'> & { to: string[] }
-export type SendResult = { held: false; message: Message } | { held: true; hold: Hold; input: HeldInput; files: Attachment[] }
+export type SendResult =
+  | { held: false; message: Message }
+  | { held: true; hold: Hold; input: HeldInput; files: Attachment[] }
+  /** The answer to `checkOnly`: it could go out, and this is what would be sent */
+  | { held: false; message: null; input: HeldInput; files: Attachment[] }
 
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
@@ -152,7 +160,9 @@ async function send(
   const to = Array.isArray(request.to) ? request.to : [request.to]
   // Checked before anything else is decided: a file that cannot be sent should not wait for a person either
   const { attachments: given, ...words } = request
-  const files = sender.filesFrom ? await loadAttachments(db, organizationId, sender.filesFrom) : prepareAttachments(given as AttachmentInput[] | undefined)
+  const files = sender.filesFrom
+    ? await loadAttachments(db, organizationId, sender.filesFrom)
+    : (sender.files ?? prepareAttachments(given as AttachmentInput[] | undefined))
   const input = withNotice({ ...words, to, subject }, notice)
   const everyone = [...to, ...(input.cc ?? [])]
   // Before a person is asked to approve it: a message that can never go out should not wait for a decision
@@ -179,6 +189,7 @@ async function send(
     }
     if (verdict.kind === 'hold') return { held: true, hold: verdict, input, files }
   }
+  if (sender.checkOnly) return { held: false, message: null, input, files }
 
   await refusedBySending(db, organizationId, agent?.id, sender.actor, () => admit(db, organizationId, everyone, { count: true }))
 

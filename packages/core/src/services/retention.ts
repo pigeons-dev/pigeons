@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } f
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import {
   agents, apiKeys, approvalLinks, approvals, attachments, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
-  inboxMessages, inboxes, jobs, organizations, outsideAgents, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
+  inboxMessages, inboxes, jobs, organizations, outsideAgents, scheduledMessages, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
   slackApps, slackMessages, subscriptionTopics, suppressions, taskMessages, tasks, templates, threads, webhookDeliveries, webhooks,
 } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
@@ -36,6 +36,8 @@ export async function pruneRecords(db: DB, days: number): Promise<void> {
   await db.delete(approvalLinks).where(lt(approvalLinks.expiresAt, now))
   // cross-organization: a stored answer that has run out is never given again
   await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now))
+  // cross-organization: a message that was set for a later time, once it has gone or was taken back
+  await db.delete(scheduledMessages).where(and(ne(scheduledMessages.status, 'scheduled'), lt(scheduledMessages.updatedAt, cutoff)))
   // Files that went out that long ago keep their name and checksum, and no longer their content
   await clearSentContent(db, days)
   await sweepAttachments(db)
@@ -210,6 +212,8 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
     await db.update(auditLog).set(cleaned).where(inOrganization(auditLog, organizationId, eq(auditLog.id, entry.id)))
   }
 
+  // What was set to go to them later does not go
+  await db.delete(scheduledMessages).where(inOrganization(scheduledMessages, organizationId, or(listsIn(scheduledMessages.message, '$.to', address), listsIn(scheduledMessages.message, '$.cc', address))))
   // The files that went with any of it
   await sweepAttachments(db, organizationId)
 
@@ -246,6 +250,7 @@ const EXPORTED: Array<[string, SQLiteTable & { organizationId: Column }, string[
   ['topics', subscriptionTopics, []],
   ['rules', contactRules, []],
   ['approvals', approvals, []],
+  ['scheduled', scheduledMessages, []],
   // What was sent along, by name, size and checksum. The files themselves are not in the export
   ['attachments', attachments, ['content']],
   ['tasks', tasks, []],

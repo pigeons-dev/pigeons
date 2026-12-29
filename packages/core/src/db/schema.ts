@@ -185,6 +185,30 @@ export interface HeldMessage {
   attachments?: AttachmentInfo[]
 }
 
+/**
+ * A message from a mailbox that is to go out at a later time. It is checked when it is accepted and again when its
+ * time has come: by then a rule may have changed, or the address may have bounced.
+ */
+export const scheduledMessages = sqliteTable('scheduled_messages', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  inboxId: text('inbox_id').notNull(),
+  agentId: text('agent_id'),
+  message: text('message', { mode: 'json' }).notNull().$type<HeldMessage>(),
+  scheduledAt: text('scheduled_at').notNull(),
+  /** `held`: when its time came, the policy asked for a person, and it now waits as the approval named here */
+  status: text('status', { enum: ['scheduled', 'sent', 'held', 'canceled', 'failed'] }).notNull().default('scheduled'),
+  /** The message that was sent */
+  messageId: text('message_id'),
+  approvalId: text('approval_id'),
+  /** Why it was not sent, as the code of the refusal */
+  error: text('error'),
+  /** Who scheduled it, and whether it was the agent itself: its policy then applies when the time comes */
+  actor: text('actor').notNull(),
+  asAgent: integer('as_agent', { mode: 'boolean' }).notNull(),
+  ...timestamps(),
+}, (table) => [index('scheduled_messages_inbox_idx').on(table.organizationId, table.inboxId, table.status, table.scheduledAt)])
+
 /** What is shown of a file: never its content. */
 export interface AttachmentInfo {
   id: string
@@ -200,8 +224,8 @@ export interface AttachmentInfo {
 export const attachments = sqliteTable('attachments', {
   id: text('id').primaryKey(),
   ...owner(),
-  /** What the file belongs to: an email of the API, a message of a mailbox, or a message that waits for approval */
-  ownerType: text('owner_type', { enum: ['email', 'message', 'approval'] }).notNull(),
+  /** What the file belongs to: an email of the API, a message of a mailbox, or a message that waits, for approval or for its time */
+  ownerType: text('owner_type', { enum: ['email', 'message', 'approval', 'scheduled'] }).notNull(),
   ownerId: text('owner_id').notNull(),
   filename: text('filename').notNull(),
   contentType: text('content_type').notNull(),

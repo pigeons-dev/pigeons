@@ -57,6 +57,9 @@ async function fill() {
   const sent = await make(`/agents/atlas/messages`, { to: 'x@alpha.example', subject: 'Secret', text: 'Secret', attachments: [{ filename: 'secret.txt', content: Buffer.from('Secret figures').toString('base64') }] })
   ids.message = sent.id
   ids.attachment = sent.attachments[0].id
+  const later = await server.call(ownerKey, 'POST', '/agents/atlas/messages', { to: 'x@alpha.example', subject: 'Later', text: 'Secret plans', scheduledAt: new Date(Date.now() + 86_400_000).toISOString() })
+  expect(later.status, JSON.stringify(later.data)).toBe(202)
+  ids.scheduled = later.data.scheduledId
   ids.contact = (await make('/contacts', { email: 'person@alpha.example' })).id
   ids.suppression = (await make('/suppressions', { address: 'gone@alpha.example' })).id
   ids.template = (await make('/templates', { slug: 'welcome', name: 'W', subject: 'S', body: '<p>Hi</p>' })).id
@@ -175,6 +178,7 @@ function bodyFor(method: string, path: string): unknown {
   if (path.endsWith('/slack/messages')) return { to: 'C0TEAM00', text: 'T' }
   if (path.endsWith('/tasks')) return { to: 'atlas', text: 'T' }
   if (path.endsWith('/tasks/:taskId/messages')) return { text: 'T' }
+  if (path.endsWith('/forward')) return { to: 'z@beta.example' }
   if (path.endsWith('/messages')) return { to: 'z@beta.example', subject: 'S', text: 'T' }
   if (path.endsWith('/rules')) return { action: 'allow', match: 'x@beta.example' }
   if (path.endsWith('/enroll')) return { contactId: ids.contact }
@@ -206,6 +210,7 @@ describe('another organization', () => {
           .replace(':ruleId', ids.rule)
           .replace(':deliveryId', ids.delivery)
           .replace(':attachmentId', ids.attachment)
+          .replace(':scheduledId', ids.scheduled)
         expect(url).not.toContain(':')
         const reply = await server.call(otherKey, method, prefix + url, bodyFor(method, path))
         expect(reply.status, `${method} ${url}: ${JSON.stringify(reply.data)}`).toBe(404)
@@ -287,6 +292,7 @@ const fillIn = (path: string, first: string) =>
     .replace(':ruleId', ids.rule)
     .replace(':deliveryId', ids.delivery)
     .replace(':attachmentId', ids.attachment)
+    .replace(':scheduledId', ids.scheduled)
     .replace(':change', 'pause')
 
 /** Every route of the API with the first id each router knows. Built when a test runs: the ids exist only then. */
@@ -295,7 +301,7 @@ const everyRoute = (): Asked[] =>
     routesOf(router).map(({ method, path }) => ({ method, path, prefix, url: prefix + fillIn(path, id()[0] ?? 'none') })),
   )
 
-const CONTENT = ['attachment', 'message', 'thread', 'email', 'contact', 'template', 'campaign', 'sequence', 'webhook', 'approval', 'task', 'slackMessage', 'rule', 'organizationRule', 'suppression', 'delivery', 'outside'] as const
+const CONTENT = ['attachment', 'scheduled', 'message', 'thread', 'email', 'contact', 'template', 'campaign', 'sequence', 'webhook', 'approval', 'task', 'slackMessage', 'rule', 'organizationRule', 'suppression', 'delivery', 'outside'] as const
 
 describe('every route of the API', () => {
   it('is in the lists above, so that a new router cannot go untested', () => {

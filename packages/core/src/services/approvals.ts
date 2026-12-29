@@ -224,7 +224,7 @@ export async function approve(
       approval.channel === 'slack'
         ? await sendSlackMessage(db, organizationId, approval.agentId, { to: message.to[0], text: message.text ?? '', thread: message.thread }, sender)
         : await sendInboxMessage(db, config, organizationId, approval.inboxId!, message, sender)
-    if (result.held) throw new Error('An approved message was held again')
+    if (result.held || !result.message) throw new Error('An approved message was held again')
     messageId = result.message.id
   } catch (err) {
     // Nothing was sent, so the person can try again once the cause is fixed

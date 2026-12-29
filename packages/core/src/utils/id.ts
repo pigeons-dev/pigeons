@@ -15,6 +15,7 @@ const PREFIXES = {
   outsideAgent: 'oag',
   suppression: 'sup',
   attachment: 'att',
+  scheduledMessage: 'sch',
   email: 'msg',
   domain: 'dom',
   apiKey: 'key',

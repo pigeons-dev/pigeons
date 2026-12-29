@@ -94,7 +94,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
       }
       const agent = await getAgent(db, organizationOf(req), own)
       if (requested !== 'me' && requested !== agent.id && requested !== agent.handle) throw new NotFoundError('Agent', requested)
-      const itsOwn = ['messages', 'threads', 'tasks'].includes(section) || (section === 'slack' && part === 'messages')
+      const itsOwn = ['messages', 'threads', 'tasks', 'scheduled'].includes(section) || (section === 'slack' && part === 'messages')
       if (!itsOwn && req.method !== 'GET') throw adminOnly()
       next()
     } catch (err) {

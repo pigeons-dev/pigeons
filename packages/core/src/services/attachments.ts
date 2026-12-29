@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
-import { approvals, attachments, emails, inboxMessages, type AttachmentInfo } from '../db/schema.js'
+import { approvals, attachments, emails, inboxMessages, scheduledMessages, type AttachmentInfo } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
@@ -25,7 +25,7 @@ export interface Attachment {
   content: Buffer
 }
 
-export type Owner = { type: 'email' | 'message' | 'approval'; id: string }
+export type Owner = { type: 'email' | 'message' | 'approval' | 'scheduled'; id: string }
 
 export const ATTACHMENT_LIMITS = {
   /** Files in one message */
@@ -85,6 +85,47 @@ function checkedType(given: unknown, filename: string): string {
   return TYPES[filename.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream'
 }
 
+/**
+ * Files that are passed on from another message, made fit to send. A received file has whatever name its sender
+ * gave it: what a name may not hold is replaced, and a program is left out and named in the answer. The limits on
+ * number and size are those of any message.
+ */
+export function prepareForwarded(files: Array<{ filename: string; contentType: string; content: Buffer }>): { files: Attachment[]; leftOut: string[] } {
+  const kept: Attachment[] = []
+  const leftOut: string[] = []
+  const names = new Set<string>()
+  let total = 0
+  for (const file of files) {
+    const plain = file.filename.normalize('NFC').replace(/[\u0000-\u001f\u007f\u0080-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\\/"<>|:*?]/g, '_').replace(/^\.+$/, '_').trim().slice(0, ATTACHMENT_LIMITS.filename) || 'attachment'
+    const shown = plain.replace(/[^\x20-\x7e]/g, '?').slice(0, 80)
+    const ending = plain.replace(/[. ]+$/, '').split('.').pop()!.toLowerCase()
+    if ((plain.includes('.') && RUNS_ON_OPENING.has(ending)) || file.content.length === 0) {
+      leftOut.push(shown)
+      continue
+    }
+    // Two files of one name: the later one says which it is
+    let filename = plain
+    for (let n = 2; names.has(filename.toLowerCase()); n++) filename = plain.replace(/(\.[^.]*)?$/, ` (${n})$1`)
+    names.add(filename.toLowerCase())
+    total += file.content.length
+    kept.push({ filename, contentType: checkedTypeOr(file.contentType, filename), size: file.content.length, sha256: createHash('sha256').update(file.content).digest('hex'), content: file.content })
+  }
+  if (kept.length > ATTACHMENT_LIMITS.files) throw invalid(`The message has ${kept.length} files, and a message takes at most ${ATTACHMENT_LIMITS.files}. Forward it without them: includeAttachments false`, 'too_many_attachments')
+  if (total > ATTACHMENT_LIMITS.totalBytes) {
+    throw invalid(`The files of the message are more than ${ATTACHMENT_LIMITS.totalBytes / 1024 / 1024} MB together. Forward it without them: includeAttachments false`, 'attachments_too_large')
+  }
+  return { files: kept, leftOut }
+}
+
+/** The type a file came with when it is one, and otherwise what its name says. */
+function checkedTypeOr(given: string, filename: string): string {
+  try {
+    return checkedType(given, filename)
+  } catch {
+    return checkedType(undefined, filename)
+  }
+}
+
 /** Checks the files of a request and decodes them. Throws a `ValidationError` that says which file and why. */
 export function prepareAttachments(inputs: AttachmentInput[] | undefined): Attachment[] {
   if (!inputs || inputs.length === 0) return []
@@ -131,8 +172,10 @@ export async function storeAttachments(db: DB, organizationId: string, owner: Ow
   const stored: AttachmentInfo[] = []
   for (const file of files) {
     const id = generateId('attachment')
-    await db.insert(attachments).values({ id, organizationId, ownerType: owner.type, ownerId: owner.id, ...file })
-    stored.push(info({ id, ...file }))
+    // Named one by one: a file that was read from where it was kept carries the id it had there
+    const { filename, contentType, size, sha256, content } = file
+    await db.insert(attachments).values({ id, organizationId, ownerType: owner.type, ownerId: owner.id, filename, contentType, size, sha256, content })
+    stored.push({ id, filename, contentType, size })
   }
   return stored
 }
@@ -192,6 +235,14 @@ export async function sweepAttachments(db: DB, organizationId?: string): Promise
       own,
       eq(attachments.ownerType, 'approval'),
       sql`not exists (select 1 from ${approvals} where ${approvals.id} = ${attachments.ownerId} and ${approvals.organizationId} = ${attachments.organizationId} and ${approvals.status} = 'pending')`,
+    ),
+  )
+  // cross-organization: and for messages that waited for their time and went, or were taken back
+  await db.delete(attachments).where(
+    and(
+      own,
+      eq(attachments.ownerType, 'scheduled'),
+      sql`not exists (select 1 from ${scheduledMessages} where ${scheduledMessages.id} = ${attachments.ownerId} and ${scheduledMessages.organizationId} = ${attachments.organizationId} and ${scheduledMessages.status} = 'scheduled')`,
     ),
   )
 }
