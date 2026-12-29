@@ -48,6 +48,12 @@ E2E tests run against real AWS SES and require credentials. See `e2e/README.md` 
 cd e2e && pnpm e2e
 ```
 
+A second suite needs no AWS. It runs two installed servers against each other and against the official A2A SDKs, over HTTPS. See `e2e/a2a/README.md`.
+
+```bash
+pnpm build && pnpm --filter @pigeons/e2e a2a
+```
+
 ## Project Structure
 
 ```

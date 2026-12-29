@@ -148,9 +148,18 @@ function makeSnsClient() {
   })
 }
 
+class InUseError extends Error {}
+
 async function cleanStaleSubscriptions(sns: SNSClient, topicArn: string) {
   try {
     const list = await sns.send(new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }))
+    // A running server also gets its mail through a topic, and maybe through ngrok. Taking its subscription away
+    // would cut it off from its mail, so whoever still answers there is left alone, and nothing is run
+    for (const sub of list.Subscriptions ?? []) {
+      if (!sub.Endpoint?.startsWith('https://')) continue
+      const alive = await fetch(new URL('/health', sub.Endpoint), { signal: AbortSignal.timeout(5000) }).then((res) => res.ok, () => false)
+      if (alive) throw new InUseError(`A running server gets its mail through ${topicArn}. Give the tests topics of their own`)
+    }
     for (const sub of list.Subscriptions ?? []) {
       if (
         sub.Endpoint?.includes('ngrok') &&
@@ -160,8 +169,8 @@ async function cleanStaleSubscriptions(sns: SNSClient, topicArn: string) {
         await sns.send(new UnsubscribeCommand({ SubscriptionArn: sub.SubscriptionArn }))
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    if (err instanceof InUseError) throw err
   }
 }
 
