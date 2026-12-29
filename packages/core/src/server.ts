@@ -8,6 +8,7 @@ import { migrate } from './db/migrate.js'
 import { pruneAudit } from './services/audit.js'
 import { ensureApiKey } from './services/api-key-service.js'
 import { encryptStoredOutsideKeys } from './services/a2a/contacts.js'
+import { warnWithoutAccountSuppression } from './services/ses-account.js'
 import { resumeSyncs } from './services/a2a/outgoing.js'
 import { encryptStoredSlackSecrets } from './services/slack/apps.js'
 import { dropUnchecked } from './services/slack/messages.js'
@@ -72,6 +73,7 @@ async function main() {
   const server = app.listen(config.port, () => {
     console.log(`Pigeons is running on port ${config.port}`)
   })
+  void warnWithoutAccountSuppression(config)
 
   const shutdown = () => {
     console.log('Shutting down...')
