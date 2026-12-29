@@ -4,6 +4,7 @@ import { agents, taskMessages, tasks, type TaskState } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
+import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
@@ -185,6 +186,7 @@ export async function createTask(
   if (asAgent) await requireRoomForTask(db, from, to, actor)
 
   const id = generateId('task')
+  const messageRow = generateId('taskMessage')
   try {
     await db.batch([
       db.insert(tasks).values({
@@ -192,7 +194,7 @@ export async function createTask(
         summary: (input.text ?? JSON.stringify(input.data)).slice(0, 200),
       }),
       db.insert(taskMessages).values({
-        id: generateId('taskMessage'), organizationId, taskId: id, agentId: from.id, messageId: input.messageId ?? null,
+        id: messageRow, organizationId, taskId: id, agentId: from.id, messageId: input.messageId ?? null,
         text: input.text ?? null, data: input.data ?? null, state: 'submitted',
       }),
     ])
@@ -205,6 +207,7 @@ export async function createTask(
   const task = await findTask(db, organizationId, from.id, id)
   await audit(db, organizationId, { actor, action: 'task.created', agentId: from.id, target: to.handle, detail: { task: id } })
   await tell(db, task, to.id, 'task.received', 'submitted')
+  await planNotice(db, organizationId, from.id, 'tasks', messageRow)
   return present(db, organizationId, task)
 }
 
@@ -264,9 +267,10 @@ export async function addTaskMessage(
   }
 
   await move(db, task, state)
+  const messageRow = generateId('taskMessage')
   try {
     await db.insert(taskMessages).values({
-      id: generateId('taskMessage'), organizationId, taskId: task.id, agentId, messageId: input.messageId ?? null,
+      id: messageRow, organizationId, taskId: task.id, agentId, messageId: input.messageId ?? null,
       text: input.text ?? null, data: input.data ?? null, state: input.state ?? (state !== task.state ? state : null),
     })
   } catch (err) {
@@ -277,6 +281,8 @@ export async function addTaskMessage(
     await audit(db, organizationId, { actor, action: `task.${state}`, agentId, target: task.id })
   }
   await tell(db, task, isWorker ? task.fromAgentId : task.toAgentId, 'task.updated', state)
+  // Posted by the app of the agent that gave the task, so a conversation shows up once
+  if (hasContent) await planNotice(db, organizationId, task.fromAgentId, 'tasks', messageRow)
   return present(db, organizationId, await findTask(db, organizationId, agentId, taskId))
 }
 

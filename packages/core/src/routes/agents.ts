@@ -12,6 +12,7 @@ import {
 import { audit } from '../services/audit.js'
 import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { addSlackRoutes } from './slack.js'
 import { addTaskRoutes } from './tasks.js'
 import { addMailboxRoutes, labelFilter } from './mailbox.js'
 import type { DB } from '../db/index.js'
@@ -80,7 +81,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
       if (!own) return next()
 
       const adminOnly = () => new ForbiddenError('An agent key cannot do that. Use an admin key', 'admin_key_required')
-      const [, param, section] = req.path.split('/')
+      const [, param, section, part] = req.path.split('/')
       if (!param) throw adminOnly()
       let requested = param
       try {
@@ -90,7 +91,8 @@ export function createAgentRoutes(db: DB, config: Config): Router {
       }
       const agent = await getAgent(db, organizationOf(req), own)
       if (requested !== 'me' && requested !== agent.id && requested !== agent.handle) throw new NotFoundError('Agent', requested)
-      if (!['messages', 'threads', 'tasks'].includes(section) && req.method !== 'GET') throw adminOnly()
+      const itsOwn = ['messages', 'threads', 'tasks'].includes(section) || (section === 'slack' && part === 'messages')
+      if (!itsOwn && req.method !== 'GET') throw adminOnly()
       next()
     } catch (err) {
       next(err)
@@ -187,6 +189,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
   })
 
   addTaskRoutes(router, db, agentOf)
+  addSlackRoutes(router, db, config, agentOf)
   addMailboxRoutes(router, db, config, '/:agent', async (req) => requireMailbox(db, organizationOf(req), agentOf(req)))
 
   return router

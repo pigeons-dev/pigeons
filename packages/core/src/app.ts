@@ -23,8 +23,10 @@ import { createSequenceRoutes } from './routes/sequences.js'
 import { createTopicRoutes } from './routes/topics.js'
 import { createTrackingRoutes } from './routes/tracking.js'
 import { createUnsubscribeRoutes } from './routes/unsubscribe.js'
+import { createSlackEventRoutes } from './routes/slack-events.js'
 import { createStatsRoutes } from './routes/stats.js'
 import { isMultiTenant } from './services/domain-policy.js'
+import { configureSlack } from './services/slack/client.js'
 import { configureEncryption } from './utils/secret-box.js'
 import type { DB } from './db/index.js'
 import type { Config } from './config.js'
@@ -33,9 +35,13 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 
 export function createApp(db: DB, config: Config): Express {
   configureEncryption(config)
+  configureSlack(config)
 
   const app = express()
   app.disable('x-powered-by')
+
+  // Before the JSON parser: Slack signs the exact bytes it sent
+  app.use('/v1/slack', rateLimit({ windowMs: 1000, max: 200 }), createSlackEventRoutes(db, config))
 
   app.use(express.json({ limit: '1mb' }))
 

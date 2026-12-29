@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { processInboundEmail, type SesNotification } from '../services/inbound.js'
 import { createSnsVerifier, SnsRejectedError, type SnsMessage } from '../services/sns.js'
+import { planNotice } from '../services/slack/notices.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -41,6 +42,7 @@ export function createSesInboundRoutes(db: DB, config: Config): Router {
                 message_id: result.messageId,
                 ...(result.threadId ? { thread_id: result.threadId } : {}),
               })
+              if (result.agentId && !result.blocked) await planNotice(db, result.organizationId, result.agentId, 'email', result.messageId)
             }
             res.json({ processed: true, ...result })
           } else {

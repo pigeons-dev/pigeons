@@ -335,7 +335,7 @@ describe('the approval email', () => {
     await server.db.update(schema.jobs).set({ status: 'pending' }).where(eq(schema.jobs.type, 'approval.notify'))
     await work()
     expect(ses.sent).toHaveLength(2)
-    expect(ses.sent[1].Content.Simple.Subject.Data).toContain('2 agent emails')
+    expect(ses.sent[1].Content.Simple.Subject.Data).toContain('2 agent messages')
   })
 
   it('only opens its own approvals, and keeps no usable link in the database', async () => {

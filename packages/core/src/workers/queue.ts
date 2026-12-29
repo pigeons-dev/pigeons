@@ -4,6 +4,8 @@ import { inOrganization } from '../db/scope.js'
 import { handleSendEmail } from './handlers/send-email.js'
 import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
 import { expireApproval, notifyApprover } from '../services/approvals.js'
+import { checkReceived } from '../services/slack/messages.js'
+import { postNotice } from '../services/slack/notices.js'
 import { handleSendCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
 import type { DB } from '../db/index.js'
@@ -18,6 +20,8 @@ const handlers: Record<string, JobHandler> = {
   send_campaign: handleSendCampaign,
   process_sequence_step: handleProcessSequenceStep,
   'approval.notify': (db, config, payload) => notifyApprover(db, config, payload.organizationId as string),
+  'slack.receive': (db, _config, payload) => checkReceived(db, payload.organizationId as string, payload.messageId as string),
+  'slack.notice': (db, _config, payload) => postNotice(db, payload as Parameters<typeof postNotice>[1]),
   'approval.expire': (db, _config, payload) => expireApproval(db, payload.approvalId as string),
 }
 

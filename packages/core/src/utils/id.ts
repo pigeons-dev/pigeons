@@ -7,6 +7,8 @@ const PREFIXES = {
   approval: 'apr',
   approvalLink: 'apl',
   auditEntry: 'aud',
+  slackApp: 'slk',
+  slackMessage: 'smg',
   task: 'tsk',
   taskMessage: 'tmg',
   taskContext: 'ctx',

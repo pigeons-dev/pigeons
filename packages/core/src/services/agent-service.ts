@@ -4,6 +4,7 @@ import { agents, apiKeys, approvals, contactRules, inboxes, organizations, webho
 import { inOrganization } from '../db/scope.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { DEFAULT_LIMITS } from './policy.js'
+import { disconnectSlack } from './slack/apps.js'
 import { closeTasksOf } from './tasks.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
@@ -273,6 +274,7 @@ export async function updateAgent(
 export async function deleteAgent(db: DB, organizationId: string, idOrHandle: string) {
   const agent = await findAgent(db, organizationId, idOrHandle)
   await closeTasksOf(db, organizationId, agent.id)
+  await disconnectSlack(db, organizationId, agent.id, 'system')
   await db.batch([
     db
       .update(inboxes)

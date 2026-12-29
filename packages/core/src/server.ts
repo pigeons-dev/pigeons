@@ -7,6 +7,9 @@ import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
 import { pruneAudit } from './services/audit.js'
 import { ensureApiKey } from './services/api-key-service.js'
+import { encryptStoredSlackSecrets } from './services/slack/apps.js'
+import { dropUnchecked } from './services/slack/messages.js'
+import { createSlackConnections } from './services/slack/sockets.js'
 import { encryptStoredWebhookSecrets } from './services/webhook-service.js'
 import { configureEncryption } from './utils/secret-box.js'
 import { createWorker } from './workers/queue.js'
@@ -30,6 +33,13 @@ async function main() {
     )
   }
 
+  const slackSecrets = await encryptStoredSlackSecrets(db)
+  if (slackSecrets.updated > 0) console.log(`Encrypted ${slackSecrets.updated} stored Slack credential(s) with the current key`)
+  if (slackSecrets.unreadable > 0) {
+    console.warn(`${slackSecrets.unreadable} Slack credential(s) cannot be decrypted, so those agents are not reachable in Slack. Set the key they were encrypted with.`)
+  }
+  await dropUnchecked(db)
+
   const apiKeyInfo = await ensureApiKey(db, config.apiKey)
   if (apiKeyInfo.created) {
     console.log('')
@@ -44,6 +54,8 @@ async function main() {
 
   const worker = createWorker(db, config)
   worker.start()
+  const slack = createSlackConnections(db, config)
+  slack.start()
 
   const prune = () => pruneAudit(db, config.auditDays ?? 90).catch((err) => console.error('Could not clear old audit entries:', err))
   void prune()
@@ -56,6 +68,7 @@ async function main() {
   const shutdown = () => {
     console.log('Shutting down...')
     worker.stop()
+    void slack.stop()
     server.close(() => process.exit(0))
     // Agents that wait for a task or a decision hold their request open, and ask again when it is cut
     setTimeout(() => server.closeAllConnections(), 5000).unref()

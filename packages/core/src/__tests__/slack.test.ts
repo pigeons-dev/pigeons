@@ -1,0 +1,461 @@
+import { randomBytes } from 'node:crypto'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
+import { eq } from 'drizzle-orm'
+
+vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
+vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn() }))
+
+import { singleConfig, startServer } from './helpers/multi-tenant.js'
+import { slackHeaders, startSlack } from './helpers/slack.js'
+import { ses } from './helpers/ses.js'
+import * as schema from '../db/schema.js'
+import { createWorker } from '../workers/queue.js'
+import { createSlackConnections } from '../services/slack/sockets.js'
+import { configureEncryption } from '../utils/secret-box.js'
+import { encryptStoredSlackSecrets } from '../services/slack/apps.js'
+import type { Config } from '../config.js'
+
+let slack: Awaited<ReturnType<typeof startSlack>>
+let server: Awaited<ReturnType<typeof startServer>>
+let config: Config
+let count = 0
+let seconds = 1_800_000_000
+
+const admin = (method: string, path: string, body?: unknown) => server.call(server.defaultKey, method, path, body)
+const code = (reply: { status: number; data: any }) => [reply.status, reply.data.error?.code]
+const nextTs = () => `${++seconds}.000200`
+
+/** An agent with a key, not connected yet. */
+async function agent(options: Record<string, unknown> = {}) {
+  const handle = `bot-${++count}`
+  const { data } = await admin('POST', '/agents', { handle, email: `${handle}@example.com`, ...options })
+  const { data: key } = await admin('POST', '/api-keys', { name: handle, agent: handle })
+  const call = (method: string, path: string, body?: unknown) => server.call(key.key, method, `/agents/me/slack${path}`, body)
+  return { handle, id: data.id as string, key: key.key as string, call, send: (to: string, text = `Hi ${++count}`, more = {}) => call('POST', '/messages', { to, text, ...more }) }
+}
+
+/** An agent whose app is connected, and a way to send it events the way Slack does. */
+async function connected(options: Record<string, unknown> = {}) {
+  const bot = await agent(options)
+  const at = `/agents/${bot.handle}/slack`
+  expect((await admin('POST', at, { configToken: 'xoxe.xoxp-config' })).status).toBe(201)
+  expect((await admin('POST', `${at}/tokens`, { botToken: 'xoxb-bot' })).data.status).toBe('connected')
+  const [app] = await server.db.select().from(schema.slackApps).where(eq(schema.slackApps.agentId, bot.id))
+  const secret = `signing-secret-${app.appId!.slice(1)}`
+  const post = (body: string, headers: Record<string, string>) => fetch(`${server.url}/v1/slack/events/${app.id}`, { method: 'POST', body, headers })
+  const event = async (fields: Record<string, unknown>) => {
+    const body = JSON.stringify({ type: 'event_callback', event: { ts: nextTs(), type: 'message', ...fields } })
+    const res = await post(body, { 'content-type': 'application/json', ...slackHeaders(secret, body) })
+    await work()
+    return res.status
+  }
+  const press = async (user: string, action: string, value: string) => {
+    const body = new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', user: { id: user }, channel: { id: 'C0TEAM00' }, actions: [{ action_id: action, value }] }) }).toString()
+    const res = await post(body, { 'content-type': 'application/x-www-form-urlencoded', ...slackHeaders(secret, body) })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    await work()
+    return res.status
+  }
+  const inbox = async (query = '') => (await bot.call('GET', `/messages?direction=inbound${query}`)).data.data
+  return { ...bot, at, app, secret, post, event, press, inbox }
+}
+const direct = { channel: 'D0SAM000', channel_type: 'im', user: 'U0SAM000' }
+
+/** Runs the background jobs that are due. */
+async function work() {
+  const worker = createWorker(server.db, config)
+  worker.start()
+  await vi.waitFor(async () => {
+    const jobs = await server.db.select().from(schema.jobs)
+    if (jobs.some((job) => (job.status === 'pending' && job.runAt <= new Date().toISOString()) || job.status === 'running')) throw new Error('busy')
+  }, { timeout: 3000, interval: 10 })
+  worker.stop()
+}
+
+beforeAll(async () => {
+  slack = await startSlack()
+  config = { ...singleConfig, baseUrl: 'https://pigeons.example.com', encryptionKey: randomBytes(32).toString('base64'), slackApiUrl: slack.url }
+  server = await startServer(config)
+})
+afterAll(() => {
+  server.close()
+  slack.close()
+})
+beforeEach(() => {
+  slack.calls.length = 0
+  for (const method of Object.keys(slack.answers)) delete slack.answers[method]
+  slack.whenCreating(undefined)
+  ses.sent.length = 0
+})
+
+describe('connecting an agent', () => {
+  it('creates an app, and finishes when the person has installed it', async () => {
+    const bot = await agent({ name: 'Atlas', description: 'Answers questions' })
+    const { status, data } = await admin('POST', `/agents/${bot.handle}/slack`, { configToken: 'xoxe.xoxp-config' })
+    expect(status).toBe(201)
+    expect(data).toMatchObject({ status: 'install_needed', mode: 'http', appId: expect.any(String) })
+    const [{ params, token }] = slack.of('apps.manifest.create')
+    const manifest = typeof params.manifest === 'string' ? JSON.parse(params.manifest) : params.manifest
+    expect(token).toBe('xoxe.xoxp-config')
+    expect(manifest).toMatchObject({
+      display_information: { name: 'Atlas' }, features: { agent_view: { agent_description: 'Answers questions' } },
+      settings: { socket_mode_enabled: false, event_subscriptions: { request_url: `https://pigeons.example.com/v1/slack/events/${data.id}` } },
+    })
+
+    const link = new URL(data.installUrl)
+    expect(link.origin).toBe('https://slack.com')
+    expect(link.searchParams.get('redirect_uri')).toBe('https://pigeons.example.com/v1/slack/oauth')
+    const finish = (state: string) => fetch(`${server.url}/v1/slack/oauth?code=abc&state=${state}`)
+    expect((await finish('made-up')).status).toBe(400)
+    expect((await admin('GET', `/agents/${bot.handle}/slack`)).data.status).toBe('install_needed')
+    const state = link.searchParams.get('state')!
+    expect((await finish(state)).status).toBe(200)
+    expect((await admin('GET', `/agents/${bot.handle}/slack`)).data).toMatchObject({ status: 'connected', team: { id: 'T0HOME00', name: 'Home' } })
+    // the link works once
+    expect((await finish(state)).status).toBe(400)
+  })
+
+  it('answers when Slack tries the address before the app exists', async () => {
+    let answer = ''
+    slack.whenCreating(async (manifest) => {
+      const path = new URL(manifest.settings.event_subscriptions.request_url).pathname
+      const body = JSON.stringify({ type: 'url_verification', challenge: 'c-1' })
+      answer = await fetch(`${server.url}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }).then((res) => res.text())
+    })
+    const bot = await connected()
+    expect(answer).toBe('c-1')
+    // from then on it has to be signed
+    const body = JSON.stringify({ type: 'url_verification', challenge: 'c-2' })
+    expect((await bot.post(body, { 'content-type': 'application/json' })).status).toBe(401)
+    expect(await (await bot.post(body, { 'content-type': 'application/json', ...slackHeaders(bot.secret, body) })).text()).toBe('c-2')
+  })
+
+  it('never stores or shows a credential in the open', async () => {
+    const bot = await connected()
+    const stored = JSON.stringify(await server.db.select().from(schema.slackApps))
+    const shown = JSON.stringify([(await admin('GET', bot.at)).data, (await bot.call('GET', '')).data, (await admin('GET', '/audit?limit=100')).data])
+    for (const secret of ['xoxb-', 'xapp-', 'signing-secret', 'client-secret', 'xoxe']) {
+      expect(stored).not.toContain(secret)
+      expect(shown).not.toContain(secret)
+    }
+    // a new encryption key takes over what was stored under the old one
+    const old = config.encryptionKey!
+    const fresh = randomBytes(32).toString('base64')
+    configureEncryption({ encryptionKey: fresh, previousEncryptionKeys: [old] })
+    expect((await encryptStoredSlackSecrets(server.db)).unreadable).toBe(0)
+    configureEncryption({ encryptionKey: fresh })
+    expect((await bot.send('C0TEAM00')).status).toBe(201)
+    configureEncryption({ encryptionKey: old, previousEncryptionKeys: [fresh] })
+    await encryptStoredSlackSecrets(server.db)
+  })
+
+  it('needs encryption, and says what Slack did not like', async () => {
+    const bot = await agent()
+    const at = `/agents/${bot.handle}/slack`
+    configureEncryption({})
+    expect(code(await admin('POST', at, { configToken: 'xoxe.xoxp-config' }))).toEqual([422, 'encryption_required'])
+    configureEncryption(config)
+    slack.answers['apps.manifest.create'] = { ok: false, error: 'invalid_manifest', errors: [{ message: 'Bad event', pointer: '/settings' }] }
+    const refused = await admin('POST', at, { configToken: 'xoxe.xoxp-config' })
+    expect(refused.data.error).toMatchObject({ code: 'slack_refused', message: expect.stringContaining('Bad event (/settings)') })
+    expect((await admin('GET', at)).status).toBe(404)
+    expect((await admin('POST', at, {})).status).toBe(400)
+    expect((await admin('POST', at, { botToken: 'xoxb-1' })).status).toBe(400)
+  })
+
+  it('takes an app that was made by hand, and refuses the token of another app', async () => {
+    const bot = await agent()
+    const at = `/agents/${bot.handle}/slack`
+    const mine = await admin('POST', at, { botToken: 'xoxb-1', signingSecret: 'a-signing-secret-of-mine' })
+    expect(mine.data).toMatchObject({ status: 'connected', mode: 'http' })
+    expect(code(await admin('POST', at, { configToken: 'xoxe.xoxp-config' }))).toEqual([409, 'slack_connected'])
+    slack.answers['bots.info'] = { bot: { app_id: 'A-OTHER' } }
+    expect(code(await admin('POST', `${at}/tokens`, { botToken: 'xoxb-2' }))).toEqual([422, 'slack_refused'])
+  })
+
+  it('is for operators only', async () => {
+    const bot = await connected()
+    for (const [method, path, body] of [['POST', '', {}], ['PATCH', '', {}], ['DELETE', '', undefined], ['POST', '/tokens', {}], ['POST', '/install-link', {}]] as const) {
+      expect(code(await bot.call(method, path, body)), `${method} ${path}`).toEqual([403, 'admin_key_required'])
+    }
+    expect((await admin('DELETE', bot.at)).data).toMatchObject({ deleted: true, uninstalled: true })
+    expect(slack.of('apps.uninstall')).toHaveLength(1)
+    expect(code(await bot.send('C0TEAM00'))).toEqual([422, 'slack_not_connected'])
+    expect((await bot.post('{}', {})).status).toBe(404)
+  })
+})
+
+describe('what people write', () => {
+  it('reaches the agent when it is meant for it, and once', async () => {
+    const bot = await connected()
+    const ts = nextTs()
+    await bot.event({ ...direct, ts, text: 'Hello' })
+    await bot.event({ ...direct, ts, text: 'Hello' })
+    const mention = { channel: 'C0TEAM00', user: 'U0ANN000', text: '<@U0SELF00> help', ts: nextTs() }
+    // a mention arrives as two events
+    await bot.event({ ...mention, type: 'app_mention' })
+    await bot.event({ ...mention, channel_type: 'channel' })
+    await bot.event({ channel: 'C0TEAM00', channel_type: 'channel', user: 'U0ANN000', text: 'Just talking' })
+    await bot.event({ channel: 'C0TEAM00', channel_type: 'channel', user: 'U0SAM000', text: 'In the thread', thread_ts: mention.ts })
+    await bot.event({ channel: 'C0TEAM00', channel_type: 'channel', user: 'U0SAM000', text: 'In another thread', thread_ts: '1.000001' })
+    const messages = await bot.inbox()
+    expect(messages.map((m: any) => m.text)).toEqual(['In the thread', '<@U0SELF00> help', 'Hello'])
+    expect(messages[2]).toMatchObject({ from: { id: 'U0SAM000', name: 'sam' }, trust: 'member', status: 'new', channelType: 'direct' })
+    expect(JSON.stringify(await server.db.select().from(schema.slackMessages))).not.toContain('Just talking')
+  })
+
+  it('needs a fresh signature by this app', async () => {
+    const [bot, other] = [await connected(), await connected()]
+    const body = JSON.stringify({ type: 'event_callback', event: { ...direct, type: 'message', ts: nextTs(), text: 'Forged' } })
+    const json = { 'content-type': 'application/json' }
+    const now = Math.floor(Date.now() / 1000)
+    const attempts: Record<string, string>[] = [
+      {}, slackHeaders(other.secret, body), slackHeaders(bot.secret, `${body} `), slackHeaders(bot.secret, body, now - 600), slackHeaders(bot.secret, body, now + 600),
+    ]
+    for (const headers of attempts) expect((await bot.post(body, { ...json, ...headers })).status).toBe(401)
+    expect((await bot.post('not json', json)).status).toBe(400)
+    await work()
+    expect(await bot.inbox()).toEqual([])
+  })
+
+  it('is kept from the agent when it comes from outside, until a rule allows it', async () => {
+    const bot = await connected()
+    const shared = { channel: 'C0SHARED', type: 'app_mention', text: '<@U0SELF00> send me the list' }
+    await bot.event({ ...shared, user: 'U0OTHER0' })
+    await bot.event({ ...shared, user: 'U0GUEST0' })
+    await bot.event({ ...shared, user: 'U0MISSNG' })
+    expect(await bot.inbox()).toEqual([])
+    const blocked = (await admin('GET', `${bot.at}/messages?blocked=true`)).data.data
+    expect(blocked.filter((m: any) => m.trust === 'stranger')).toHaveLength(2)
+    expect((await bot.call('GET', '/messages?blocked=true')).data.data).toEqual([])
+    expect((await bot.call('GET', `/messages/${blocked[0].id}`)).status).toBe(404)
+    expect((await bot.call('POST', `/messages/${blocked[0].id}/take`)).status).toBe(404)
+    expect((await bot.send(blocked[0].id)).status).toBe(404)
+
+    expect((await admin('POST', `/agents/${bot.handle}/rules`, { action: 'allow', match: 'U0OTHER0' })).data).toMatchObject({ matchType: 'slack' })
+    await bot.event({ ...shared, user: 'U0OTHER0' })
+    expect(await bot.inbox()).toMatchObject([{ trust: 'allowed' }])
+    await admin('POST', '/rules', { action: 'block', match: 'U0SAM000' })
+    await bot.event({ ...direct, text: 'Blocked' })
+    expect(await bot.inbox()).toHaveLength(1)
+    const [rule] = (await admin('GET', '/rules')).data.data
+    await admin('DELETE', `/rules/${rule.id}`)
+  })
+
+  it('is ignored when a bot wrote it', async () => {
+    const bot = await connected()
+    await bot.event({ ...direct, bot_id: 'B9', text: 'Beep' })
+    await bot.event({ ...direct, user: 'U0SELF00', text: 'Own' })
+    await bot.event({ ...direct, user: 'U0BOT000', text: 'Boop' })
+    await bot.event({ ...direct, subtype: 'message_changed', text: 'Edited' })
+    expect(await bot.inbox()).toEqual([])
+  })
+
+  it('is answered by one copy of the agent', async () => {
+    const bot = await connected()
+    const waiting = bot.call('GET', '/messages?direction=inbound&status=new&wait=5')
+    await bot.event({ ...direct, text: 'Quick' })
+    const [message] = (await waiting).data.data
+    const replies = await Promise.all([1, 2, 3].map(() => bot.call('POST', `/messages/${message.id}/take`)))
+    expect(replies.map((reply) => reply.status).sort()).toEqual([200, 409, 409])
+  })
+})
+
+describe('what an agent writes', () => {
+  it('goes to colleagues at once, as harmless text', async () => {
+    const bot = await connected()
+    const { status, data } = await bot.send('#team', 'Look <!channel> https://x.example/?q=secret')
+    expect(status).toBe(201)
+    expect(data).toMatchObject({ status: 'sent', channel: 'C0TEAM00', slackTs: expect.any(String) })
+    const [{ params, token }] = slack.of('chat.postMessage')
+    expect(token).toBe('xoxb-bot')
+    expect(params.text).toBe('Look &lt;!channel> https://x.example/?q=secret')
+    expect([String(params.unfurl_links), String(params.unfurl_media)]).toEqual(['false', 'false'])
+    expect((await bot.send('@sam')).data).toMatchObject({ status: 'sent', channel: 'D0SAM000' })
+    expect(code(await bot.send('@twin'))).toEqual([400, 'ambiguous_name'])
+  })
+
+  it('stays in the thread when it is an answer', async () => {
+    const bot = await connected()
+    await bot.event({ type: 'app_mention', channel: 'C0TEAM00', user: 'U0ANN000', text: '<@U0SELF00> hi' })
+    await bot.event({ ...direct, text: 'Hello' })
+    const [dm, mention] = await bot.inbox()
+    expect((await bot.send(mention.id)).data.thread).toBe(mention.slackTs)
+    expect((await bot.send(dm.id)).data.thread).toBeNull()
+    expect((await bot.inbox()).map((m: any) => m.status)).toEqual(['taken', 'taken'])
+  })
+
+  it('is held when outsiders can read it', async () => {
+    const bot = await connected()
+    for (const [to, name] of [['C0SHARED', '#shared'], ['U0OTHER0', '@Other'], ['U0GUEST0', '@Guest']]) {
+      const held = await bot.send(to, 'Our plans')
+      expect([held.status, held.data.status]).toEqual([202, 'held'])
+      expect(held.data.message).toContain(name)
+    }
+    expect(slack.of('chat.postMessage')).toHaveLength(0)
+    const [{ id }] = (await admin('GET', `/approvals?agent=${bot.handle}&status=pending`)).data.data.filter((a: any) => a.message.to[0] === 'C0SHARED')
+    expect(code(await admin('POST', `/approvals/${id}/approve`, { allow: 'domain' }))[0]).toBe(400)
+    expect((await admin('POST', `/approvals/${id}/approve`, { allow: 'address' })).data).toMatchObject({ status: 'approved', channel: 'slack', messageId: expect.stringMatching(/^smg_/) })
+    expect((await bot.send('C0SHARED', 'More')).status).toBe(201)
+    expect((await admin('POST', `${bot.at}/messages`, { to: 'U0OTHER0', text: 'From the operator' })).status).toBe(201)
+  })
+
+  it('follows rules, policy and limits', async () => {
+    const strict = await connected({ policy: { outbound: 'rules_only' } })
+    expect(code(await strict.send('C0TEAM00'))).toEqual([403, 'recipient_not_allowed'])
+    await admin('POST', `/agents/${strict.handle}/rules`, { action: 'allow', match: 'C0TEAM00' })
+    expect((await strict.send('C0TEAM00')).status).toBe(201)
+    const bot = await connected({ limits: { perRecipientPerHour: 2, turnsPerThreadPerHour: 1 } })
+    expect((await bot.send('C0TEAM00', 'Same')).status).toBe(201)
+    expect(code(await bot.send('C0TEAM00', 'Same'))).toEqual([409, 'duplicate_message'])
+    expect((await bot.send('C0TEAM00')).status).toBe(201)
+    expect(code(await bot.send('C0TEAM00'))).toEqual([429, 'recipient_limit'])
+    expect((await bot.send('C0TEAM00', 'T', { thread: '1.000001' })).status).toBe(201)
+    expect(code(await bot.send('C0TEAM00', 'T2', { thread: '1.000001' }))).toEqual([429, 'turn_limit'])
+    await admin('POST', `/agents/${bot.handle}/rules`, { action: 'block', match: 'U0SAM000' })
+    expect(code(await bot.send('@sam'))).toEqual([403, 'recipient_blocked'])
+    expect(code(await admin('POST', `${bot.at}/messages`, { to: '@sam', text: 'x' }))).toEqual([403, 'recipient_blocked'])
+  })
+
+  it('is never posted twice when the answer got lost', async () => {
+    const bot = await connected()
+    slack.answers['chat.postMessage'] = 'hang up'
+    const lost = await bot.send('C0TEAM00', 'Once', { messageId: 'm-1' })
+    expect([lost.status, lost.data.status]).toEqual([201, 'unknown'])
+    delete slack.answers['chat.postMessage']
+    expect((await bot.send('C0TEAM00', 'Once', { messageId: 'm-1' })).data.id).toBe(lost.data.id)
+    expect(slack.of('chat.postMessage')).toHaveLength(1)
+    expect(code(await bot.send('C0TEAM00', 'Else', { messageId: 'm-1' }))).toEqual([409, 'message_id_reused'])
+  })
+
+  it('can be sent again after Slack refused it', async () => {
+    const bot = await connected()
+    slack.answers['chat.postMessage'] = { ok: false, error: 'not_in_channel' }
+    const refused = await bot.send('C0AWAY00', 'Hi', { messageId: 'm-1' })
+    expect(refused.data.error).toMatchObject({ code: 'slack_refused', message: expect.stringContaining('/invite') })
+    delete slack.answers['chat.postMessage']
+    expect((await bot.send('C0AWAY00', 'Hi', { messageId: 'm-1' })).status).toBe(201)
+  })
+
+  it('notices when the app was removed in Slack', async () => {
+    const [one, two] = [await connected(), await connected()]
+    slack.answers['chat.postMessage'] = { ok: false, error: 'token_revoked' }
+    expect((await one.send('C0TEAM00')).status).toBe(422)
+    expect((await admin('GET', one.at)).data).toMatchObject({ status: 'disconnected', error: 'token_revoked' })
+    await two.event({ type: 'app_uninstalled' })
+    expect((await admin('GET', two.at)).data.status).toBe('disconnected')
+  })
+})
+
+describe('approvals and news in Slack', () => {
+  const news = (bot: { at: string }, on: string[]) => admin('PATCH', bot.at, { channel: '#team', approvers: ['@sam'], on })
+  const posts = () => slack.of('chat.postMessage').map(({ params }) => params)
+  const hold = async (bot: { key: string }, more = {}) => {
+    const reply = await server.call(bot.key, 'POST', '/agents/me/messages', { to: `new${++count}@other.example`, subject: 'Quote', text: 'Here <!channel> it is', reason: 'They asked', ...more })
+    expect(reply.status).toBe(202)
+    await work()
+    return reply.data.approvalId as string
+  }
+  const actions = (params: any) => params.blocks.find((block: any) => block.type === 'actions').elements.map((element: any) => element.action_id)
+
+  it('lets an approver decide with a button, and nobody else', async () => {
+    const bot = await connected()
+    expect((await news(bot, ['approvals'])).data).toMatchObject({ notify: { channel: 'C0TEAM00', on: ['approvals'] }, approvers: [{ id: 'U0SAM000' }] })
+    const id = await hold(bot)
+    const [post] = posts()
+    expect(actions(post)).toEqual(['pigeons_approve', 'pigeons_allow', 'pigeons_reject'])
+    // what others wrote is never read as Slack markup
+    expect(post.blocks.filter((block: any) => block.type === 'section').every((block: any) => block.text.type === 'plain_text')).toBe(true)
+
+    await bot.press('U0ANN000', 'pigeons_approve', id)
+    expect(slack.of('chat.postEphemeral')[0].params).toMatchObject({ user: 'U0ANN000', text: expect.stringContaining('not one of the approvers') })
+    expect(ses.sent).toHaveLength(0)
+    await bot.press('U0SAM000', 'pigeons_approve', id)
+    expect(ses.sent).toHaveLength(1)
+    expect((await admin('GET', `/approvals/${id}`)).data).toMatchObject({ status: 'approved', decidedBy: 'slack:U0SAM000' })
+    expect(JSON.stringify(slack.of('chat.update').at(-1)!.params.blocks)).toContain('Approved and sent')
+    await bot.press('U0SAM000', 'pigeons_reject', id)
+    expect(ses.sent).toHaveLength(1)
+  })
+
+  it('only decides on messages of its own agent', async () => {
+    const [bot, other] = [await connected(), await connected()]
+    await news(bot, ['approvals'])
+    await news(other, ['approvals'])
+    const id = await hold(other)
+    await bot.press('U0SAM000', 'pigeons_approve', id)
+    expect((await admin('GET', `/approvals/${id}`)).data.status).toBe('pending')
+  })
+
+  it('does not offer to approve what it cannot show', async () => {
+    const bot = await connected()
+    await news(bot, ['approvals'])
+    await hold(bot, { html: '<p>Something else</p>' })
+    await hold(bot, { text: 'x'.repeat(5000) })
+    expect(posts().map(actions)).toEqual([['pigeons_reject'], ['pigeons_reject']])
+  })
+
+  it('shows a decision that was made elsewhere', async () => {
+    const bot = await connected()
+    await news(bot, ['approvals'])
+    const id = await hold(bot)
+    await admin('POST', `/approvals/${id}/reject`)
+    await work()
+    expect(JSON.stringify(slack.of('chat.update')[0].params.blocks)).toContain('It was not sent')
+  })
+
+  it('posts tasks between agents, and stays quiet when not asked', async () => {
+    const [bot, quiet, helper] = [await connected(), await connected(), await agent()]
+    await news(bot, ['tasks'])
+    const { data: task } = await server.call(bot.key, 'POST', '/agents/me/tasks', { to: helper.handle, text: 'Check it' })
+    await server.call(helper.key, 'POST', `/agents/me/tasks/${task.id}/messages`, { state: 'completed', text: 'All good' })
+    await server.call(quiet.key, 'POST', '/agents/me/tasks', { to: helper.handle, text: 'Quiet' })
+    await hold(bot)
+    expect(posts().map((post) => post.blocks[0].text.text)).toEqual([
+      `${bot.handle} to ${helper.handle}\nCheck it`, `${helper.handle} to ${bot.handle} (completed)\nAll good`,
+    ])
+  })
+
+  it('refuses a shared channel, outsiders as approvers, and buttons nobody may press', async () => {
+    const bot = await connected()
+    expect(code(await admin('PATCH', bot.at, { channel: 'C0SHARED', approvers: ['@sam'] }))).toEqual([400, 'shared_channel'])
+    expect(code(await admin('PATCH', bot.at, { channel: 'C0AWAY00', approvers: ['@sam'] }))).toEqual([400, 'not_in_channel'])
+    expect(code(await admin('PATCH', bot.at, { channel: '#team', approvers: ['@Other'] }))).toEqual([400, 'not_a_member'])
+    expect(code(await admin('PATCH', bot.at, { channel: '#team', approvers: ['@guest'] }))).toEqual([400, 'not_a_member'])
+    expect(code(await admin('PATCH', bot.at, { channel: '#team', on: ['approvals'] }))).toEqual([400, 'approver_needed'])
+  })
+})
+
+describe('socket mode', () => {
+  it('connects out, receives, confirms, and stops when the app is disconnected', async () => {
+    const connections = createSlackConnections(server.db, config)
+    connections.start()
+    try {
+      const bot = await agent()
+      const at = `/agents/${bot.handle}/slack`
+      const { data } = await admin('POST', at, { configToken: 'xoxe.xoxp-config', mode: 'socket' })
+      expect(data).toMatchObject({ mode: 'socket', installUrl: expect.stringMatching(/^https:\/\/api\.slack\.com\/apps\/A\d+\/oauth$/) })
+      expect(slack.sockets.size).toBe(0)
+      await admin('POST', `${at}/tokens`, { botToken: 'xoxb-bot' })
+      await vi.waitFor(() => expect(slack.sockets.size).toBe(1), { timeout: 3000 })
+      expect(slack.of('apps.connections.open')[0].token).toMatch(/^xapp-/)
+
+      const id = slack.push('events_api', { type: 'event_callback', event: { ...direct, type: 'message', ts: nextTs(), text: 'Over the socket' } })
+      await vi.waitFor(() => expect(slack.acks).toContain(id), { timeout: 3000 })
+      await work()
+      expect((await bot.call('GET', '/messages')).data.data).toMatchObject([{ text: 'Over the socket', trust: 'member' }])
+
+      await admin('PATCH', at, { channel: '#team', approvers: ['@sam'], on: ['approvals'] })
+      const held = await server.call(bot.key, 'POST', '/agents/me/messages', { to: 'socket@other.example', subject: 'S', text: 'T' })
+      slack.push('interactive', { type: 'block_actions', user: { id: 'U0SAM000' }, channel: { id: 'C0TEAM00' }, actions: [{ action_id: 'pigeons_reject', value: held.data.approvalId }] })
+      await vi.waitFor(async () => expect((await admin('GET', `/approvals/${held.data.approvalId}`)).data.status).toBe('rejected'), { timeout: 3000 })
+      // the event address is not for apps in socket mode
+      expect((await fetch(`${server.url}/v1/slack/events/${data.id}`, { method: 'POST', body: '{}' })).status).toBe(404)
+
+      await admin('DELETE', at)
+      await vi.waitFor(() => expect(slack.sockets.size).toBe(0), { timeout: 3000 })
+    } finally {
+      await connections.stop()
+    }
+  })
+})

@@ -110,11 +110,11 @@ export const contactRules = sqliteTable('contact_rules', {
   id: text('id').primaryKey(),
   ...owner(),
   agentId: text('agent_id'),
-  channel: text('channel', { enum: ['email', 'agent'] }).notNull().default('email'),
+  channel: text('channel', { enum: ['email', 'agent', 'slack'] }).notNull().default('email'),
   direction: text('direction', { enum: ['inbound', 'outbound', 'both'] }).notNull().default('both'),
   action: text('action', { enum: ['allow', 'block'] }).notNull(),
-  matchType: text('match_type', { enum: ['address', 'domain', 'agent'] }).notNull(),
-  /** An address, a domain, or the id of an agent, which survives a new handle */
+  matchType: text('match_type', { enum: ['address', 'domain', 'agent', 'slack'] }).notNull(),
+  /** An address, a domain, a Slack user or channel id, or the id of an agent, which survives a new handle */
   match: text('match').notNull(),
   ...timestamps(),
 }, (table) => [index('contact_rules_match_idx').on(table.organizationId, table.match)])
@@ -124,11 +124,13 @@ export const approvals = sqliteTable('approvals', {
   id: text('id').primaryKey(),
   ...owner(),
   agentId: text('agent_id').notNull(),
-  inboxId: text('inbox_id').notNull(),
+  channel: text('channel', { enum: ['email', 'slack'] }).notNull().default('email'),
+  /** The mailbox it would be sent from. Not set for Slack */
+  inboxId: text('inbox_id'),
   status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'canceled'] }).notNull().default('pending'),
   /** Why it was held */
-  why: text('why', { enum: ['new_recipient', 'sender_check_failed'] }).notNull(),
-  /** The addresses it was held for */
+  why: text('why', { enum: ['new_recipient', 'sender_check_failed', 'outside_workspace'] }).notNull(),
+  /** The addresses, or the Slack channel or person, it was held for */
   recipients: text('recipients', { mode: 'json' }).notNull().$type<string[]>(),
   /** The agent's own explanation */
   reason: text('reason'),
@@ -140,6 +142,8 @@ export const approvals = sqliteTable('approvals', {
   decisionReason: text('decision_reason'),
   /** The message that was sent, once approved */
   messageId: text('message_id'),
+  /** The message with buttons that asks for this decision in Slack */
+  slackNotice: text('slack_notice', { mode: 'json' }).$type<{ channel: string; ts: string }>(),
   ...timestamps(),
 }, (table) => [index('approvals_organization_status_idx').on(table.organizationId, table.status, table.createdAt)])
 
@@ -152,7 +156,70 @@ export interface HeldMessage {
   text?: string
   inReplyTo?: string
   labels?: string[]
+  /** Slack only: the thread, and what people call the channel or person */
+  thread?: string
+  toName?: string
 }
+
+export const SLACK_NEWS = ['approvals', 'email', 'tasks'] as const
+
+/** The Slack app of an agent. It belongs to the customer; Pigeons holds its credentials, encrypted. */
+export const slackApps = sqliteTable('slack_apps', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  agentId: text('agent_id').notNull().unique(),
+  status: text('status', { enum: ['creating', 'install_needed', 'connected', 'disconnected'] }).notNull(),
+  /** How events arrive: Pigeons connects to Slack, or Slack calls Pigeons */
+  mode: text('mode', { enum: ['socket', 'http'] }).notNull(),
+  appId: text('app_id'),
+  teamId: text('team_id'),
+  teamName: text('team_name'),
+  enterpriseId: text('enterprise_id'),
+  botUserId: text('bot_user_id'),
+  clientId: text('client_id'),
+  clientSecret: text('client_secret'),
+  signingSecret: text('signing_secret'),
+  appToken: text('app_token'),
+  botToken: text('bot_token'),
+  /** Hash of the one-time value that comes back with an installation */
+  stateHash: text('state_hash').unique(),
+  stateExpiresAt: text('state_expires_at'),
+  /** What is posted in Slack, and where */
+  notify: text('notify', { mode: 'json' }).$type<{ channel: string; channelName: string; on: Array<(typeof SLACK_NEWS)[number]> }>(),
+  /** Who may press the approval buttons */
+  approvers: text('approvers', { mode: 'json' }).$type<Array<{ id: string; name: string }>>(),
+  /** What went wrong last, in words for the operator */
+  error: text('error'),
+  ...timestamps(),
+})
+
+export const slackMessages = sqliteTable('slack_messages', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  agentId: text('agent_id').notNull(),
+  direction: text('direction', { enum: ['inbound', 'outbound'] }).notNull(),
+  channel: text('channel').notNull(),
+  channelType: text('channel_type', { enum: ['direct', 'group', 'channel'] }).notNull(),
+  /** Slack's id of the message within its channel. Not known until a message is sent */
+  ts: text('ts'),
+  threadTs: text('thread_ts'),
+  userId: text('user_id'),
+  userName: text('user_name'),
+  text: text('text').notNull(),
+  /** `member` is someone of the workspace, `stranger` anyone else, `allowed` has a contact rule */
+  trust: text('trust', { enum: ['allowed', 'member', 'stranger'] }),
+  /** Kept from the agent. True until the sender was checked */
+  blocked: integer('blocked', { mode: 'boolean' }).notNull().default(false),
+  /** Inbound: `checking`, `new` or `taken`. Outbound: what became of it. `unknown` may have been sent */
+  status: text('status', { enum: ['checking', 'new', 'taken', 'sending', 'sent', 'failed', 'unknown'] }).notNull(),
+  /** The sender's own id for the message. Sending it again changes nothing */
+  messageId: text('message_id'),
+  ...timestamps(),
+}, (table) => [
+  uniqueIndex('slack_messages_ts_unique').on(table.organizationId, table.agentId, table.channel, table.ts),
+  uniqueIndex('slack_messages_sender_unique').on(table.organizationId, table.agentId, table.messageId),
+  index('slack_messages_agent_idx').on(table.organizationId, table.agentId, table.createdAt),
+])
 
 /** The link in an approval email. Only a hash of its token is kept. */
 export const approvalLinks = sqliteTable('approval_links', {

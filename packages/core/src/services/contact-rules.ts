@@ -9,7 +9,7 @@ import type { DB } from '../db/index.js'
 
 export interface ContactRuleInput {
   action: 'allow' | 'block'
-  /** An address, a domain with or without a leading @, or the handle or id of an agent */
+  /** An address, a domain with or without a leading @, or the handle or id of an agent, or the id of a Slack user or channel */
   match: string
   direction?: 'inbound' | 'outbound' | 'both'
 }
@@ -26,9 +26,11 @@ export function isPublicMailDomain(domain: string): boolean {
   return PUBLIC_MAIL.has(domain.toLowerCase())
 }
 
-type Match = { matchType: 'address' | 'domain' | 'agent'; match: string }
+type Match = { matchType: 'address' | 'domain' | 'agent' | 'slack'; match: string }
 
 async function parseMatch(db: DB, organizationId: string, value: string): Promise<Match> {
+  // Slack ids are upper case, and nothing else is
+  if (/^[UWCDG][A-Z0-9]{5,}$/.test(value.trim())) return { matchType: 'slack', match: value.trim() }
   const text = value.trim().toLowerCase()
   // A handle has no dot and no @, so it cannot be mistaken for a domain or an address
   if (/^[a-z][a-z0-9_-]+$/.test(text)) {
@@ -43,7 +45,7 @@ async function parseMatch(db: DB, organizationId: string, value: string): Promis
   if (/^[^\s@,;<>]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(text)) return { matchType: 'address', match: text }
   const domain = text.replace(/^@/, '')
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) return { matchType: 'domain', match: domain }
-  throw new ValidationError(`'${value}' is not an email address, a domain or an agent`, 'invalid_match')
+  throw new ValidationError(`'${value}' is not an email address, a domain, an agent or a Slack id`, 'invalid_match')
 }
 
 /** Rules of one agent, or of the whole organization when there is no agent. */
@@ -74,7 +76,7 @@ export async function createContactRule(
 
   const id = generateId('contactRule')
   await db.insert(contactRules).values({
-    id, organizationId, agentId, channel: matchType === 'agent' ? 'agent' : 'email', direction, action: input.action, matchType, match,
+    id, organizationId, agentId, channel: matchType === 'agent' || matchType === 'slack' ? matchType : 'email', direction, action: input.action, matchType, match,
   })
   await audit(db, organizationId, {
     actor, action: 'rule.created', agentId, target: match, detail: { rule: id, action: input.action, direction },

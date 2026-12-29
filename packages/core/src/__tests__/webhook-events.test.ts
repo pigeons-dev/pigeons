@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 
@@ -27,11 +28,14 @@ vi.mock('@aws-sdk/client-s3', () => ({
 import { singleConfig, startServer } from './helpers/multi-tenant.js'
 import * as schema from '../db/schema.js'
 import { WEBHOOK_EVENTS, signStandardWebhook } from '../services/webhook-service.js'
+import { receiveEvent } from '../services/slack/messages.js'
+import { startSlack } from './helpers/slack.js'
 import { createWorker } from '../workers/queue.js'
 import { generateId } from '../utils/id.js'
 
 type Server = Awaited<ReturnType<typeof startServer>>
 let server: Server
+let slack: Awaited<ReturnType<typeof startSlack>>
 let worker: ReturnType<typeof createWorker>
 const admin = (method: string, path: string, body?: unknown) => server.call(server.defaultKey, method, path, body)
 const seen = (event: string, url?: string) => received.filter((r) => r.body.event === event && (!url || r.url === url))
@@ -39,13 +43,16 @@ const arrives = (event: string, url?: string) =>
   vi.waitFor(() => expect(seen(event, url).length, event).toBeGreaterThan(0), { timeout: 3000 }).then(() => seen(event, url)[0].body.data)
 
 beforeAll(async () => {
-  server = await startServer(singleConfig)
-  worker = createWorker(server.db, singleConfig)
+  slack = await startSlack()
+  const config = { ...singleConfig, encryptionKey: randomBytes(32).toString('base64'), slackApiUrl: slack.url }
+  server = await startServer(config)
+  worker = createWorker(server.db, config)
   worker.start()
 })
 afterAll(() => {
   worker.stop()
   server.close()
+  slack.close()
 })
 
 const ses = (message: unknown, path = 'events') =>
@@ -140,6 +147,20 @@ describe('webhook events', () => {
     await arrives('task.limit_reached')
     await bot('POST', `/agents/me/tasks/${task.id}/cancel`)
     await arrives('task.canceled')
+
+    // Slack
+    const app = (await admin('POST', '/agents/bot/slack', { botToken: 'xoxb-1', signingSecret: 'a-signing-secret-of-mine', mode: 'http' })).data
+    expect(app.error.code).toBe('base_url_required')
+    const socket = (await admin('POST', '/agents/bot/slack', { botToken: 'xoxb-1', appToken: 'xapp-1' })).data
+    expect(socket.status).toBe('connected')
+    const [row1] = await server.db.select().from(schema.slackApps)
+    const say = (event: Record<string, unknown>) => receiveEvent(server.db, row1, event)
+    await say({ type: 'message', channel_type: 'im', channel: 'D0SAM000', user: 'U0SAM000', ts: '1.000001', text: 'Hi' })
+    expect(await arrives('slack.message.received')).toMatchObject({ agent_id: agent.id, trust: 'member' })
+    expect((await bot('POST', '/agents/me/slack/messages', { to: 'C0TEAM00', text: 'Hello' })).status).toBe(201)
+    expect(await arrives('slack.message.sent')).toMatchObject({ agent_id: agent.id, status: 'sent' })
+    await say({ type: 'app_uninstalled' })
+    expect(await arrives('slack.disconnected')).toMatchObject({ agent_id: agent.id, error: 'app_uninstalled' })
 
     const missing = WEBHOOK_EVENTS.filter((event) => seen(event).length === 0)
     expect(missing).toEqual([])

@@ -197,7 +197,7 @@ export async function judgeInbound(
 export type OutboundVerdict =
   | { kind: 'send' }
   | { kind: 'refuse'; code: string; message: string; status: 403 | 409 | 429 }
-  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed'; recipients: string[] }
+  | { kind: 'hold'; why: 'new_recipient' | 'sender_check_failed' | 'outside_workspace'; recipients: string[] }
 
 const HOUR = 60 * 60 * 1000
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()

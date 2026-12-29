@@ -51,18 +51,21 @@ const deadline = (time: string) =>
 
 function card(approval: Shown, note?: string): string {
   const { message } = approval
-  const details = `<dl><dt>Agent</dt><dd>${escape(approval.agent)}</dd><dt>To</dt><dd>${escape(message.to.join(', '))}</dd>${
+  const slack = approval.channel === 'slack'
+  const details = `<dl><dt>Agent</dt><dd>${escape(approval.agent)}</dd><dt>To</dt><dd>${escape(message.toName ?? message.to.join(', '))}</dd>${
     message.cc?.length ? `<dt>Cc</dt><dd>${escape(message.cc.join(', '))}</dd>` : ''
-  }<dt>Subject</dt><dd>${escape(message.subject)}</dd></dl>`
+  }${slack ? '' : `<dt>Subject</dt><dd>${escape(message.subject)}</dd>`}</dl>`
   if (approval.status !== 'pending') return `<article>${details}<p>${OUTCOME[approval.status]}</p></article>`
 
   const button = (label: string, decision: string, kind = '') =>
     `<button class="${kind}" name="decision" value="${decision}">${label}</button>`
-  const people = approval.recipients
+  const people = slack ? [message.toName ?? approval.recipients[0]] : approval.recipients
   const domains = [...new Set(people.map(domainOf))]
   const who = people.length === 1 ? escape(people[0]) : 'these people'
   const why =
-    approval.why === 'sender_check_failed'
+    slack
+      ? `People outside your workspace can read ${escape(people.join(', '))}.`
+      : approval.why === 'sender_check_failed'
       ? `Mail from ${escape(people.join(', '))} failed its sender check, so the address may be forged and this reply may reach someone who never wrote.`
       : `This agent has not talked to ${escape(people.join(', '))} before.`
   // What the recipient will see: the HTML version when there is one, in a frame that can run and load nothing
@@ -77,14 +80,14 @@ function card(approval: Shown, note?: string): string {
 <form method="post"><input type="hidden" name="id" value="${escape(approval.id)}">
 ${button('Approve and send', 'approve', 'main')}
 ${button(`Approve, and always allow ${who}`, 'allow_address')}
-${domains.some(isPublicMailDomain) ? '' : button(`Approve, and always allow everyone at ${escape(domains.join(', '))}`, 'allow_domain')}
+${slack || domains.some(isPublicMailDomain) ? '' : button(`Approve, and always allow everyone at ${escape(domains.join(', '))}`, 'allow_domain')}
 ${button('Reject', 'reject', 'no')}
 </form>
 ${
   message.html
     ? ''
     : `<details><summary>Edit before sending</summary><form method="post"><input type="hidden" name="id" value="${escape(approval.id)}">
-<label>Subject<input type="text" name="subject" value="${escape(message.subject)}"></label>
+${slack ? '' : `<label>Subject<input type="text" name="subject" value="${escape(message.subject)}"></label>`}
 <label>Message<textarea name="text">${escape(message.text)}</textarea></label>
 ${button('Send the edited message', 'approve', 'main')}</form></details>`
 }
@@ -116,7 +119,7 @@ export function createApprovalPageRoutes(db: DB, config: Config): Router {
 
   const show = (approvals: Shown[], notes: Record<string, string> = {}) => {
     const waiting = approvals.filter((approval) => approval.status === 'pending').length
-    const title = waiting === 0 ? 'Nothing left to decide' : waiting === 1 ? 'Send this email?' : `${waiting} emails to decide`
+    const title = waiting === 0 ? 'Nothing left to decide' : waiting === 1 ? (approvals.find(({ status }) => status === 'pending')?.channel === 'slack' ? 'Send this Slack message?' : 'Send this email?') : `${waiting} messages to decide`
     return page(title, approvals.map((approval) => card(approval, notes[approval.id])).join(''))
   }
 

@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
-import { agents, approvalLinks, approvals, jobs, organizations } from '../db/schema.js'
+import { agents, approvalLinks, approvals, jobs, organizations, type HeldMessage } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { createContactRule, isPublicMailDomain } from './contact-rules.js'
 import { domainOf } from './domain-policy.js'
 import { sendEmail } from './email-sender.js'
-import { sendInboxMessage, type Hold, type SendInboxMessageInput } from './inbox-sender.js'
+import { sendInboxMessage, type Hold } from './inbox-sender.js'
+import { sendSlackMessage } from './slack/messages.js'
+import { planNotice } from './slack/notices.js'
 import { fireWebhooks, type WebhookEvent } from './webhook-service.js'
 import { hashApiKey } from '../utils/crypto.js'
 import { afterCursor, encodeCursor } from '../utils/cursor.js'
@@ -43,7 +45,7 @@ export type PresentedApproval = ReturnType<typeof present>
 const eventData = (approval: Approval) => ({
   approval_id: approval.id,
   agent_id: approval.agentId,
-  inbox_id: approval.inboxId,
+  ...(approval.inboxId ? { inbox_id: approval.inboxId } : {}),
   status: approval.status,
   ...(approval.messageId ? { message_id: approval.messageId } : {}),
 })
@@ -53,9 +55,10 @@ export async function holdMessage(
   organizationId: string,
   held: {
     agentId: string
-    inboxId: string
+    channel?: Approval['channel']
+    inboxId: string | null
     hold: Hold
-    input: SendInboxMessageInput & { to: string[] }
+    input: HeldMessage
     reason?: string
     expiresInHours?: number
     actor: string
@@ -68,6 +71,7 @@ export async function holdMessage(
     id,
     organizationId,
     agentId: held.agentId,
+    channel: held.channel ?? 'email',
     inboxId: held.inboxId,
     why: held.hold.why,
     recipients: held.hold.recipients,
@@ -80,6 +84,7 @@ export async function holdMessage(
     id: generateId('job'), organizationId, type: 'approval.expire', payload: { approvalId: id }, runAt: expiresAt,
   })
   await scheduleNotice(db, organizationId)
+  await planNotice(db, organizationId, held.agentId, 'approvals', id)
   await audit(db, organizationId, {
     actor: held.actor, action: 'message.held', agentId: held.agentId, target: held.hold.recipients.join(', '), detail: { approval: id, why: held.hold.why },
   })
@@ -182,6 +187,9 @@ export async function approve(
   decision: { by: string; allow?: Scope; subject?: string; text?: string; html?: string },
 ): Promise<PresentedApproval> {
   const pending = await find(db, organizationId, id)
+  if (pending.channel === 'slack' && decision.allow === 'domain') {
+    throw new ValidationError('A Slack contact has no domain. Allow the address instead')
+  }
   if (decision.allow === 'domain') {
     const open = pending.recipients.map(domainOf).find(isPublicMailDomain)
     if (open) throw new ValidationError(`Anyone can have an address at ${open}. Allow the address instead`, 'public_mail_domain')
@@ -194,9 +202,11 @@ export async function approve(
   const message = { ...approval.message, ...edits }
   let messageId: string
   try {
-    const result = await sendInboxMessage(db, config, organizationId, approval.inboxId, message, {
-      actor: decision.by, asAgent: true, approved: true,
-    })
+    const sender = { actor: decision.by, asAgent: true, approved: true }
+    const result =
+      approval.channel === 'slack'
+        ? await sendSlackMessage(db, organizationId, approval.agentId, { to: message.to[0], text: message.text ?? '', thread: message.thread }, sender)
+        : await sendInboxMessage(db, config, organizationId, approval.inboxId!, message, sender)
     if (result.held) throw new Error('An approved message was held again')
     messageId = result.message.id
   } catch (err) {
@@ -223,6 +233,9 @@ export async function reject(
   id: string,
   decision: { by: string; reason?: string; block?: Scope },
 ): Promise<PresentedApproval> {
+  if (decision.block === 'domain' && (await find(db, organizationId, id)).channel === 'slack') {
+    throw new ValidationError('A Slack contact has no domain. Block the address instead')
+  }
   const approval = await settle(db, organizationId, id, { status: 'rejected', by: decision.by, reason: decision.reason })
   if (decision.block) await remember(db, approval, 'block', decision.block, decision.by)
   return finish(db, organizationId, id, 'message.rejected', decision.by, { blocked: decision.block })
@@ -241,6 +254,7 @@ async function finish(db: DB, organizationId: string, id: string, event: Webhook
     actor, action: event, agentId: approval.agentId, target: approval.recipients.join(', '), detail: { approval: id, ...detail },
   })
   await fireWebhooks(db, organizationId, event, eventData(approval))
+  await planNotice(db, organizationId, approval.agentId, 'approvals', id)
   return present(approval)
 }
 
@@ -345,7 +359,7 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
   }
 
   const lines = waiting.map(
-    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${approval.message.to.join(', ')}: ${approval.message.subject ?? ''}`,
+    (approval) => `- ${names.get(approval.agentId) ?? 'An agent'} to ${approval.message.toName ?? approval.message.to.join(', ')}: ${approval.message.subject ?? ''}`,
   )
   const first = waiting[0]
   await sendEmail(config, {
@@ -353,10 +367,10 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
     to: [organization.approverEmail],
     subject:
       waiting.length === 1
-        ? `Approve an email from ${names.get(first.agentId) ?? 'an agent'} to ${first.recipients[0]}?`
-        : `${waiting.length} agent emails are waiting for your approval`,
+        ? `Approve ${first.channel === 'slack' ? 'a Slack message' : 'an email'} from ${names.get(first.agentId) ?? 'an agent'} to ${first.message.toName ?? first.recipients[0]}?`
+        : `${waiting.length} agent messages are waiting for your approval`,
     text: [
-      waiting.length === 1 ? 'An agent wants to send this email:' : 'Agents want to send these emails:',
+      waiting.length === 1 ? 'An agent wants to send this message:' : 'Agents want to send these messages:',
       '',
       ...lines,
       '',

@@ -1,0 +1,150 @@
+import { eq } from 'drizzle-orm'
+import { agents, approvals, inboxMessages, jobs, taskMessages, tasks } from '../../db/schema.js'
+import { inOrganization } from '../../db/scope.js'
+import { approve, getApproval, reject } from '../approvals.js'
+import { AppError } from '../../utils/errors.js'
+import { generateId } from '../../utils/id.js'
+import { findApp, withApp, type SlackApp } from './apps.js'
+import { slackError } from './client.js'
+import type { DB } from '../../db/index.js'
+import type { Config } from '../../config.js'
+
+const ACTIONS = { approve: 'pigeons_approve', allow: 'pigeons_allow', reject: 'pigeons_reject' }
+/** Slack shows at most 3000 characters in a block */
+const MAX_SHOWN = 2800
+
+const OUTCOME: Record<string, string> = {
+  approved: 'Approved and sent',
+  rejected: 'Rejected. It was not sent',
+  expired: 'The time ran out. It was not sent',
+  canceled: 'Withdrawn. It was not sent',
+}
+
+// Everything an agent or a stranger wrote goes into plain text blocks, where links and mentions do nothing
+const plain = (text: string) => ({ type: 'section' as const, text: { type: 'plain_text' as const, text: text.slice(0, 3000) || ' ', emoji: false } })
+const button = (text: string, action: string, id: string, style?: 'primary' | 'danger') => ({
+  type: 'button' as const, text: { type: 'plain_text' as const, text }, action_id: action, value: id, ...(style ? { style } : {}),
+})
+
+type Kind = 'approvals' | 'email' | 'tasks'
+
+/** Plans a post, when the agent's app is set up for this kind of news. */
+export async function planNotice(db: DB, organizationId: string, agentId: string, kind: Kind, id: string): Promise<void> {
+  const app = await findApp(db, organizationId, agentId)
+  if (app?.status !== 'connected' || !app.notify?.on.includes(kind)) return
+  await db.insert(jobs).values({ id: generateId('job'), organizationId, type: 'slack.notice', payload: { organizationId, agentId, kind, id } })
+}
+
+export async function postNotice(db: DB, payload: { organizationId: string; agentId: string; kind: Kind; id: string }): Promise<void> {
+  const { organizationId, agentId, kind, id } = payload
+  const app = await findApp(db, organizationId, agentId)
+  if (app?.status !== 'connected' || !app.notify) return
+  if (kind === 'approvals') return postApproval(db, app, id)
+  const text = kind === 'email' ? await emailNews(db, organizationId, id) : await taskNews(db, organizationId, id)
+  if (!text) return
+  const { channel } = app.notify
+  await withApp(db, app, (client) => client.chat.postMessage({ channel, text: 'News from an agent', blocks: [plain(text)], unfurl_links: false, unfurl_media: false }))
+}
+
+async function emailNews(db: DB, organizationId: string, id: string): Promise<string | null> {
+  const [message] = await db.select().from(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, id))).limit(1)
+  if (!message) return null
+  const unsure = message.trust === 'unverified' ? ' (sender not verified)' : ''
+  return `New email from ${message.from}${unsure}\n${message.subject ?? '(no subject)'}`
+}
+
+async function taskNews(db: DB, organizationId: string, id: string): Promise<string | null> {
+  const [message] = await db.select().from(taskMessages).where(inOrganization(taskMessages, organizationId, eq(taskMessages.id, id))).limit(1)
+  if (!message) return null
+  const [task] = await db.select().from(tasks).where(inOrganization(tasks, organizationId, eq(tasks.id, message.taskId))).limit(1)
+  const everyone = await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId))
+  const handle = (agentId?: string) => everyone.find((agent) => agent.id === agentId)?.handle ?? 'deleted agent'
+  const other = message.agentId === task?.fromAgentId ? task?.toAgentId : task?.fromAgentId
+  const text = message.text ?? (message.data ? JSON.stringify(message.data) : '')
+  const state = message.state && message.state !== 'submitted' ? ` (${message.state.replace('_', ' ')})` : ''
+  return `${handle(message.agentId)} to ${handle(other)}${state}\n${text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text}`
+}
+
+/** Asks for a decision, or shows in the same message what became of it. */
+async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
+  const { organizationId } = app
+  const approval = await getApproval(db, organizationId, id)
+  const { message } = approval
+  const to = message.toName ?? message.to.join(', ')
+  const [agent] = await db.select({ handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, eq(agents.id, approval.agentId))).limit(1)
+  const title = `${agent?.handle ?? 'An agent'} wants to write to ${to}${message.cc?.length ? `, with a copy to ${message.cc.join(', ')}` : ''}`
+  const text = message.text ?? ''
+  const blocks: any[] = [plain(message.subject ? `${title}\nSubject: ${message.subject}` : title)]
+
+  if (approval.status !== 'pending') {
+    if (!approval.slackNotice) return
+    const { channel, ts } = approval.slackNotice
+    blocks.push(plain(OUTCOME[approval.status]))
+    await withApp(db, app, (client) => client.chat.update({ channel, ts, text: OUTCOME[approval.status], blocks }))
+    return
+  }
+  // A job that runs twice does not ask twice
+  if (approval.slackNotice) return
+
+  if (approval.reason) blocks.push(plain(`The agent says: ${approval.reason}`))
+  if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
+  // Nobody approves here what they cannot read here
+  const readable = !message.html && text.length <= MAX_SHOWN
+  blocks.push(plain(readable ? text : `${text.slice(0, MAX_SHOWN)}${text.length > MAX_SHOWN ? '...' : ''}`))
+  if (!readable) {
+    blocks.push(plain(`${message.html ? 'People will see an HTML version that Slack cannot show.' : 'The message is longer than this.'} Read and approve it with: pigeons approvals show ${id}`))
+  }
+  blocks.push({
+    type: 'actions',
+    elements: [
+      ...(readable
+        ? [button('Approve and send', ACTIONS.approve, id, 'primary'), button('Approve and always allow', ACTIONS.allow, id)]
+        : []),
+      button('Reject', ACTIONS.reject, id, 'danger'),
+    ],
+  })
+  const posted = await withApp(db, app, (client) =>
+    client.chat.postMessage({ channel: app.notify!.channel, text: 'An agent needs your approval', blocks, unfurl_links: false, unfurl_media: false }),
+  )
+  if (posted.ts && posted.channel) {
+    await db.update(approvals).set({ slackNotice: { channel: posted.channel, ts: posted.ts } }).where(inOrganization(approvals, organizationId, eq(approvals.id, id)))
+  }
+}
+
+interface Interaction {
+  type?: string
+  api_app_id?: string
+  user?: { id?: string }
+  channel?: { id?: string }
+  actions?: Array<{ action_id?: string; value?: string }>
+}
+
+/** Someone pressed a button. It only counts when Slack says it was one of the approvers. */
+export async function handleInteraction(db: DB, config: Config, app: SlackApp, payload: Interaction): Promise<void> {
+  const action = payload.actions?.[0]
+  const userId = payload.user?.id
+  const id = action?.value
+  if (app.status !== 'connected' || payload.type !== 'block_actions' || !action || !userId || !id) return
+  if (!Object.values(ACTIONS).includes(action.action_id ?? '')) return
+
+  const tell = (text: string) =>
+    payload.channel?.id
+      ? withApp(db, app, (client) => client.chat.postEphemeral({ channel: payload.channel!.id!, user: userId, text })).catch((err) => {
+          if (!slackError(err)) throw err
+        })
+      : undefined
+  if (!app.approvers?.some((approver) => approver.id === userId)) {
+    await tell('You are not one of the approvers of this agent, so nothing was changed.')
+    return
+  }
+  try {
+    // The approval has to be this agent's own
+    await getApproval(db, app.organizationId, id, { agentId: app.agentId })
+    const by = `slack:${userId}`
+    if (action.action_id === ACTIONS.reject) await reject(db, app.organizationId, id, { by })
+    else await approve(db, config, app.organizationId, id, { by, allow: action.action_id === ACTIONS.allow ? 'address' : undefined })
+  } catch (err) {
+    if (!(err instanceof AppError)) console.error('Approval in Slack failed:', err)
+    await tell(err instanceof AppError ? err.message : 'It could not be sent. Nothing went out, so you can try again.')
+  }
+}

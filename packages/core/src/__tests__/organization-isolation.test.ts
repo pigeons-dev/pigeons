@@ -72,6 +72,14 @@ async function fill() {
   await make('/agents', { handle: 'billing' })
   ids.task = (await make('/agents/atlas/tasks', { to: 'billing', text: 'Secret work' })).id
 
+  await server.db.insert(schema.slackApps).values({
+    id: generateId('slackApp'), organizationId: owner, agentId: ids.agent, status: 'connected', mode: 'http', appId: 'A1', teamId: 'T1',
+  })
+  ids.slackMessage = generateId('slackMessage')
+  await server.db.insert(schema.slackMessages).values({
+    id: ids.slackMessage, organizationId: owner, agentId: ids.agent, direction: 'inbound', channel: 'D1', channelType: 'direct', text: 'Secret', status: 'new',
+  })
+
   const [thread] = await server.db.select().from(schema.threads)
   ids.thread = thread.id
   ids.delivery = generateId('webhookDelivery')
@@ -124,6 +132,9 @@ const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
 /** Bodies that would succeed on one's own data, so only the organization can be the reason for a refusal. */
 function bodyFor(method: string, path: string): unknown {
   if (method === 'GET' || method === 'DELETE') return undefined
+  if (path.endsWith('/slack')) return { configToken: 'xoxe.xoxp-config' }
+  if (path.endsWith('/slack/tokens')) return { botToken: 'xoxb-1' }
+  if (path.endsWith('/slack/messages')) return { to: 'C0TEAM00', text: 'T' }
   if (path.endsWith('/tasks')) return { to: 'atlas', text: 'T' }
   if (path.endsWith('/tasks/:taskId/messages')) return { text: 'T' }
   if (path.endsWith('/messages')) return { to: 'z@beta.example', subject: 'S', text: 'T' }
@@ -152,6 +163,7 @@ describe('another organization', () => {
           .replace(':messageId', ids.message)
           .replace(':threadId', ids.thread)
           .replace(':taskId', ids.task)
+          .replace(':slackMessageId', ids.slackMessage)
           .replace(':ruleId', ids.rule)
           .replace(':deliveryId', ids.delivery)
         expect(url).not.toContain(':')
