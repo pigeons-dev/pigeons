@@ -36,6 +36,16 @@ const OUTSIDE = ['webhook.deliver', 'a2a.sync', 'slack.receive', 'slack.notice']
 const MAX_OUTSIDE = 40
 const MAX_OUTSIDE_PER_ORGANIZATION = 8
 
+/**
+ * Jobs that write to a whole list of people, and take as long as the list is. They run beside the rest as well, one
+ * at a time for each organization, so that a single email never waits for a campaign to finish.
+ */
+const BULK = ['send_campaign', 'process_sequence_step']
+const MAX_BULK = 4
+
+/** Jobs of one organization that are run before the next organization has its turn */
+const TURN = 10
+
 type Job = typeof jobs.$inferSelect
 
 /**
@@ -53,26 +63,32 @@ export function createWorker(db: DB, config: Config) {
   let running = false
   const timers = new Set<ReturnType<typeof setTimeout>>()
 
-  /** Jobs that are due, oldest first. A suspended organization's jobs wait until it is active again. */
-  const due = (lane: SQL | undefined, limit: number, busy: string[] = []) =>
-    db
-      .select()
-      .from(jobs)
-      // cross-organization: one worker runs every organization's jobs
-      .where(
-        and(
-          eq(jobs.status, 'pending'),
-          lte(jobs.runAt, new Date().toISOString()),
-          lane,
-          busy.length > 0 ? notInArray(jobs.organizationId, busy) : undefined,
-          notInArray(
-            jobs.organizationId,
-            db.select({ id: organizations.id }).from(organizations).where(eq(organizations.status, 'suspended')),
-          ),
-        ),
-      )
-      .orderBy(asc(jobs.runAt))
-      .limit(limit)
+  /** What is due in a lane. A suspended organization's jobs wait until it is active again. */
+  const dueIn = (lane: SQL | undefined, busy: string[] = []) =>
+    and(
+      eq(jobs.status, 'pending'),
+      lte(jobs.runAt, new Date().toISOString()),
+      lane,
+      busy.length > 0 ? notInArray(jobs.organizationId, busy) : undefined,
+      notInArray(
+        jobs.organizationId,
+        db.select({ id: organizations.id }).from(organizations).where(eq(organizations.status, 'suspended')),
+      ),
+    )
+
+  /**
+   * Jobs that are due, a few of each organization, oldest first. Taking simply the oldest would let one organization
+   * with thousands of them keep everybody else's waiting.
+   */
+  async function due(lane: SQL | undefined, each: number, busy: string[] = []): Promise<Job[]> {
+    // cross-organization: one worker runs every organization's jobs
+    const waiting = await db.selectDistinct({ id: jobs.organizationId }).from(jobs).where(dueIn(lane, busy)).limit(200)
+    const found: Job[] = []
+    for (const { id } of waiting) {
+      found.push(...(await db.select().from(jobs).where(inOrganization(jobs, id, dueIn(lane))).orderBy(asc(jobs.runAt)).limit(each)))
+    }
+    return found.sort((a, b) => (a.runAt < b.runAt ? -1 : a.runAt > b.runAt ? 1 : 0))
+  }
 
   const mark = (job: Job, values: Partial<Job>) =>
     db.update(jobs).set(values).where(inOrganization(jobs, job.organizationId, eq(jobs.id, job.id)))
@@ -115,30 +131,33 @@ export function createWorker(db: DB, config: Config) {
   }
 
   async function ownJobs() {
-    for (const job of await due(notInArray(jobs.type, OUTSIDE), 10)) await run(job)
+    for (const job of await due(notInArray(jobs.type, [...OUTSIDE, ...BULK]), TURN)) await run(job)
   }
 
-  const calling = new Map<string, number>()
-  let calls = 0
-  async function outsideJobs() {
-    if (calls >= MAX_OUTSIDE) return
-    const busy = [...calling].filter(([, count]) => count >= MAX_OUTSIDE_PER_ORGANIZATION).map(([id]) => id)
-    for (const job of await due(inArray(jobs.type, OUTSIDE), 200, busy)) {
-      const mine = calling.get(job.organizationId) ?? 0
-      if (calls >= MAX_OUTSIDE) return
-      if (mine >= MAX_OUTSIDE_PER_ORGANIZATION) continue
-      calls++
-      calling.set(job.organizationId, mine + 1)
-      // Marked before the next round reads the list, so no job is started twice
-      await mark(job, { status: 'running' })
-      void run(job)
-        .catch((err) => logError('Worker error', err))
-        .finally(() => {
-          calls--
-          const left = (calling.get(job.organizationId) ?? 1) - 1
-          if (left > 0) calling.set(job.organizationId, left)
-          else calling.delete(job.organizationId)
-        })
+  /** A lane whose jobs run beside each other, up to `max` at once and `each` for one organization. */
+  function beside(types: string[], max: number, each: number) {
+    const running = new Map<string, number>()
+    let total = 0
+    return async function round() {
+      if (total >= max) return
+      const busy = [...running].filter(([, count]) => count >= each).map(([id]) => id)
+      for (const job of await due(inArray(jobs.type, types), each, busy)) {
+        const mine = running.get(job.organizationId) ?? 0
+        if (total >= max) return
+        if (mine >= each) continue
+        total++
+        running.set(job.organizationId, mine + 1)
+        // Marked before the next round reads the list, so no job is started twice
+        await mark(job, { status: 'running' })
+        void run(job)
+          .catch((err) => logError('Worker error', err))
+          .finally(() => {
+            total--
+            const left = (running.get(job.organizationId) ?? 1) - 1
+            if (left > 0) running.set(job.organizationId, left)
+            else running.delete(job.organizationId)
+          })
+      }
     }
   }
 
@@ -146,7 +165,8 @@ export function createWorker(db: DB, config: Config) {
     start() {
       running = true
       repeat(ownJobs)
-      repeat(outsideJobs)
+      repeat(beside(OUTSIDE, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
+      repeat(beside(BULK, MAX_BULK, 1))
     },
     stop() {
       running = false
