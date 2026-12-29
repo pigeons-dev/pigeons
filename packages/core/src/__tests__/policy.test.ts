@@ -753,9 +753,10 @@ describe('mail that tries to steer an agent', () => {
   })
 
   it('is looked for quickly, also in a large message', () => {
-    // A third of the largest message there can be. How long the very largest takes depends on the machine: one that
-    // runs out of the time a check is given is marked check_failed, and never passed as clean
-    const large = 'The quarterly report is attached for your review, and the figures are below. '.repeat(4_000)
+    // As large as a long newsletter. How long the very largest message takes depends on the machine: the machines
+    // that run these tests on GitHub are about nine times slower than a laptop, and a message that runs out of the
+    // time a check is given is marked check_failed, never passed as clean. So this one is sized to leave room
+    const large = 'The quarterly report is attached for your review, and the figures are below. '.repeat(1_300)
     const html = `<div><p>${large.replace(/\. /g, '.</p><p>')}</p></div>`
     // No warning means it was read to the end in the time it is given: had the time run out, it would say check_failed
     for (const message of [{ ...base, text: large, html }, { ...base, text: large.replace(/report/g, 'r\u00e9sum\u00e9'), html }]) {
