@@ -21,6 +21,7 @@ import { processInboundEmail } from '../services/inbound.js'
 import { ensureApiKey } from '../services/api-key-service.js'
 import { deliverWebhook, signStandardWebhook } from '../services/webhook-service.js'
 import { formatSender } from '../utils/address.js'
+import { sendEmail } from '../services/email-sender.js'
 import { generateId } from '../utils/id.js'
 
 // What someone who means harm would try. Each of these worked once, or was close to it.
@@ -514,10 +515,32 @@ describe('the name of a sender', () => {
   it('cannot add a second address to From', () => {
     expect(formatSender('News', 'news@example.com')).toBe('"News" <news@example.com>')
     expect(formatSender('Acme, Inc.', 'news@example.com')).toBe('"Acme, Inc." <news@example.com>')
-    expect(formatSender('Boss <boss@other.example>, x', 'news@example.com')).toBe('"Boss boss@other.example, x" <news@example.com>')
-    expect(formatSender('a"\\b\r\nBcc: x@y.example', 'news@example.com')).toBe('"ab Bcc: x@y.example" <news@example.com>')
+    expect(formatSender('Boss <boss@other.example>, x', 'news@example.com')).toBe('"Boss boss at other.example, x" <news@example.com>')
+    expect(formatSender('a"\\b\r\nBcc: x@y.example', 'news@example.com')).toBe('"ab Bcc: x at y.example" <news@example.com>')
     expect(formatSender('Zoë', 'news@example.com')).toBe(`=?UTF-8?B?${Buffer.from('Zoë').toString('base64')}?= <news@example.com>`)
     expect(formatSender('', 'news@example.com')).toBe('news@example.com')
+  })
+
+  // SES sends such a name as it is, and many mail programs show the name alone
+  it('cannot read as the address of somebody else', () => {
+    expect(formatSender('boss@other.example', 'news@example.com')).toBe('"boss at other.example" <news@example.com>')
+    expect(formatSender('Help (boss\uff20other.example)', 'news@example.com')).toBe('"Help (boss at other.example)" <news@example.com>')
+    expect(formatSender('News@Example.com', 'news@example.com')).toBe('"News@Example.com" <news@example.com>')
+    expect(formatSender('Sales @ Acme', 'news@example.com')).toBe('"Sales @ Acme" <news@example.com>')
+  })
+})
+
+describe('a header an API call adds to an email', () => {
+  it('cannot name another sender', async () => {
+    ses.sent.length = 0
+    await sendEmail(config, {
+      from: 'news@example.com',
+      to: ['a@other.example'],
+      subject: 'S',
+      text: 'T',
+      headers: { 'X-Campaign': 'spring', Sender: 'boss@other.example', 'resent-from': 'boss@other.example', 'Resent-Sender ': 'boss@other.example', FROM: 'boss@other.example', 'Return-Path': 'boss@other.example' },
+    })
+    expect(ses.sent[0].Headers).toEqual([{ Name: 'X-Campaign', Value: 'spring' }])
   })
 })
 

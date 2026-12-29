@@ -30,7 +30,13 @@ const BLOCKED_HEADERS = new Set([
   'x-ses-source-arn',
   'x-ses-from-arn',
   'feedback-id',
+  // SES sends these as they are. It checks Sender only against everything verified in the AWS account, which on a
+  // server with several organizations includes the domains of the others
+  'sender',
 ])
+
+/** Resent-From and its kin name a sender as well, and no API call has a reason to set them. */
+const blocked = (name: string) => BLOCKED_HEADERS.has(name.toLowerCase()) || name.toLowerCase().startsWith('resent-')
 
 interface SendParams {
   from: string
@@ -73,7 +79,7 @@ export async function sendEmail(
 
   const emailHeaders = params.headers
     ? Object.entries(params.headers)
-        .filter(([name]) => !BLOCKED_HEADERS.has(name.toLowerCase()))
+        .filter(([name]) => !blocked(name.trim()))
         .filter(([name, value]) => !/[\r\n]/.test(name) && !/[\r\n]/.test(value))
         .map(([Name, Value]) => ({ Name, Value }))
     : undefined
