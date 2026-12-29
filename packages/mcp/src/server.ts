@@ -962,7 +962,13 @@ export function createPigeonsMcpServer(options: PigeonsMcpOptions): McpServer {
       templateData: z.record(z.string(), z.unknown()).optional().describe('Template variables'),
       fromEmail: z.string().optional().describe('From email address'),
       fromName: z.string().optional().describe('From display name'),
-      audienceFilter: z.record(z.string(), z.unknown()).optional().describe('JSON filter for audience targeting'),
+      audienceFilter: z
+        .object({
+          tags: z.object({ contains: z.string().optional(), containsAny: z.array(z.string()).optional(), containsAll: z.array(z.string()).optional() }).optional(),
+          properties: z.record(z.string(), z.unknown()).optional(),
+        })
+        .optional()
+        .describe('Who gets it, such as {"tags": {"contains": "vip"}} or {"properties": {"plan": "pro"}}. Without a filter it goes to EVERY contact'),
     },
     async (params) => {
       const result = await api('/campaigns', { body: params })

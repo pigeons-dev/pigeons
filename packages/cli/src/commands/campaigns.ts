@@ -65,7 +65,7 @@ campaignsCommand
   .option('--template <id>', 'Template ID')
   .option('--from-email <email>', 'From email address')
   .option('--from-name <name>', 'From name')
-  .option('--filter <json>', 'Audience filter JSON')
+  .option('--filter <json>', 'Who gets it, such as {"tags":{"contains":"vip"}}. Without it, every contact')
   .action(async (opts) => {
     const config = resolveConfig()
     const client = createClient(config)

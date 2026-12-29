@@ -318,7 +318,7 @@ const CHANGES: Array<[tool: string, args: Record<string, unknown>, request: stri
   ['create_contact', { email: 'a@b.example', firstName: 'Ana', lastName: 'Silva', properties: { plan: 'pro' }, tags: ['vip'] }, 'POST /v1/contacts', NOTHING_IN],
   ['update_contact', { contactId: 'a+b@b.example', firstName: 'Ana', tags: ['vip'] }, 'PATCH /v1/contacts/a%2Bb%40b.example', { firstName: 'Ana', tags: ['vip'] }],
   ['add_suppression', { address: 'a@b.example', note: 'Asked' }, 'POST /v1/suppressions', NOTHING_IN],
-  ['create_campaign', { name: 'News', subject: 'S', templateId: 'tpl_1', templateData: { a: 1 }, fromEmail: 'x@example.com', fromName: 'X', audienceFilter: { tags: ['vip'] } }, 'POST /v1/campaigns', NOTHING_IN],
+  ['create_campaign', { name: 'News', subject: 'S', templateId: 'tpl_1', templateData: { a: 1 }, fromEmail: 'x@example.com', fromName: 'X', audienceFilter: { tags: { contains: 'vip' } } }, 'POST /v1/campaigns', NOTHING_IN],
   ['send_campaign', { campaignId: 'cmp_1' }, 'POST /v1/campaigns/cmp_1/send', {}],
   ['send_campaign', { campaignId: 'cmp_1', scheduledAt: '2099-01-05T09:30:00Z' }, 'POST /v1/campaigns/cmp_1/send', { scheduledAt: '2099-01-05T09:30:00Z' }],
   ['cancel_campaign', { campaignId: 'cmp_1' }, 'POST /v1/campaigns/cmp_1/cancel', {}],

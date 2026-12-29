@@ -9,7 +9,7 @@ import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { requireOwnDomain, resolveSender } from '../services/domain-policy.js'
 import { fireWebhooks } from '../services/webhook-service.js'
-import { matchAudienceFilter } from '../services/audience-filter.js'
+import { audienceFilterSchema, matchAudienceFilter } from '../services/audience-filter.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -21,7 +21,7 @@ const createCampaignSchema = z.object({
   templateData: z.record(z.string(), z.unknown()).optional(),
   fromName: z.string().optional(),
   fromEmail: z.string().email().optional(),
-  audienceFilter: z.record(z.string(), z.unknown()).optional(),
+  audienceFilter: audienceFilterSchema.optional(),
   scheduledAt: z.string().datetime().optional(),
 })
 
@@ -33,7 +33,7 @@ const updateCampaignSchema = z.object({
   templateData: z.record(z.string(), z.unknown()).optional(),
   fromName: z.string().optional(),
   fromEmail: z.string().email().optional(),
-  audienceFilter: z.record(z.string(), z.unknown()).optional(),
+  audienceFilter: audienceFilterSchema.optional(),
   scheduledAt: z.string().datetime().optional(),
 })
 

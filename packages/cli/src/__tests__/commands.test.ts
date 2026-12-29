@@ -201,7 +201,7 @@ const COMMANDS: Array<[string, string[]]> = [
   ['a2a new-key atlas partner', ['POST /v1/agents/atlas/a2a/contacts/partner/key {}', 'GET /v1/agents/atlas/a2a']],
   ['inboxes create --name Support --email s@example.com --webhook-url https://x.example/h', ['POST /v1/inboxes {"name":"Support","emailAddress":"s@example.com","webhookUrl":"https://x.example/h"}']],
   ['inboxes messages-send inb_1 --to a@example.com --subject S --text T --in-reply-to imsg_1', ['POST /v1/inboxes/inb_1/messages {"to":"a@example.com","subject":"S","text":"T","inReplyTo":"imsg_1"}']],
-  ['campaigns create --name News --subject S --template tpl_1 --filter {"tags":["vip"]}', ['POST /v1/campaigns {"name":"News","subject":"S","templateId":"tpl_1","audienceFilter":{"tags":["vip"]}}']],
+  ['campaigns create --name News --subject S --template tpl_1 --filter {"tags":{"contains":"vip"}}', ['POST /v1/campaigns {"name":"News","subject":"S","templateId":"tpl_1","audienceFilter":{"tags":{"contains":"vip"}}}']],
   ['campaigns create --name News --filter {broken', []],
   ['sequences create --name Welcome --trigger {"event":"contact.created"}', ['POST /v1/sequences {"name":"Welcome","trigger":{"event":"contact.created"}}']],
   ['topics get top_1', ['GET /v1/topics/top_1']],

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchAudienceFilter } from '../services/audience-filter.js'
+import { audienceFilterSchema, matchAudienceFilter } from '../services/audience-filter.js'
 
 function contact(overrides: Partial<Parameters<typeof matchAudienceFilter>[0]> = {}) {
   return {
@@ -13,10 +13,6 @@ function contact(overrides: Partial<Parameters<typeof matchAudienceFilter>[0]> =
 }
 
 describe('matchAudienceFilter', () => {
-  it('matches when filter is empty', () => {
-    expect(matchAudienceFilter(contact(), {})).toBe(true)
-  })
-
   describe('tags.contains', () => {
     it('matches when tag is present', () => {
       expect(matchAudienceFilter(contact({ tags: ['dev', 'trial'] }), { tags: { contains: 'dev' } })).toBe(true)
@@ -160,5 +156,13 @@ describe('matchAudienceFilter', () => {
         { tags: { contains: 'a', containsAll: ['b', 'c'] } },
       )).toBe(false)
     })
+  })
+})
+
+describe('a filter that is not understood', () => {
+  const anyone = { tags: ['vip'], properties: { plan: 'pro' }, unsubscribed: false, bounced: false, complained: false }
+  it.each([[{ tags: ['vip'] }], [{ tags: 'vip' }], [{ tags: { contain: 'vip' } }], [{ tags: {} }], [{ tags: { containsAny: [] } }], [{ tag: 'vip' }], [{ properties: {} }], [{ or: [{ tags: { contains: 'vip' } }] }], [{}]])('is refused, and never means everyone: %j', (filter) => {
+    expect(audienceFilterSchema.safeParse(filter).success).toBe(false)
+    expect(matchAudienceFilter(anyone, filter)).toBe(false)
   })
 })
