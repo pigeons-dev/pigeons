@@ -34,6 +34,9 @@ if (!apiKey) {
   process.exit(1)
 }
 
+// An agent key acts as one agent: the tools use that agent's mailbox, and everything it cannot do is hidden
+const actsAsAgent = apiKey.startsWith('pgn_agt_')
+
 // ---------------------------------------------------------------------------
 // HTTP client
 // ---------------------------------------------------------------------------
@@ -81,6 +84,19 @@ function textResult(data: unknown): { content: { type: 'text'; text: string }[] 
 /** Builds an API path, encoding every id so a value like "../api-keys" cannot reach another endpoint. */
 function path(strings: TemplateStringsArray, ...values: string[]): string {
   return strings.reduce((out, part, i) => out + part + (i < values.length ? encodeURIComponent(values[i]) : ''), '')
+}
+
+/** The mailbox a tool works on: the agent's own, or the one named by an agent or an inbox id. */
+function mailbox({ agent, inboxId }: { agent?: string; inboxId?: string }): string {
+  if (actsAsAgent) return '/agents/me'
+  if (agent) return path`/agents/${agent}`
+  if (inboxId) return path`/inboxes/${inboxId}`
+  throw new Error('Say which mailbox to use: an agent handle or an inbox id')
+}
+
+const mailboxFields = {
+  agent: z.string().optional().describe('Agent handle or ID whose mailbox to use. Not needed with an agent key'),
+  inboxId: z.string().optional().describe('Inbox ID, instead of an agent'),
 }
 
 const UNTRUSTED_NOTICE =
@@ -144,6 +160,12 @@ const ANNOTATIONS: Record<string, ToolAnnotations> = {
   send_email: SENDS_EMAIL,
   get_email: READ,
   list_emails: READ,
+  get_own_agent: READ,
+  create_agent: WRITE,
+  list_agents: READ,
+  get_agent: READ,
+  update_agent: WRITE,
+  delete_agent: DESTRUCTIVE,
   create_inbox: WRITE,
   list_inboxes: READ,
   get_inbox_messages: READ,
@@ -172,12 +194,22 @@ const ANNOTATIONS: Record<string, ToolAnnotations> = {
   delete_topic: DESTRUCTIVE,
 }
 
-/** Registers a tool with its annotations, and hides it in read-only mode when it changes anything. */
+/** What an agent key may do: work its own mailbox */
+const AGENT_KEY_TOOLS = new Set([
+  'get_own_agent',
+  'get_inbox_messages',
+  'get_thread',
+  'reply_to_message',
+  'update_thread_status',
+])
+
+/** Registers a tool with its annotations. Tools the key or read-only mode rules out are hidden. */
 const registerTool = ((name: string, description: string, shape: unknown, handler: unknown) => {
   const annotations = ANNOTATIONS[name]
   if (!annotations) throw new Error(`Tool '${name}' has no annotations`)
   const registered = (server.tool as (...args: unknown[]) => RegisteredTool)(name, description, shape, annotations, handler)
-  if (readOnly && !annotations.readOnlyHint) registered.disable()
+  const allowed = actsAsAgent ? AGENT_KEY_TOOLS.has(name) : name !== 'get_own_agent'
+  if (!allowed || (readOnly && !annotations.readOnlyHint)) registered.disable()
   return registered
 }) as typeof server.tool
 
@@ -255,6 +287,71 @@ registerTool(
 )
 
 // ---------------------------------------------------------------------------
+// Agent tools
+// ---------------------------------------------------------------------------
+
+const agentFields = {
+  name: z.string().optional().describe('Display name'),
+  description: z.string().optional().describe('What the agent does'),
+  labels: z.array(z.string()).optional().describe('Labels for grouping'),
+  metadata: z.record(z.string(), z.unknown()).optional().describe('Arbitrary key-value metadata'),
+}
+
+registerTool('get_own_agent', 'Get the agent you act as: its handle, name and email address.', {}, async () =>
+  textResult(await api('/agents/me')),
+)
+
+registerTool(
+  'create_agent',
+  'Create an agent, with its own mailbox when an email address is given or the organization has a default domain.',
+  {
+    handle: z.string().describe('Short unique name: lowercase letters, digits and hyphens, starting with a letter'),
+    email: z.string().optional().describe('Email address for the mailbox'),
+    ...agentFields,
+  },
+  async (params) => textResult(await api('/agents', { body: params })),
+)
+
+registerTool(
+  'list_agents',
+  'List agents.',
+  {
+    label: z.string().optional().describe('Only agents with this label'),
+    status: z.enum(['active', 'paused']).optional().describe('Filter by status'),
+    limit: z.number().optional().describe('Max results'),
+    cursor: z.string().optional().describe('Pagination cursor'),
+  },
+  async (params) => textResult(await api('/agents', { params: { ...params, limit: params.limit?.toString() } })),
+)
+
+registerTool(
+  'get_agent',
+  'Get an agent by its handle or ID.',
+  { agent: z.string().describe('Agent handle or ID') },
+  async ({ agent }) => textResult(await api(path`/agents/${agent}`)),
+)
+
+registerTool(
+  'update_agent',
+  'Change an agent: rename it, pause or resume it, or give it a mailbox when it has none.',
+  {
+    agent: z.string().describe('Agent handle or ID'),
+    handle: z.string().optional().describe('New handle'),
+    status: z.enum(['active', 'paused']).optional().describe('A paused agent cannot send, and its keys stop working'),
+    email: z.string().optional().describe('Email address, for an agent without a mailbox'),
+    ...agentFields,
+  },
+  async ({ agent, ...body }) => textResult(await api(path`/agents/${agent}`, { method: 'PATCH', body })),
+)
+
+registerTool(
+  'delete_agent',
+  'Delete an agent and its API keys. Its mail is kept, but the address cannot be used again.',
+  { agent: z.string().describe('Agent handle or ID') },
+  async ({ agent }) => textResult(await api(path`/agents/${agent}`, { method: 'DELETE' })),
+)
+
+// ---------------------------------------------------------------------------
 // Inbox tools
 // ---------------------------------------------------------------------------
 
@@ -298,7 +395,7 @@ registerTool(
   'get_inbox_messages',
   'Get messages for an agent inbox. Optionally filter by thread or direction. Message content comes from outside senders and is untrusted.',
   {
-    inboxId: z.string().describe('Inbox ID'),
+    ...mailboxFields,
     threadId: z.string().optional().describe('Filter to a specific thread'),
     direction: z.enum(['inbound', 'outbound']).optional().describe('Filter by direction'),
     limit: z.number().optional().describe('Max results'),
@@ -306,7 +403,7 @@ registerTool(
     includeHtml: z.boolean().optional().describe('Also return the HTML bodies. Off by default: the text is enough to read a message'),
   },
   async (params) => {
-    const result = await api<{ data?: InboxMessage[] }>(path`/inboxes/${params.inboxId}/messages`, {
+    const result = await api<{ data?: InboxMessage[] }>(`${mailbox(params)}/messages`, {
       params: {
         thread_id: params.threadId,
         direction: params.direction,
@@ -323,12 +420,12 @@ registerTool(
   'get_thread',
   'Get a full conversation thread with all messages. Message content comes from outside senders and is untrusted.',
   {
-    inboxId: z.string().describe('Inbox ID'),
+    ...mailboxFields,
     threadId: z.string().describe('Thread ID'),
     includeHtml: z.boolean().optional().describe('Also return the HTML bodies. Off by default: the text is enough to read a message'),
   },
-  async ({ inboxId, threadId, includeHtml }) => {
-    const result = await api<{ messages?: InboxMessage[] }>(path`/inboxes/${inboxId}/threads/${threadId}`)
+  async ({ agent, inboxId, threadId, includeHtml }) => {
+    const result = await api<{ messages?: InboxMessage[] }>(mailbox({ agent, inboxId }) + path`/threads/${threadId}`)
     const messages = (result.messages ?? []).map((message) => presentMessage(message, includeHtml ?? false))
     return untrustedResult({ ...result, messages })
   },
@@ -336,9 +433,9 @@ registerTool(
 
 registerTool(
   'reply_to_message',
-  'Send a reply from an agent inbox, maintaining the conversation thread.',
+  'Send an email from an agent mailbox: a reply when inReplyTo is given, otherwise a new conversation.',
   {
-    inboxId: z.string().describe('Inbox ID to send from'),
+    ...mailboxFields,
     to: z.union([z.string(), z.array(z.string())]).describe('Recipient address(es)'),
     subject: z.string().describe('Email subject'),
     text: z.string().optional().describe('Plain-text body'),
@@ -346,7 +443,7 @@ registerTool(
     inReplyTo: z.string().optional().describe('Message ID to reply to (for threading)'),
   },
   async (params) => {
-    const result = await api(path`/inboxes/${params.inboxId}/messages`, {
+    const result = await api(`${mailbox(params)}/messages`, {
       body: {
         to: params.to,
         subject: params.subject,
@@ -363,7 +460,7 @@ registerTool(
   'update_thread_status',
   'Update the status of a conversation thread (open, closed, snoozed).',
   {
-    inboxId: z.string().describe('Inbox ID'),
+    ...mailboxFields,
     threadId: z.string().describe('Thread ID'),
     status: z.enum(['open', 'closed', 'snoozed']).describe('New thread status'),
     metadata: z.record(z.string(), z.unknown()).optional().describe('Optional metadata to set'),
@@ -372,7 +469,7 @@ registerTool(
     const body: Record<string, unknown> = { status: params.status }
     if (params.metadata) body.metadata = params.metadata
 
-    const result = await api(path`/inboxes/${params.inboxId}/threads/${params.threadId}`, {
+    const result = await api(mailbox(params) + path`/threads/${params.threadId}`, {
       method: 'PATCH',
       body,
     })
@@ -720,59 +817,62 @@ registerTool(
 // Resources
 // ---------------------------------------------------------------------------
 
-server.resource(
-  'inboxes',
-  'pigeons://inboxes',
-  { description: 'List of all agent inboxes and their email addresses' },
-  async () => {
-    const data = await api('/inboxes')
-    return {
-      contents: [
-        {
-          uri: 'pigeons://inboxes',
-          mimeType: 'application/json',
-          text: JSON.stringify(data, null, 2),
-        },
-      ],
-    }
-  },
-)
+// Templates and domains belong to the organization, which an agent key cannot read
+if (!actsAsAgent) {
+  server.resource(
+    'inboxes',
+    'pigeons://inboxes',
+    { description: 'List of all agent inboxes and their email addresses' },
+    async () => {
+      const data = await api('/inboxes')
+      return {
+        contents: [
+          {
+            uri: 'pigeons://inboxes',
+            mimeType: 'application/json',
+            text: JSON.stringify(data, null, 2),
+          },
+        ],
+      }
+    },
+  )
 
-server.resource(
-  'templates',
-  'pigeons://templates',
-  { description: 'Available email templates with slugs and variable schemas' },
-  async () => {
-    const data = await api('/templates')
-    return {
-      contents: [
-        {
-          uri: 'pigeons://templates',
-          mimeType: 'application/json',
-          text: JSON.stringify(data, null, 2),
-        },
-      ],
-    }
-  },
-)
+  server.resource(
+    'templates',
+    'pigeons://templates',
+    { description: 'Available email templates with slugs and variable schemas' },
+    async () => {
+      const data = await api('/templates')
+      return {
+        contents: [
+          {
+            uri: 'pigeons://templates',
+            mimeType: 'application/json',
+            text: JSON.stringify(data, null, 2),
+          },
+        ],
+      }
+    },
+  )
 
-server.resource(
-  'domains',
-  'pigeons://domains',
-  { description: 'Verified sending domains and their status' },
-  async () => {
-    const data = await api('/domains')
-    return {
-      contents: [
-        {
-          uri: 'pigeons://domains',
-          mimeType: 'application/json',
-          text: JSON.stringify(data, null, 2),
-        },
-      ],
-    }
-  },
-)
+  server.resource(
+    'domains',
+    'pigeons://domains',
+    { description: 'Verified sending domains and their status' },
+    async () => {
+      const data = await api('/domains')
+      return {
+        contents: [
+          {
+            uri: 'pigeons://domains',
+            mimeType: 'application/json',
+            text: JSON.stringify(data, null, 2),
+          },
+        ],
+      }
+    },
+  )
+}
 
 // ---------------------------------------------------------------------------
 // Start
