@@ -3,18 +3,52 @@ import { eq } from 'drizzle-orm'
 import { agents, apiKeys, inboxes, organizations } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { hashApiKey, sameSecret } from '../utils/crypto.js'
-import { AuthError, ForbiddenError } from '../utils/errors.js'
+import { AppError, AuthError, ForbiddenError } from '../utils/errors.js'
 import { grants, scopedInboxIds, type ScopeResource } from '../utils/scopes.js'
 import { isPlatformRequest, requireAdmin, type ApiKeyRow } from './context.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
+/** Requests with a wrong key that one address may make in a minute before it is told to wait */
+const MAX_FAILED = 30
+const MINUTE = 60_000
+/** How long a key that worked is remembered, so that its owner is not held up by someone else's wrong keys */
+const REMEMBERED_MS = 24 * 60 * MINUTE
+const MAX_REMEMBERED = 10_000
+
 export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'> = {}) {
+  // A key cannot be guessed, but every wrong one costs a lookup. An address that keeps sending wrong keys is told to
+  // wait before anything is looked up. Behind a proxy all callers share an address (unless PIGEONS_TRUST_PROXY is
+  // set), so a key that worked lately is still let through: one caller's wrong keys must not lock out the others.
+  const failed = new Map<string, { count: number; resetAt: number }>()
+  const worked = new Map<string, number>()
+  setInterval(() => {
+    const now = Date.now()
+    for (const [address, entry] of failed) if (entry.resetAt <= now) failed.delete(address)
+    for (const [hash, until] of worked) if (until <= now) worked.delete(hash)
+  }, MINUTE).unref()
+
+  const tooMany = (address: string) => {
+    const entry = failed.get(address)
+    return entry !== undefined && entry.resetAt > Date.now() && entry.count >= MAX_FAILED
+  }
+  const wrong = (address: string, message?: string) => {
+    const now = Date.now()
+    const entry = failed.get(address)
+    if (entry && entry.resetAt > now) entry.count++
+    else failed.set(address, { count: 1, resetAt: now + MINUTE })
+    return new AuthError(message)
+  }
+  const wait = () => new AppError('rate_limit_error', 'Too many requests with a wrong API key came from this address. Try again in a minute', 'too_many_failed_attempts', 429)
+
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
+      const address = req.ip ?? 'unknown'
       const token = req.headers['x-api-key'] as string | undefined
-      if (!token) throw new AuthError('Missing x-api-key header')
-      if (!token.startsWith('pgn_')) throw new AuthError()
+      if (!token || !token.startsWith('pgn_')) {
+        if (tooMany(address)) throw wait()
+        throw wrong(address, token ? undefined : 'Missing x-api-key header')
+      }
 
       if (config.platformKey && sameSecret(token, config.platformKey)) {
         ;(req as any).platform = true
@@ -22,10 +56,16 @@ export function createAuthMiddleware(db: DB, config: Pick<Config, 'platformKey'>
       }
 
       const hash = hashApiKey(token)
+      if (tooMany(address) && !((worked.get(hash) ?? 0) > Date.now())) throw wait()
       // cross-organization: the key itself says which organization the request belongs to
       const [key] = await db.select().from(apiKeys).where(eq(apiKeys.hash, hash)).limit(1)
-      if (!key) throw new AuthError()
-      if (key.expiresAt && new Date(key.expiresAt) < new Date()) throw new AuthError('API key has expired')
+      if (!key) throw wrong(address)
+      if (key.expiresAt && new Date(key.expiresAt) < new Date()) throw wrong(address, 'API key has expired')
+      if (worked.size >= MAX_REMEMBERED) worked.delete(worked.keys().next().value!)
+      worked.set(hash, Date.now() + REMEMBERED_MS)
+      if (key.readOnly && req.method !== 'GET' && req.method !== 'HEAD') {
+        throw new ForbiddenError('This API key only reads. Use a key that may change things', 'read_only_key')
+      }
 
       const [organization] = await db
         .select({ status: organizations.status })

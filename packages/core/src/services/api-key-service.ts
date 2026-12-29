@@ -65,7 +65,7 @@ export async function ensureApiKey(
 export async function createApiKeyRecord(
   db: DB,
   organizationId: string,
-  params: { name: string; scopes?: string[]; expiresAt?: string; agent?: string },
+  params: { name: string; scopes?: string[]; expiresAt?: string; agent?: string; readOnly?: boolean },
 ) {
   const agent = params.agent ? await getAgent(db, organizationId, params.agent) : null
   const kind = agent ? 'agent' : 'admin'
@@ -82,10 +82,11 @@ export async function createApiKeyRecord(
     prefix,
     hash,
     scopes,
+    readOnly: params.readOnly ?? false,
     expiresAt: params.expiresAt ?? null,
   })
 
-  return { id, key: full, prefix, name: params.name, kind, agentId: agent?.id ?? null, scopes }
+  return { id, key: full, prefix, name: params.name, kind, agentId: agent?.id ?? null, scopes, readOnly: params.readOnly ?? false }
 }
 
 export async function listApiKeys(db: DB, organizationId: string) {
@@ -97,6 +98,7 @@ export async function listApiKeys(db: DB, organizationId: string) {
       kind: apiKeys.kind,
       agentId: apiKeys.agentId,
       scopes: apiKeys.scopes,
+      readOnly: apiKeys.readOnly,
       expiresAt: apiKeys.expiresAt,
       lastUsedAt: apiKeys.lastUsedAt,
       createdAt: apiKeys.createdAt,

@@ -13,6 +13,8 @@ const createKeySchema = z.object({
   expiresAt: z.string().datetime().optional(),
   /** Makes an agent key: the handle or id of the agent it acts as */
   agent: z.string().min(1).optional(),
+  /** The key reads, and changes nothing */
+  readOnly: z.boolean().optional(),
 })
 
 /** `GET /v1/api-keys/self`: what the calling key is. Open to every key, so a program can check its own. */
@@ -24,8 +26,8 @@ export function createOwnApiKeyRoute(): Router {
         res.json({ kind: 'platform' })
         return
       }
-      const { id, name, prefix, kind, organizationId, agentId, scopes, expiresAt } = apiKeyOf(req)
-      res.json({ id, name, prefix, kind, organizationId, agentId, scopes, expiresAt })
+      const { id, name, prefix, kind, organizationId, agentId, scopes, readOnly, expiresAt } = apiKeyOf(req)
+      res.json({ id, name, prefix, kind, organizationId, agentId, scopes, readOnly, expiresAt })
     } catch (err) {
       next(err)
     }
