@@ -20,6 +20,8 @@ const updateThreadSchema = z.object({
 })
 
 const TRUST = z.enum(['allowed', 'known', 'stranger', 'unverified'])
+/** A day such as 2027-01-05, or a moment such as 2027-01-05T09:30:00Z */
+const MOMENT = z.union([z.string().date(), z.string().datetime({ offset: true })]).transform((value) => new Date(value).toISOString())
 
 const sendMessageSchema = z.object({
   to: oneOrMoreAddresses,
@@ -67,6 +69,11 @@ export function addMailboxRoutes(
         blocked: !callingAgent(req) && (req.query.blocked === 'true' || req.query.held === 'true'),
         // Of the blocked mail, only what screening holds and nobody has decided on yet
         held: !callingAgent(req) && req.query.held === 'true',
+        // Search: words, who it is from, and when
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        from: typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.slice(0, 320) : undefined,
+        after: req.query.after === undefined ? undefined : MOMENT.parse(req.query.after),
+        before: req.query.before === undefined ? undefined : MOMENT.parse(req.query.before),
         // Received mail that nobody has taken yet, and waiting for it: how an agent hears of mail without a webhook
         fresh: req.query.new === 'true',
         trust: typeof req.query.trust === 'string' ? TRUST.array().parse(req.query.trust.split(',')) : undefined,

@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { eq, desc, lt, inArray, isNull, sql } from 'drizzle-orm'
+import { eq, desc, gt, lt, inArray, isNull, sql } from 'drizzle-orm'
 import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleForAddress } from './agent-service.js'
@@ -205,6 +205,30 @@ export function presentMessage<T extends { rawMimePath: string | null; reviewedB
   return { ...message, attachments: attachments.map(({ id, filename, contentType, size }, at) => ({ id: id ?? String(at), filename, contentType, size })) }
 }
 
+/** Longest search, and most words in one: enough for any question, and too little to keep the index busy */
+const MAX_SEARCH = 500
+const MAX_WORDS = 10
+
+/**
+ * A search as the index is asked for it. Every word has to be in the message. Words in "quotes" have to stand
+ * together, and a word that ends in * may go on, as in invoic*. Whatever else the text holds is taken as letters to
+ * look for and never as a command to the index: each word is handed over in quotes of its own.
+ */
+export function searchExpression(inboxId: string, q: string): string | null {
+  const words: string[] = []
+  for (const [, together, single] of q.slice(0, MAX_SEARCH).matchAll(/"([^"]*)"|(\S+)/g)) {
+    const goesOn = together === undefined && /[\p{L}\p{N}]{3,}\*$/u.test(single)
+    // Without what ends a quote, and without characters that are no text at all: one of those ends the question
+    // for the index in the middle
+    const text = (together ?? single).replace(/[\u0000-\u001f\u007f"*]/g, ' ').trim()
+    // Something of only signs has no word in it, and would be an error to ask for
+    if (!/[\p{L}\p{N}]/u.test(text)) continue
+    words.push(`"${text}"${goesOn ? ' *' : ''}`)
+    if (words.length === MAX_WORDS) break
+  }
+  return words.length > 0 ? `inbox : "${inboxId.replace(/[^A-Za-z0-9_]/g, '')}" AND ${words.join(' AND ')}` : null
+}
+
 export async function listMessages(
   db: DB,
   organizationId: string,
@@ -217,6 +241,13 @@ export async function listMessages(
     labels?: string[]
     blocked?: boolean
     held?: boolean
+    /** Words to look for in subject, text, addresses and file names */
+    q?: string
+    /** Only mail whose sender holds this text: an address, or a part of one such as a domain */
+    from?: string
+    /** Only mail that arrived or was sent after, or before, this time */
+    after?: string
+    before?: string
     /** Only received mail that no agent has taken yet */
     fresh?: boolean
     /** Only mail of these trust labels */
@@ -236,6 +267,18 @@ export async function listMessages(
   if (opts.direction) conditions.push(eq(inboxMessages.direction, opts.direction as 'inbound' | 'outbound'))
   if (opts.threadId) conditions.push(eq(inboxMessages.threadId, opts.threadId))
   if (opts.held) conditions.push(eq(inboxMessages.review, 'pending'))
+  if (opts.q !== undefined) {
+    const words = searchExpression(inboxId, opts.q)
+    if (!words) throw new ValidationError('Give at least one word to search for', 'empty_search')
+    // The index answers for this mailbox only: the mailbox is one of the things it is asked for. What it finds
+    // still passes every other condition here, so mail that is kept from an agent is not found by it
+    conditions.push(
+      sql`${inboxMessages.id} in (select d.message_id from message_search join message_search_docs d on d.doc = message_search.rowid where message_search match ${words})`,
+    )
+  }
+  if (opts.from) conditions.push(sql`instr(lower(${inboxMessages.from}), ${opts.from.trim().toLowerCase()}) > 0`)
+  if (opts.after) conditions.push(gt(inboxMessages.createdAt, opts.after))
+  if (opts.before) conditions.push(lt(inboxMessages.createdAt, opts.before))
   if (opts.fresh) conditions.push(eq(inboxMessages.direction, 'inbound'), isNull(inboxMessages.takenAt))
   if (opts.trust?.length) conditions.push(inArray(inboxMessages.trust, opts.trust as Array<NonNullable<InboxMessageRow['trust']>>))
   if (opts.automatic !== undefined) conditions.push(eq(inboxMessages.automatic, opts.automatic))

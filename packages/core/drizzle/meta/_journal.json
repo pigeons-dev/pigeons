@@ -127,6 +127,13 @@
       "when": 1798567456475,
       "tag": "0017_mail_taken",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798570525663,
+      "tag": "0018_message_search",
+      "breakpoints": true
     }
   ]
 }
