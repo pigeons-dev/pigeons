@@ -2,6 +2,7 @@ import { Command } from 'commander'
 import { resolveConfig } from '../config.js'
 import { createClient } from '../client.js'
 import { run } from '../run.js'
+import { waitForDecision } from './approvals.js'
 
 interface Agent {
   id: string
@@ -10,11 +11,14 @@ interface Agent {
   description: string | null
   labels: string[]
   status: 'active' | 'paused'
+  policy: { inbound: string; outbound: string }
   email: { address: string; inboxId: string } | null
 }
 
 const api = () => createClient(resolveConfig())
 const at = (agent: string) => `/v1/agents/${encodeURIComponent(agent)}`
+/** "all" means the organization's own rules, which apply to every agent. */
+const rulesAt = (agent: string) => (agent === 'all' ? '/v1/rules' : `${at(agent)}/rules`)
 const list = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean)
 
 function show(agent: Agent) {
@@ -23,6 +27,8 @@ function show(agent: Agent) {
   console.log(`Name:        ${agent.name}`)
   console.log(`Email:       ${agent.email?.address ?? '-'}`)
   console.log(`Status:      ${agent.status}`)
+  console.log(`Hears from:  ${agent.policy.inbound}`)
+  console.log(`Writes to:   ${agent.policy.outbound}`)
   console.log(`Labels:      ${agent.labels.join(', ') || '-'}`)
   console.log(`Description: ${agent.description ?? '-'}`)
 }
@@ -86,10 +92,13 @@ agentCommand
   .option('--labels <labels>', 'Comma-separated labels, replacing the current ones', list)
   .option('--status <status>', 'active or paused')
   .option('--email <address>', 'Email address, for an agent without a mailbox')
+  .option('--inbound <policy>', 'Who may write to it: allow or rules_only')
+  .option('--outbound <policy>', 'Who it may write to: allow, approve_new or rules_only')
   .action(
-    run(async (agent: string, opts) => {
-      if (Object.keys(opts).length === 0) throw new Error('Nothing to change. See pigeons agent update --help')
-      show(await api().patch<Agent>(at(agent), opts))
+    run(async (agent: string, { inbound, outbound, ...opts }) => {
+      const body = { ...opts, ...(inbound || outbound ? { policy: { inbound, outbound } } : {}) }
+      if (Object.keys(body).length === 0) throw new Error('Nothing to change. See pigeons agent update --help')
+      show(await api().patch<Agent>(at(agent), body))
     }),
   )
 
@@ -129,9 +138,61 @@ agentCommand
   .option('--text <text>', 'Plain text body')
   .option('--html <html>', 'HTML body')
   .option('--in-reply-to <messageId>', 'Message to reply to')
+  .option('--reason <reason>', 'Shown to the person who approves the message, if it has to be approved')
+  .option('--wait', 'Wait for that approval. Exits with 0 sent, 10 rejected, 11 no answer yet, 12 expired')
+  .option('--timeout <seconds>', 'How long to wait', '3600')
+  .action(
+    run(async (agent: string, { wait, timeout, ...message }) => {
+      const result = await api().post(`${at(agent)}/messages`, message)
+      if (result.status !== 'held') {
+        console.log(`✓ Sent ${result.id} from ${result.from}`)
+        return
+      }
+      console.log(`⏸ ${result.message}`)
+      console.log(`  Approval: ${result.approvalId}`)
+      if (wait) await waitForDecision(result.approvalId, Number(timeout))
+    }),
+  )
+
+const rulesCommand = agentCommand.command('rules').description('Allow or block contacts of an agent')
+
+rulesCommand
+  .command('list <agent>')
+  .description('List the rules that apply to an agent. Use all for the rules that apply to every agent')
+  .action(
+    run(async (agent: string) => {
+      const { data } = await api().get(rulesAt(agent))
+      if (data.length === 0) console.log('No rules')
+      for (const rule of data) {
+        console.log(`${rule.id}  ${rule.action.padEnd(5)} ${rule.direction.padEnd(8)} ${rule.match}${rule.agentId ? '' : '  (every agent)'}`)
+      }
+    }),
+  )
+
+rulesCommand
+  .command('add <agent>')
+  .description('Add a rule. Use all as the agent for a rule that applies to every agent')
+  .option('--allow <match>', 'Address or domain to allow')
+  .option('--block <match>', 'Address or domain to block')
+  .option('--direction <direction>', 'inbound, outbound or both', 'both')
   .action(
     run(async (agent: string, opts) => {
-      const message = await api().post(`${at(agent)}/messages`, opts)
-      console.log(`✓ Sent ${message.id} from ${message.from}`)
+      if (Boolean(opts.allow) === Boolean(opts.block)) throw new Error('Give either --allow or --block')
+      const rule = await api().post(rulesAt(agent), {
+        action: opts.allow ? 'allow' : 'block',
+        match: opts.allow ?? opts.block,
+        direction: opts.direction,
+      })
+      console.log(`✓ ${rule.action} ${rule.match} (${rule.id})`)
+    }),
+  )
+
+rulesCommand
+  .command('remove <agent> <ruleId>')
+  .description('Remove a rule. Use all as the agent for a rule that applies to every agent')
+  .action(
+    run(async (agent: string, id: string) => {
+      await api().delete(`${rulesAt(agent)}/${encodeURIComponent(id)}`)
+      console.log(`✓ Removed ${id}`)
     }),
   )

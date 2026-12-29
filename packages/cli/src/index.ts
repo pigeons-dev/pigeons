@@ -11,6 +11,8 @@ import { domainsCommand } from './commands/domains.js'
 import { templatesCommand } from './commands/templates.js'
 import { contactsCommand } from './commands/contacts.js'
 import { agentCommand } from './commands/agents.js'
+import { approvalsCommand } from './commands/approvals.js'
+import { auditCommand } from './commands/audit.js'
 import { inboxesCommand } from './commands/inboxes.js'
 import { keyCommand } from './commands/keys.js'
 import { orgCommand } from './commands/organizations.js'
@@ -19,6 +21,7 @@ import { campaignsCommand } from './commands/campaigns.js'
 import { sequencesCommand } from './commands/sequences.js'
 import { topicsCommand } from './commands/topics.js'
 import { statusCommand } from './commands/status.js'
+import { settingsCommand } from './commands/settings.js'
 import { setupCommand } from './commands/setup.js'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
@@ -47,6 +50,7 @@ program.addCommand(domainsCommand)
 program.addCommand(templatesCommand)
 program.addCommand(contactsCommand)
 program.addCommand(agentCommand)
+program.addCommand(approvalsCommand)
 program.addCommand(inboxesCommand)
 program.addCommand(webhooksCommand)
 program.addCommand(campaignsCommand)
@@ -55,6 +59,8 @@ program.addCommand(topicsCommand)
 program.addCommand(statusCommand)
 program.addCommand(keyCommand)
 program.addCommand(orgCommand)
+program.addCommand(settingsCommand)
+program.addCommand(auditCommand)
 program.addCommand(setupCommand)
 
 program.parse()

@@ -1,14 +1,17 @@
 import { Command } from 'commander'
 import { resolveConfig } from '../config.js'
 import { createClient } from '../client.js'
+import { run } from '../run.js'
 
 export const webhooksCommand = new Command('webhooks').description('Manage webhooks')
 
 webhooksCommand
   .command('create')
   .description('Create a webhook')
-  .requiredOption('--url <url>', 'Webhook endpoint URL')
+  // Not --url: that names the Pigeons instance on every command
+  .requiredOption('--endpoint <url>', 'Where to send events. Must be https')
   .requiredOption('--events <events>', 'Comma-separated event types')
+  .option('--agent <agent>', 'Only events of this agent')
   .action(async (opts) => {
     const config = resolveConfig()
     const client = createClient(config)
@@ -16,12 +19,14 @@ webhooksCommand
     try {
       const events = opts.events.split(',').map((e: string) => e.trim())
       const webhook = await client.post('/v1/webhooks', {
-        url: opts.url,
+        url: opts.endpoint,
         events,
+        agent: opts.agent,
       })
       console.log(`✓ Created webhook: ${webhook.id}`)
       console.log(`  URL:    ${webhook.url}`)
       console.log(`  Events: ${webhook.events.join(', ')}`)
+      if (webhook.secret) console.log(`  Secret: ${webhook.secret}  (save it now, it verifies what you receive)`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
       process.exit(1)
@@ -91,3 +96,30 @@ webhooksCommand
       process.exit(1)
     }
   })
+
+webhooksCommand
+  .command('deliveries <id>')
+  .description('List what was sent to a webhook and how it answered')
+  .option('--limit <n>', 'Max results', '25')
+  .action(
+    run(async (id: string, opts) => {
+      const params = new URLSearchParams({ limit: opts.limit })
+      const result = await createClient(resolveConfig()).get(`/v1/webhooks/${encodeURIComponent(id)}/deliveries?${params}`)
+      if (result.data.length === 0) console.log('No deliveries')
+      for (const delivery of result.data) {
+        console.log(`${delivery.id}  ${delivery.eventType.padEnd(24)} ${delivery.responseStatus ?? 'no answer'}  ${delivery.createdAt}`)
+      }
+      if (result.has_more) console.log('\n  ... more results available')
+    }),
+  )
+
+webhooksCommand
+  .command('replay <id> <deliveryId>')
+  .description('Send a delivery again')
+  .action(
+    run(async (id: string, deliveryId: string) => {
+      const path = `/v1/webhooks/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(deliveryId)}/replay`
+      await createClient(resolveConfig()).post(path, {})
+      console.log(`✓ Queued ${deliveryId}`)
+    }),
+  )
