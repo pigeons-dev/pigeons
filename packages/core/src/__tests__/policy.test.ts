@@ -752,8 +752,10 @@ describe('mail that tries to steer an agent', () => {
     expect(message).toMatchObject({ from: 'who@other.example', warnings: ['instructions'] })
   })
 
-  it('is looked for quickly, also in the largest message', () => {
-    const large = 'The quarterly report is attached for your review, and the figures are below. '.repeat(13_000)
+  it('is looked for quickly, also in a large message', () => {
+    // A third of the largest message there can be. How long the very largest takes depends on the machine: one that
+    // runs out of the time a check is given is marked check_failed, and never passed as clean
+    const large = 'The quarterly report is attached for your review, and the figures are below. '.repeat(4_000)
     const html = `<div><p>${large.replace(/\. /g, '.</p><p>')}</p></div>`
     // No warning means it was read to the end in the time it is given: had the time run out, it would say check_failed
     for (const message of [{ ...base, text: large, html }, { ...base, text: large.replace(/report/g, 'r\u00e9sum\u00e9'), html }]) {

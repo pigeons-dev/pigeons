@@ -115,7 +115,10 @@ const withoutEntities = (html: string) =>
  */
 function readings(html: string): string[] {
   const plain = withoutEntities(html)
-  return [plain.replace(/<[^<>]*>/g, ' '), plain.replace(/<[^<>]*>/g, ''), plain.replace(/[<>]/g, ' ')]
+  // What stands inside the tags is read by itself, and not the whole page a third time: the largest message has
+  // to be read in the time a check is given, also on a slow machine
+  const insideTags = (plain.match(/<[^<>]*>/g) ?? []).join(' ').replace(/[<>]/g, ' ')
+  return [plain.replace(/<[^<>]*>/g, ' '), plain.replace(/<[^<>]*>/g, ''), insideTags]
 }
 
 /** The whole of every text is read. A check that stopped after some length would be passed by putting that much in front. */
