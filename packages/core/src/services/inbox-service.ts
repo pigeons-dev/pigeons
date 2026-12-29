@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { eq, desc, lt, inArray } from 'drizzle-orm'
+import { eq, desc, lt, inArray, isNull, sql } from 'drizzle-orm'
 import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleForAddress } from './agent-service.js'
@@ -9,6 +9,8 @@ import { isUniqueViolation } from '../utils/db-errors.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
+
+type InboxMessageRow = typeof inboxMessages.$inferSelect
 import type { Config } from '../config.js'
 
 export interface CreateInboxInput {
@@ -207,7 +209,23 @@ export async function listMessages(
   db: DB,
   organizationId: string,
   inboxId: string,
-  opts: { limit?: number; cursor?: string; direction?: string; threadId?: string; labels?: string[]; blocked?: boolean; held?: boolean } = {},
+  opts: {
+    limit?: number
+    cursor?: string
+    direction?: string
+    threadId?: string
+    labels?: string[]
+    blocked?: boolean
+    held?: boolean
+    /** Only received mail that no agent has taken yet */
+    fresh?: boolean
+    /** Only mail of these trust labels */
+    trust?: string[]
+    automatic?: boolean
+    /** Wait this long for something to list, 30 seconds at most. `closed` tells that the caller is gone */
+    waitSeconds?: number
+    closed?: () => boolean
+  } = {},
 ) {
   await getInbox(db, organizationId, inboxId)
 
@@ -218,16 +236,26 @@ export async function listMessages(
   if (opts.direction) conditions.push(eq(inboxMessages.direction, opts.direction as 'inbound' | 'outbound'))
   if (opts.threadId) conditions.push(eq(inboxMessages.threadId, opts.threadId))
   if (opts.held) conditions.push(eq(inboxMessages.review, 'pending'))
+  if (opts.fresh) conditions.push(eq(inboxMessages.direction, 'inbound'), isNull(inboxMessages.takenAt))
+  if (opts.trust?.length) conditions.push(inArray(inboxMessages.trust, opts.trust as Array<NonNullable<InboxMessageRow['trust']>>))
+  if (opts.automatic !== undefined) conditions.push(eq(inboxMessages.automatic, opts.automatic))
 
-  let data = await db
-    .select()
-    .from(inboxMessages)
-    .where(inOrganization(inboxMessages, organizationId, ...conditions))
-    .orderBy(desc(inboxMessages.createdAt))
-    .limit(limit + 1)
-
-  if (opts.labels?.length) {
-    data = data.filter((m) => opts.labels!.every((label) => m.labels?.includes(label)))
+  const read = async () => {
+    const rows = await db
+      .select()
+      .from(inboxMessages)
+      .where(inOrganization(inboxMessages, organizationId, ...conditions))
+      .orderBy(desc(inboxMessages.createdAt))
+      .limit(limit + 1)
+    return opts.labels?.length ? rows.filter((m) => opts.labels!.every((label) => m.labels?.includes(label))) : rows
+  }
+  // The same way tasks and Slack messages are waited for: asked again twice a second, until there is something,
+  // the time is up or the caller has gone
+  const until = Date.now() + Math.min(opts.waitSeconds ?? 0, 30) * 1000
+  let data = await read()
+  while (data.length === 0 && Date.now() < until && !opts.closed?.()) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, until - Date.now())))
+    data = await read()
   }
 
   const hasMore = data.length > limit
@@ -251,6 +279,22 @@ export async function getMessage(db: DB, organizationId: string, inboxId: string
 
   if (!message) throw new NotFoundError('Message', messageId)
   return presentMessage(message)
+}
+
+/**
+ * Takes a received message, so that of several copies of an agent only one deals with it. A message that was
+ * answered is taken as well. Mail that is kept from the agent cannot be taken by it.
+ */
+export async function takeMessage(db: DB, organizationId: string, inboxId: string, messageId: string, opts: { includeBlocked?: boolean } = {}) {
+  const message = await getMessage(db, organizationId, inboxId, messageId, opts)
+  if (message.direction !== 'inbound') throw new ValidationError('Only a received message can be taken')
+  const [taken] = await db
+    .update(inboxMessages)
+    .set({ takenAt: new Date().toISOString(), updatedAt: sql`${inboxMessages.updatedAt}` })
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, messageId), isNull(inboxMessages.takenAt)))
+    .returning()
+  if (!taken) throw new ConflictError('This message was already taken', 'message_taken')
+  return presentMessage(taken)
 }
 
 export async function listThreads(

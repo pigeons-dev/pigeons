@@ -1,7 +1,7 @@
 import { pageSize } from '../utils/cursor.js'
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { actorOf, callingAgent, organizationOf, requireAdmin } from '../middleware/context.js'
+import { actorOf, callingAgent, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
 import { deleteMessage, deleteThread } from '../services/retention.js'
 import { dropMessage, releaseMessage } from '../services/screening.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
@@ -9,7 +9,7 @@ import { ValidationError } from '../utils/errors.js'
 import { addresses, attachmentInputs, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
 import { downloadHeaders } from '../services/attachments.js'
 import { messageFile } from '../services/message-files.js'
-import { getMessage, getThread, listMessages, listThreads, presentMessage, updateThread } from '../services/inbox-service.js'
+import { getMessage, getThread, listMessages, listThreads, presentMessage, takeMessage, updateThread } from '../services/inbox-service.js'
 import { sendInboxMessage } from '../services/inbox-sender.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -18,6 +18,8 @@ const updateThreadSchema = z.object({
   status: z.enum(['open', 'closed', 'snoozed']).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
+
+const TRUST = z.enum(['allowed', 'known', 'stranger', 'unverified'])
 
 const sendMessageSchema = z.object({
   to: oneOrMoreAddresses,
@@ -65,6 +67,11 @@ export function addMailboxRoutes(
         blocked: !callingAgent(req) && (req.query.blocked === 'true' || req.query.held === 'true'),
         // Of the blocked mail, only what screening holds and nobody has decided on yet
         held: !callingAgent(req) && req.query.held === 'true',
+        // Received mail that nobody has taken yet, and waiting for it: how an agent hears of mail without a webhook
+        fresh: req.query.new === 'true',
+        trust: typeof req.query.trust === 'string' ? TRUST.array().parse(req.query.trust.split(',')) : undefined,
+        automatic: req.query.automatic === 'true' ? true : req.query.automatic === 'false' ? false : undefined,
+        ...waitFor(req, res),
       })
       res.json(result)
     } catch (err) {
@@ -78,6 +85,15 @@ export function addMailboxRoutes(
         includeBlocked: !callingAgent(req),
       })
       res.json(result)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  // Of several copies of an agent that wait for mail, the one that takes a message deals with it
+  router.post(`${base}/messages/:messageId/take`, async (req, res, next) => {
+    try {
+      res.json(await takeMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string, { includeBlocked: !callingAgent(req) }))
     } catch (err) {
       next(err)
     }

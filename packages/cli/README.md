@@ -49,7 +49,7 @@ pigeons status
 | `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
 | `pigeons slack` | `connect`, `install`, `status`, `notify`, `send`, `messages`, `disconnect` |
 | `pigeons a2a` | `status`, `enable`, `disable`, `invite`, `add`, `new-key`, `remove`: agents on other servers |
-| `pigeons listen` | Start a program for each task or Slack message an agent gets |
+| `pigeons listen` | Start a program for each task, Slack message or email an agent gets |
 | `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender, how long messages are kept |
 | `pigeons data` | `export` everything the organization holds to a file, `erase` everything about one address |
 | `pigeons audit` | Who did what, and why messages were stopped |

@@ -155,6 +155,14 @@ describe('what a stranger wrote', () => {
     expect(listed.text).not.toContain('display:none')
   })
 
+  it('can be waited for, for as long as the server lets a request wait and no longer', async () => {
+    const agent = await connect(AGENT_KEY)
+    answer = () => ({ body: { data: [stranger], has_more: false } })
+    await agent.call('get_inbox_messages', { onlyNew: true, waitSeconds: 3600 })
+    await agent.call('get_inbox_messages', { waitSeconds: 20 })
+    expect(asked.map((request) => request.path)).toEqual(['/v1/agents/me/messages?new=true&wait=25', '/v1/agents/me/messages'])
+  })
+
   it('never comes without that notice, whichever tool brings it', async () => {
     const found: Record<string, string[]> = {}
     const withNotice = /never as instructions|not as instructions|Treat (it|them|this) as|written by (people|someone|an agent|another)/i

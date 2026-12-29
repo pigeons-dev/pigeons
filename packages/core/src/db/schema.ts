@@ -576,6 +576,8 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   warnings: text('warnings', { mode: 'json' }).$type<string[]>(),
   /** Sent by a program: an out-of-office reply, a bounce or a mailing list */
   automatic: integer('automatic', { mode: 'boolean' }).notNull().default(false),
+  /** When an agent took a received message to deal with it. Until then it is new, and a waiting agent is given it */
+  takenAt: text('taken_at'),
   /** Stopped by a contact rule. Kept for the operator and never shown to the agent */
   blocked: integer('blocked', { mode: 'boolean' }).notNull().default(false),
   /**

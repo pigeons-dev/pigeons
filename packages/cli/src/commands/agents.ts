@@ -119,11 +119,13 @@ agentCommand
   .command('messages <agent>')
   .description("List an agent's messages. With an agent key, use me")
   .option('--direction <direction>', 'inbound or outbound')
+  .option('--new', 'Only received mail that the agent has not taken or answered yet')
   .option('--limit <n>', 'Max results', '25')
   .action(
     run(async (agent: string, opts) => {
       const params = new URLSearchParams({ limit: opts.limit })
       if (opts.direction) params.set('direction', opts.direction)
+      if (opts.new) params.set('new', 'true')
       const result = await api().get(`${at(agent)}/messages?${params}`)
       if (result.data.length === 0) console.log('No messages found')
       for (const message of result.data) {

@@ -463,6 +463,8 @@ registerTool(
     ...mailboxFields,
     threadId: z.string().optional().describe('Filter to a specific thread'),
     direction: z.enum(['inbound', 'outbound']).optional().describe('Filter by direction'),
+    onlyNew: z.boolean().optional().describe('Only received mail that has not been answered or taken yet'),
+    waitSeconds: z.number().optional().describe('With onlyNew: wait up to this many seconds (25 at most) for mail to arrive, instead of answering at once'),
     limit: z.number().optional().describe('Max results'),
     cursor: z.string().optional().describe('Pagination cursor'),
     includeHtml: z.boolean().optional().describe('Also return the HTML bodies. Off by default: the text is enough to read a message'),
@@ -472,6 +474,8 @@ registerTool(
       params: {
         thread_id: params.threadId,
         direction: params.direction,
+        new: params.onlyNew ? 'true' : undefined,
+        wait: params.onlyNew && params.waitSeconds ? String(Math.min(Math.max(Math.round(params.waitSeconds), 1), 25)) : undefined,
         limit: params.limit?.toString(),
         cursor: params.cursor,
       },

@@ -237,6 +237,10 @@ async function send(
     attachments: kept.length > 0 ? kept : null,
   })
   await incrementThreadCount(db, organizationId, threadId, inbox.emailAddress)
+  // An answer deals with what it answers. Another copy of the agent that waits for mail is not given it again
+  if (parent?.direction === 'inbound' && !parent.takenAt) {
+    await db.update(inboxMessages).set({ takenAt: new Date().toISOString(), updatedAt: parent.updatedAt }).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, parent.id)))
+  }
   await audit(db, organizationId, {
     actor: sender.actor, action: 'message.sent', agentId: agent?.id, target: to.join(', '), detail: { message: id, thread: threadId, ...(kept.length > 0 ? { attachments: kept.length } : {}) },
   })

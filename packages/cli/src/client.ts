@@ -1,13 +1,14 @@
 import type { ResolvedConfig } from './config.js'
 
 export function createClient(config: ResolvedConfig) {
-  async function request<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T = any>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const url = `${config.url}${path}`
     const res = await fetch(url, {
       method,
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': config.apiKey,
+        ...headers,
       },
       body: body ? JSON.stringify(body) : undefined,
     })
@@ -40,7 +41,7 @@ export function createClient(config: ResolvedConfig) {
   return {
     getFile,
     get: <T = any>(path: string) => request<T>('GET', path),
-    post: <T = any>(path: string, body: unknown) => request<T>('POST', path, body),
+    post: <T = any>(path: string, body: unknown, headers?: Record<string, string>) => request<T>('POST', path, body, headers),
     patch: <T = any>(path: string, body: unknown) => request<T>('PATCH', path, body),
     delete: <T = any>(path: string) => request<T>('DELETE', path),
   }
