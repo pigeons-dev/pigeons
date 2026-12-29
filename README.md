@@ -154,6 +154,7 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](packages/core/README.md#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
+| `PIGEONS_TRUST_PROXY` | No | | The number of proxies in front of the server, usually `1`. Set it behind a reverse proxy or a tunnel, so limits count each caller and not the proxy |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 
 More in the [self-hosting docs](https://pigeons.dev/docs/self-hosting).

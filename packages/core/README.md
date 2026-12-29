@@ -59,6 +59,7 @@ Variables come from the environment or from a `.env` file in the directory the s
 | `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
 | `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
+| `PIGEONS_TRUST_PROXY` | No | | The number of proxies in front of the server, usually `1`. Set it behind a reverse proxy or a tunnel, so limits count each caller and not the proxy |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 | `PIGEONS_WORKER_POLL_INTERVAL` | No | `1000` | How often the job worker checks for work, in milliseconds |
 
@@ -91,7 +92,7 @@ An inbox is the mailbox of an agent. The `/v1/inboxes` endpoints keep working, a
 
 ## Approvals and contact rules
 
-An agent key can answer anyone who wrote to the agent, unless that mail failed its sender check. Its first message to someone new is held until a person approves it. The request answers `202` with `{ "status": "held", "approvalId": "apr_..." }`, and nothing is sent.
+An agent key can answer anyone who wrote to the agent, as long as the sender of that mail was confirmed (DMARC, or SPF for exactly the domain in From). Its first message to someone new is held until a person approves it. The request answers `202` with `{ "status": "held", "approvalId": "apr_..." }`, and nothing is sent.
 
 ```bash
 # Get an email with a link to each decision. The link needs PIGEONS_BASE_URL
