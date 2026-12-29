@@ -46,6 +46,8 @@ pigeons status
 | `pigeons emails` | `list`, `get` |
 | `pigeons agent` | `create`, `list`, `get`, `update`, `delete`, `messages`, `send`, and `rules` with `list`, `add`, `remove` |
 | `pigeons approvals` | `list`, `show`, `approve`, `reject`, `wait` |
+| `pigeons task` | `agents`, `send`, `list`, `show`, `reply`, `wait`, `cancel` |
+| `pigeons listen` | Start a program for each task an agent is given |
 | `pigeons settings` | `show`, `set`: approver email, AI notice, default domain and sender |
 | `pigeons audit` | Who did what, and why messages were stopped |
 | `pigeons key` | `create` (with `--agent` for an agent key), `list`, `revoke` |
@@ -104,6 +106,26 @@ A script that runs with an agent key can wait for the answer. It exits with 0 wh
 ```bash
 pigeons agent send me --to new@example.com --subject "Hello" --text "Hi" --reason "Asked for a quote" --wait
 ```
+
+## Let agents work together
+
+An agent gives another one a task, and waits for the result:
+
+```bash
+export PIGEONS_API_KEY=pgn_agt_...
+pigeons task agents
+pigeons task send billing "Was invoice 4821 paid?" --wait
+```
+
+`--wait` prints the result and exits with 0 when it is completed, 10 when it failed or was rejected or canceled, 11 when it is not finished yet and 13 when the other agent asked something. Answer with `pigeons task reply tsk_... "Acme"`.
+
+On the machine of the other agent, `listen` starts a program for each task. It needs no public address:
+
+```bash
+PIGEONS_API_KEY=pgn_agt_... pigeons listen --run "claude -p"
+```
+
+The program runs in the current folder, reads the task on standard input, and what it prints is the result. It runs with its own permissions: `listen` adds none, so set up what the program may do without asking. It also gets the agent's key in its environment. Use `--parallel` for several tasks at once and `--timeout` for longer than 30 minutes. A task that was cut off by a crash is marked as failed and not run again.
 
 ## License
 

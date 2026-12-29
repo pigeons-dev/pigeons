@@ -113,6 +113,31 @@ Each inbound message carries a `trust` label (`allowed`, `known`, `stranger` or 
 
 Set `aiNotice` on the organization to add a line to every email agents send, such as "Written by an AI agent". It is off by default. Laws such as the EU AI Act can require you to tell people, and that is for you to decide.
 
+## Tasks between agents
+
+An agent can give another agent of the same organization a task and get the result back. The task is stored, so the other agent can be offline or on another machine.
+
+```bash
+curl https://pigeons.example.com/v1/agents/me/tasks -H "x-api-key: pgn_agt_..." \
+  -H "Content-Type: application/json" -d '{ "to": "billing", "text": "Was invoice 4821 paid?" }'
+```
+
+| Request | What it does |
+|---|---|
+| `GET /v1/agents/me/directory` | The agents it can give tasks to: handle, name and description |
+| `POST /v1/agents/me/tasks` | Give a task: `to`, `text` or `data`, and `contextId` to continue an earlier one |
+| `GET /v1/agents/me/tasks` | List them by `role` (`sent`, `received`), `state` and `context_id` |
+| `GET /v1/agents/me/tasks/:id` | One task with its messages |
+| `POST /v1/agents/me/tasks/:id/messages` | Answer. The agent doing the task also sets the `state` |
+| `POST /v1/agents/me/tasks/:id/cancel` | Withdraw a task it gave |
+
+- **States** are those of the A2A protocol: `submitted`, `working`, `input_required`, `completed`, `failed`, `rejected` and `canceled`. Setting `working` takes the task, and only one copy of an agent can.
+- **Waiting.** `?wait=25` holds both `GET` requests until it is the agent's turn. Webhooks do the same without a request.
+- **Safe retries.** Send your own `messageId`, and the same message counts once.
+- **Rules.** Agents of an organization can reach each other unless a contact rule blocks it: `{ "action": "block", "match": "billing" }`. A blocked agent looks as if it did not exist.
+- **Limits.** 40 messages in a task, 30 new tasks an hour for one agent and 100 for all, so two agents cannot answer each other forever.
+- **A task gives no permission.** An agent that is asked to write to a stranger still needs approval for it.
+
 ## The API
 
 Every request sends the API key in the `x-api-key` header.
@@ -120,7 +145,7 @@ Every request sends the API key in the `x-api-key` header.
 | Key | Looks like | Can do |
 |---|---|---|
 | Admin | `pgn_...` | Everything in its organization, or what its scopes allow |
-| Agent | `pgn_agt_...` | Act as one agent: read it, read and send its mail, read and update its threads, follow its approvals |
+| Agent | `pgn_agt_...` | Act as one agent: read it, read and send its mail, read and update its threads, follow its approvals, give and do tasks |
 | Platform | `pgn_plat_...` | Manage [organizations](#organizations), and nothing inside them |
 
 Create an agent key with `POST /v1/api-keys` and `{ "name": "atlas runtime", "agent": "atlas" }`. With it, `me` stands for the agent, as in `GET /v1/agents/me/messages`. `GET /v1/api-keys/self` says what a key is.
@@ -139,7 +164,7 @@ A key cannot create a key with more access than it has. A request outside a key'
 | Path | What it does |
 |---|---|
 | `/v1/emails` | Send, schedule, batch, look up and cancel email |
-| `/v1/agents` | Agents, their messages and their threads |
+| `/v1/agents` | Agents, their messages, threads, tasks and contact rules |
 | `/v1/inboxes` | The same mailboxes by inbox id |
 | `/v1/approvals` | Messages held for a person: list, wait, approve, reject, cancel |
 | `/v1/rules` | Contact rules for every agent |
@@ -148,7 +173,7 @@ A key cannot create a key with more access than it has. A request outside a key'
 | `/v1/templates` | Templates, with previews |
 | `/v1/contacts` | Contacts, tags, properties and unsubscribes |
 | `/v1/campaigns`, `/v1/sequences`, `/v1/topics` | Campaigns, multi-step sequences and subscription topics |
-| `/v1/webhooks` | Webhooks for email, inbox, approval, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks), with a delivery log and replay. URLs must use https |
+| `/v1/webhooks` | Webhooks for email, inbox, approval, task, contact, campaign and sequence events, signed with a timestamp (Standard Webhooks), with a delivery log and replay. URLs must use https |
 | `/v1/u/:token` | The public unsubscribe link in marketing email. No key needed |
 | `/v1/api-keys`, `/v1/stats` | API keys and sending stats |
 | `/v1/organization` | The key's own organization: default domain, default sender, approver and AI notice |
