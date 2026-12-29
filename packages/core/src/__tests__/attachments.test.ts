@@ -151,6 +151,10 @@ describe('a message with files', () => {
     ['a shortcut', [file('open-me.lnk')], 'attachment_type_refused'],
     ['a type that is no type', [file('a.txt', 'x', { contentType: 'text/plain\r\nX-Injected: 1' })], 'invalid_attachment'],
     ['a file without a name', [{ content: base64('x') }], 'validation_error'],
+    ['a file without content', [{ filename: 'a.txt' }], 'content'],
+    ['an empty file', [{ filename: 'a.txt', content: '' }], 'content'],
+    ['a file in some other writing', [{ filename: 'a.txt', content: 'not base64!' }], 'base64'],
+    ['more files than ten', Array.from({ length: 11 }, (_, at) => file(`${at}.txt`)), 'too_many_attachments'],
     ['something that is no list', { filename: 'a.txt', content: 'QQ==' }, 'validation_error'],
   ])('is refused with %s, and nothing is sent or kept', async (_what, attachments, why) => {
     const bot = await agent()
@@ -467,6 +471,23 @@ describe('files after some time', () => {
     expect((await bot.call('GET', `/messages/${sent.data.id}`)).data.attachments).toEqual(sent.data.attachments)
     await handleSendEmail(server.db, config, { emailId: waiting.data.id })
     expect(ses.sent.at(-1).Content.Simple.Attachments).toHaveLength(1)
+  })
+
+  it('are not left out in silence: a message whose file is gone is not sent without it', async () => {
+    const bot = await agent()
+    const { data } = await admin('POST', '/emails', { to: 'ana@other.example', subject: 'With a file', text: 'See the file', attachments: [file('report.pdf', PDF)] })
+    await server.db.update(schema.attachments).set({ content: null }).where(eq(schema.attachments.id, data.attachments[0].id))
+    await handleSendEmail(server.db, config, { emailId: data.id }).catch(() => {})
+    expect(ses.sent).toEqual([])
+    const [email] = await server.db.select().from(schema.emails).where(eq(schema.emails.id, data.id))
+    expect(email.status).not.toBe('sent')
+
+    await admin('PATCH', `/agents/${bot.handle}`, { policy: { outbound: 'approve_new' } })
+    const held = await bot.send([file('offer.pdf', PDF)], { to: `new-${data.id.slice(-6)}@other.example` })
+    expect(held.status).toBe(202)
+    await server.db.update(schema.attachments).set({ content: null }).where(eq(schema.attachments.ownerId, held.data.approvalId))
+    const approved = await admin('POST', `/approvals/${held.data.approvalId}/approve`, {})
+    expect([approved.status >= 400, approved.data.error?.code, ses.sent.length]).toEqual([true, 'attachment_gone', 0])
   })
 
   it('go when their message is deleted, and are in an export by name only', async () => {

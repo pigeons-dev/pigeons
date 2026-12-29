@@ -213,9 +213,13 @@ describe('a single email', () => {
 describe('the picture that counts opens', () => {
   it('counts no more than a hundred a second from one address, and is still served', async () => {
     const { data } = await admin('POST', '/emails', { to: 'a@b.example', subject: 'S', html: '<p>T</p>', trackOpens: true })
-    const answers = await Promise.all(Array.from({ length: 160 }, () => fetch(`${server.url}/v1/t/${data.id}`).then((res) => res.status)))
-    expect(answers.every((status) => status === 200)).toBe(true)
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect((await row(data.id)).openCount).toBeLessThan(160)
+    // All in one second, however long this machine takes for them. A minute ahead, so that nothing before counts along
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+    try {
+      for (let at = 0; at < 160; at++) expect((await fetch(`${server.url}/v1/t/${data.id}`)).status).toBe(200)
+      await vi.waitFor(async () => expect((await row(data.id)).openCount).toBe(100))
+    } finally {
+      now.mockRestore()
+    }
   })
 })

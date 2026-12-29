@@ -159,6 +159,11 @@ describe('other keys at /mcp', () => {
     expect([written.failed, written.text]).toEqual([true, expect.stringContaining("'contacts:write'")])
   })
 
+  it('do not include the platform key, which is for organizations and not for their mail', async () => {
+    const reply = await raw({ authorization: `Bearer ${PLATFORM_KEY}` })
+    expect([reply.status, ((await reply.json()) as any).error.code]).toEqual([403, 'admin_key_required'])
+  })
+
   it('never meet: a request is answered for the key it carries, whatever else it carries', async () => {
     const [one, two] = [await agent(), await agent()]
     await receive(one.address, 'For one')
