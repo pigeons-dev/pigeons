@@ -52,7 +52,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         if (!template) throw new NotFoundError('Template', body.templateId)
 
         const data = body.data ?? {}
-        const rendered = await renderTemplate(template.body, data)
+        const rendered = await renderTemplate(template.body, data, organizationOf(req))
         html = rendered.html
         text = rendered.text
         subject = body.subject ?? interpolateSubject(template.subject, data)
@@ -141,7 +141,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
           if (!template) throw new NotFoundError('Template', item.templateId)
 
           const data = item.data ?? {}
-          const rendered = await renderTemplate(template.body, data)
+          const rendered = await renderTemplate(template.body, data, organizationOf(req))
           html = rendered.html
           text = rendered.text
           subject = item.subject ?? interpolateSubject(template.subject, data)

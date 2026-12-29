@@ -166,7 +166,7 @@ export function createTemplateRoutes(db: DB): Router {
       if (!template) throw new NotFoundError('Template', param)
 
       const data = req.body?.data ?? template.sampleData ?? {}
-      const { html, text } = await renderTemplate(template.body, data)
+      const { html, text } = await renderTemplate(template.body, data, organizationOf(req))
       const subject = interpolateSubject(template.subject, data)
 
       res.json({ subject, html, text })

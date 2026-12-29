@@ -112,6 +112,7 @@ export async function handleProcessSequenceStep(
       data,
       contact,
       unsubscribeLink,
+      organizationId,
     )
 
     const from = await resolveSender(db, config, organizationId)

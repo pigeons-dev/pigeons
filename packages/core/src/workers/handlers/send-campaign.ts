@@ -41,7 +41,7 @@ export async function handleSendCampaign(
 
   // Render once before sending anything, so a broken template stops the campaign instead of failing per contact
   const data = (campaign.templateData as Record<string, unknown> | null) ?? {}
-  if (template) await renderTemplate(template.body, data)
+  if (template) await renderTemplate(template.body, data, organizationId)
 
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
   const fromEmail = await resolveSender(db, config, organizationId, campaign.fromEmail)
@@ -84,6 +84,7 @@ export async function handleSendCampaign(
           data,
           contact,
           unsubscribeLink,
+          organizationId,
         )
 
         const trackOpens = config.openTracking
