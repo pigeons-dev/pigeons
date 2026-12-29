@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { agents, approvals, inboxMessages, jobs, taskMessages, tasks } from '../../db/schema.js'
+import { agents, approvals, inboxMessages, jobs, outsideAgents, taskMessages, tasks } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { approve, getApproval, reject } from '../approvals.js'
 import { AppError } from '../../utils/errors.js'
@@ -58,7 +58,8 @@ async function taskNews(db: DB, organizationId: string, id: string): Promise<str
   if (!message) return null
   const [task] = await db.select().from(tasks).where(inOrganization(tasks, organizationId, eq(tasks.id, message.taskId))).limit(1)
   const everyone = await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId))
-  const handle = (agentId?: string) => everyone.find((agent) => agent.id === agentId)?.handle ?? 'deleted agent'
+  const outside = await db.select({ id: outsideAgents.id, handle: outsideAgents.handle }).from(outsideAgents).where(inOrganization(outsideAgents, organizationId))
+  const handle = (agentId?: string) => [...everyone, ...outside].find((agent) => agent.id === agentId)?.handle ?? 'deleted agent'
   const other = message.agentId === task?.fromAgentId ? task?.toAgentId : task?.fromAgentId
   const text = message.text ?? (message.data ? JSON.stringify(message.data) : '')
   const state = message.state && message.state !== 'submitted' ? ` (${message.state.replace('_', ' ')})` : ''

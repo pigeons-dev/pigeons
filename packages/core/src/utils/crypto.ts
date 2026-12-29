@@ -1,10 +1,10 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 
 /** A new key. The prefix only tells people what a key is for; what it may do comes from its database row. */
-export function generateApiKey(kind: 'admin' | 'agent' = 'admin'): { full: string; prefix: string; hash: string } {
+export function generateApiKey(kind: 'admin' | 'agent' | 'outside' = 'admin'): { full: string; prefix: string; hash: string } {
   const bytes = randomBytes(32)
   const key = bytes.toString('base64url')
-  const full = kind === 'agent' ? `pgn_agt_${key}` : `pgn_${key}`
+  const full = `${{ admin: 'pgn_', agent: 'pgn_agt_', outside: 'pgn_a2a_' }[kind]}${key}`
   const prefix = full.slice(0, 12)
   const hash = hashApiKey(full)
   return { full, prefix, hash }

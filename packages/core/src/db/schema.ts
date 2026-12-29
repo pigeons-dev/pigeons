@@ -100,6 +100,8 @@ export const agents = sqliteTable(
       .notNull()
       .default('approve_new'),
     limits: text('limits', { mode: 'json' }).$type<AgentLimits>(),
+    /** Whether invited agents on other servers can reach it over A2A */
+    a2aEnabled: integer('a2a_enabled', { mode: 'boolean' }).notNull().default(false),
     ...timestamps(),
   },
   (table) => [uniqueIndex('agents_organization_handle_unique').on(table.organizationId, table.handle)],
@@ -160,6 +162,23 @@ export interface HeldMessage {
   thread?: string
   toName?: string
 }
+
+/** An agent on another server that one of ours works with. It may call ours, ours may call it, or both. */
+export const outsideAgents = sqliteTable('outside_agents', {
+  id: text('id').primaryKey(),
+  ...owner(),
+  agentId: text('agent_id').notNull(),
+  /** What our agent calls it. No agent of the organization has the same handle */
+  handle: text('handle').notNull(),
+  description: text('description'),
+  /** Hash of the key it calls with */
+  keyHash: text('key_hash').unique(),
+  cardUrl: text('card_url'),
+  /** From its card: where to call it, and how */
+  endpoint: text('endpoint', { mode: 'json' }).$type<{ url: string; binding: 'JSONRPC' | 'HTTP+JSON'; tenant?: string; keyHeader?: string }>(),
+  credential: text('credential'),
+  ...timestamps(),
+}, (table) => [uniqueIndex('outside_agents_handle_unique').on(table.organizationId, table.agentId, table.handle)])
 
 export const SLACK_NEWS = ['approvals', 'email', 'tasks'] as const
 
@@ -246,6 +265,10 @@ export const tasks = sqliteTable('tasks', {
   state: text('state', { enum: TASK_STATES }).notNull().default('submitted'),
   /** The start of the request, for lists */
   summary: text('summary').notNull(),
+  /** For a task given to an agent on another server: its ids there, and what was last heard about it */
+  remoteTaskId: text('remote_task_id'),
+  remoteContextId: text('remote_context_id'),
+  remoteStamp: text('remote_stamp'),
   ...timestamps(),
 }, (table) => [
   index('tasks_to_idx').on(table.organizationId, table.toAgentId, table.state, table.createdAt),
@@ -263,6 +286,8 @@ export const taskMessages = sqliteTable('task_messages', {
   data: text('data', { mode: 'json' }).$type<Record<string, unknown>>(),
   /** The state this message moved the task to */
   state: text('state', { enum: TASK_STATES }),
+  /** For a message to an agent on another server */
+  delivery: text('delivery', { enum: ['pending', 'sending', 'sent'] }),
   createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
 }, (table) => [
   index('task_messages_task_idx').on(table.organizationId, table.taskId, table.createdAt),

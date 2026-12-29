@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
-import { agents, apiKeys, approvals, contactRules, inboxes, organizations, webhooks, type AgentLimits } from '../db/schema.js'
+import { agents, apiKeys, approvals, contactRules, inboxes, organizations, outsideAgents, webhooks, type AgentLimits } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { DEFAULT_LIMITS } from './policy.js'
@@ -52,7 +52,7 @@ export interface UpdateAgentInput {
 }
 
 function present(agent: AgentRow, mailbox: Mailbox | undefined) {
-  const { inboundPolicy, outboundPolicy, limits, ...rest } = agent
+  const { inboundPolicy, outboundPolicy, limits, a2aEnabled: _a2aEnabled, ...rest } = agent
   return {
     ...rest,
     labels: agent.labels ?? [],
@@ -80,6 +80,16 @@ function asConflict(err: unknown, handle: string, address?: string | null): unkn
   if (isUniqueViolation(err, 'agents.handle')) return handleTaken(handle)
   if (address && isUniqueViolation(err, 'inboxes.email_address')) return addressTaken(address)
   return err
+}
+
+/** An agent and an outside agent never share a handle, or a task could reach the wrong one. */
+async function requireNoOutsideAgent(db: DB, organizationId: string, handle: string) {
+  const [taken] = await db
+    .select({ id: outsideAgents.id })
+    .from(outsideAgents)
+    .where(inOrganization(outsideAgents, organizationId, eq(outsideAgents.handle, handle)))
+    .limit(1)
+  if (taken) throw new ConflictError(`An outside agent is already called '${handle}'`, 'handle_taken')
 }
 
 async function requireFreeAddress(db: DB, address: string) {
@@ -130,6 +140,7 @@ export async function createAgent(db: DB, config: Config, organizationId: string
     .where(inOrganization(agents, organizationId, eq(agents.handle, input.handle)))
     .limit(1)
   if (existing) throw handleTaken(input.handle)
+  await requireNoOutsideAgent(db, organizationId, input.handle)
   if (address) {
     await requireOwnDomain(db, config, organizationId, address)
     await requireFreeAddress(db, address)
@@ -220,6 +231,7 @@ export async function updateAgent(
   const updates: Partial<AgentRow> = {}
   if (input.handle !== undefined && input.handle !== agent.handle) {
     requireHandle(input.handle)
+    await requireNoOutsideAgent(db, organizationId, input.handle)
     updates.handle = input.handle
   }
   if (input.name !== undefined) updates.name = input.name
@@ -283,6 +295,7 @@ export async function deleteAgent(db: DB, organizationId: string, idOrHandle: st
     db.delete(apiKeys).where(inOrganization(apiKeys, organizationId, eq(apiKeys.agentId, agent.id))),
     db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.agentId, agent.id))),
     db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.matchType, 'agent'), eq(contactRules.match, agent.id))),
+    db.delete(outsideAgents).where(inOrganization(outsideAgents, organizationId, eq(outsideAgents.agentId, agent.id))),
     db.delete(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.agentId, agent.id))),
     db
       .update(approvals)
@@ -327,7 +340,12 @@ export async function handleForAddress(db: DB, organizationId: string, address: 
       .from(agents)
       .where(inOrganization(agents, organizationId, eq(agents.handle, handle)))
       .limit(1)
-    if (!taken) return handle
+    const [outside] = await db
+      .select({ id: outsideAgents.id })
+      .from(outsideAgents)
+      .where(inOrganization(outsideAgents, organizationId, eq(outsideAgents.handle, handle)))
+      .limit(1)
+    if (!taken && !outside) return handle
   }
 }
 

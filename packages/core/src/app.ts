@@ -23,6 +23,7 @@ import { createSequenceRoutes } from './routes/sequences.js'
 import { createTopicRoutes } from './routes/topics.js'
 import { createTrackingRoutes } from './routes/tracking.js'
 import { createUnsubscribeRoutes } from './routes/unsubscribe.js'
+import { createA2aRoutes } from './routes/a2a.js'
 import { createSlackEventRoutes } from './routes/slack-events.js'
 import { createStatsRoutes } from './routes/stats.js'
 import { isMultiTenant } from './services/domain-policy.js'
@@ -42,6 +43,8 @@ export function createApp(db: DB, config: Config): Express {
 
   // Before the JSON parser: Slack signs the exact bytes it sent
   app.use('/v1/slack', rateLimit({ windowMs: 1000, max: 200 }), createSlackEventRoutes(db, config))
+
+  app.use('/a2a', createA2aRoutes(db, config))
 
   app.use(express.json({ limit: '1mb' }))
 

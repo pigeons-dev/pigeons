@@ -12,6 +12,7 @@ import {
 import { audit } from '../services/audit.js'
 import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { addA2aSettingsRoutes } from './a2a-settings.js'
 import { addSlackRoutes } from './slack.js'
 import { addTaskRoutes } from './tasks.js'
 import { addMailboxRoutes, labelFilter } from './mailbox.js'
@@ -189,6 +190,7 @@ export function createAgentRoutes(db: DB, config: Config): Router {
   })
 
   addTaskRoutes(router, db, agentOf)
+  addA2aSettingsRoutes(router, db, config, agentOf)
   addSlackRoutes(router, db, config, agentOf)
   addMailboxRoutes(router, db, config, '/:agent', async (req) => requireMailbox(db, organizationOf(req), agentOf(req)))
 

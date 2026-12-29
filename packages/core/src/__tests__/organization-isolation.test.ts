@@ -80,6 +80,9 @@ async function fill() {
     id: ids.slackMessage, organizationId: owner, agentId: ids.agent, direction: 'inbound', channel: 'D1', channelType: 'direct', text: 'Secret', status: 'new',
   })
 
+  ids.outside = generateId('outsideAgent')
+  await server.db.insert(schema.outsideAgents).values({ id: ids.outside, organizationId: owner, agentId: ids.agent, handle: 'partner', keyHash: 'h' })
+
   const [thread] = await server.db.select().from(schema.threads)
   ids.thread = thread.id
   ids.delivery = generateId('webhookDelivery')
@@ -132,6 +135,8 @@ const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
 /** Bodies that would succeed on one's own data, so only the organization can be the reason for a refusal. */
 function bodyFor(method: string, path: string): unknown {
   if (method === 'GET' || method === 'DELETE') return undefined
+  if (path.endsWith('/a2a')) return { enabled: false }
+  if (path.endsWith('/a2a/contacts')) return { name: 'mine', invite: true }
   if (path.endsWith('/slack')) return { configToken: 'xoxe.xoxp-config' }
   if (path.endsWith('/slack/tokens')) return { botToken: 'xoxb-1' }
   if (path.endsWith('/slack/messages')) return { to: 'C0TEAM00', text: 'T' }
@@ -164,6 +169,7 @@ describe('another organization', () => {
           .replace(':threadId', ids.thread)
           .replace(':taskId', ids.task)
           .replace(':slackMessageId', ids.slackMessage)
+          .replace(':contact', ids.outside)
           .replace(':ruleId', ids.rule)
           .replace(':deliveryId', ids.delivery)
         expect(url).not.toContain(':')

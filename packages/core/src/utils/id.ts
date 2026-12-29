@@ -12,6 +12,7 @@ const PREFIXES = {
   task: 'tsk',
   taskMessage: 'tmg',
   taskContext: 'ctx',
+  outsideAgent: 'oag',
   email: 'msg',
   domain: 'dom',
   apiKey: 'key',

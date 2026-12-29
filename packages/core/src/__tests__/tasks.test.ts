@@ -137,7 +137,7 @@ describe('who may give whom a task', () => {
     const atlas = await agent()
     const billing = await agent({ name: 'Billing', description: 'Knows invoices', labels: ['secret-label'] })
     const { data } = await atlas.call('GET', '/agents/me/directory')
-    expect(data.data).toContainEqual({ handle: billing.handle, name: 'Billing', description: 'Knows invoices' })
+    expect(data.data).toContainEqual({ handle: billing.handle, name: 'Billing', description: 'Knows invoices', trust: 'internal' })
     expect(data.data.map((entry: any) => entry.handle)).not.toContain(atlas.handle)
     expect(JSON.stringify(data)).not.toMatch(/secret-label|@example\.com/)
   })

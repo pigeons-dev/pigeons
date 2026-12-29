@@ -7,6 +7,8 @@ import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
 import { pruneAudit } from './services/audit.js'
 import { ensureApiKey } from './services/api-key-service.js'
+import { encryptStoredOutsideKeys } from './services/a2a/contacts.js'
+import { resumeSyncs } from './services/a2a/outgoing.js'
 import { encryptStoredSlackSecrets } from './services/slack/apps.js'
 import { dropUnchecked } from './services/slack/messages.js'
 import { createSlackConnections } from './services/slack/sockets.js'
@@ -39,6 +41,11 @@ async function main() {
     console.warn(`${slackSecrets.unreadable} Slack credential(s) cannot be decrypted, so those agents are not reachable in Slack. Set the key they were encrypted with.`)
   }
   await dropUnchecked(db)
+  const outsideKeys = await encryptStoredOutsideKeys(db)
+  if (outsideKeys.unreadable > 0) {
+    console.warn(`${outsideKeys.unreadable} key(s) for agents on other servers cannot be decrypted, so tasks for them will fail. Set the key they were encrypted with.`)
+  }
+  await resumeSyncs(db)
 
   const apiKeyInfo = await ensureApiKey(db, config.apiKey)
   if (apiKeyInfo.created) {

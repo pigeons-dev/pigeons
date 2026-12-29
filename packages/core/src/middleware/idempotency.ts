@@ -8,7 +8,7 @@ import { AppError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
 
 /** Responses from these paths contain a new API key, which is shown once and never stored, so they are not kept */
-const NEVER_STORED = /^\/(api-keys|organizations)(\/|$)/
+const NEVER_STORED = /^\/(api-keys|organizations)(\/|$)|^\/agents\/[^/]+\/a2a(\/|$)/
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 

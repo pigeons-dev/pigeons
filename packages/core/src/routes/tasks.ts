@@ -21,6 +21,7 @@ const listSchema = z.object({
   role: z.enum(['sent', 'received']).optional(),
   state: z.enum(TASK_STATES).optional(),
   context_id: z.string().optional(),
+  trust: z.enum(['internal', 'external']).optional(),
   limit: z.coerce.number().int().positive().optional(),
   cursor: z.string().optional(),
 })

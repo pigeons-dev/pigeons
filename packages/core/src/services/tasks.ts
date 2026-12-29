@@ -1,6 +1,6 @@
-import { and, asc, count, desc, eq, gte, inArray, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, like, notInArray, notLike, or, sql } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
-import { agents, taskMessages, tasks, type TaskState } from '../db/schema.js'
+import { agents, jobs, outsideAgents, taskMessages, tasks, type TaskState } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
@@ -16,6 +16,9 @@ type Agent = InferSelectModel<typeof agents>
 type Task = InferSelectModel<typeof tasks>
 type TaskMessage = InferSelectModel<typeof taskMessages>
 type Role = 'sent' | 'received'
+export type OutsideAgent = InferSelectModel<typeof outsideAgents>
+
+export const isOutside = (id: string) => id.startsWith('oag_')
 
 export const FINISHED: TaskState[] = ['completed', 'failed', 'rejected', 'canceled']
 /** States the agent that does the work can move a task to */
@@ -50,14 +53,20 @@ async function presentAll(db: DB, organizationId: string, rows: Task[]) {
   const named = ids.length
     ? await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, inArray(agents.id, ids)))
     : []
-  const handles = new Map(named.map((agent) => [agent.id, agent.handle]))
+  const outside = ids.some(isOutside)
+    ? await db
+        .select({ id: outsideAgents.id, handle: outsideAgents.handle })
+        .from(outsideAgents)
+        .where(inOrganization(outsideAgents, organizationId, inArray(outsideAgents.id, ids)))
+    : []
+  const handles = new Map([...named, ...outside].map((agent) => [agent.id, agent.handle]))
   const party = (id: string) => ({ id, handle: handles.get(id) ?? null })
-  return rows.map(({ fromAgentId, toAgentId, ...task }) => ({
+  return rows.map(({ fromAgentId, toAgentId, remoteTaskId: _task, remoteContextId: _context, remoteStamp: _stamp, ...task }) => ({
     ...task,
     from: party(fromAgentId),
     to: party(toAgentId),
-    /** Another agent of the same organization wrote it. That says who, not that the content is safe */
-    trust: 'internal' as const,
+    /** Whether both agents belong to this organization. That says who, not that the content is safe */
+    trust: isOutside(fromAgentId) || isOutside(toAgentId) ? ('external' as const) : ('internal' as const),
   }))
 }
 
@@ -70,7 +79,7 @@ async function present(db: DB, organizationId: string, task: Task) {
     .orderBy(asc(taskMessages.createdAt), written)
   return {
     ...presented,
-    messages: messages.map(({ organizationId: _organization, taskId: _task, agentId, ...message }) => ({
+    messages: messages.map(({ organizationId: _organization, taskId: _task, delivery: _delivery, agentId, ...message }) => ({
       ...message,
       role: agentId === task.fromAgentId ? ('sender' as const) : ('receiver' as const),
     })),
@@ -90,7 +99,25 @@ async function findTask(db: DB, organizationId: string, agentId: string, id: str
 
 /** Tells one of the two agents. Only ids and the state go out. */
 async function tell(db: DB, task: Task, agentId: string, event: WebhookEvent, state: TaskState) {
+  if (isOutside(agentId)) {
+    // It hears from us over the network when it does the task, and asks by itself when it gave the task
+    if (agentId === task.toAgentId) await planSync(db, task.organizationId, task.id)
+    return
+  }
   await fireWebhooks(db, task.organizationId, event, { agent_id: agentId, task_id: task.id, context_id: task.contextId, state })
+}
+
+/** Has the worker send what is new to the other server, or ask it for news. One such job is enough for a task. */
+export async function planSync(db: DB, organizationId: string, taskId: string, delaySeconds = 0, attempt = 0): Promise<void> {
+  const runAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
+  const [planned] = await db
+    .select({ id: jobs.id, runAt: jobs.runAt })
+    .from(jobs)
+    .where(inOrganization(jobs, organizationId, eq(jobs.type, 'a2a.sync'), eq(jobs.status, 'pending'), sql`json_extract(${jobs.payload}, '$.taskId') = ${taskId}`))
+    .limit(1)
+  const payload = { organizationId, taskId, attempt }
+  if (!planned) await db.insert(jobs).values({ id: generateId('job'), organizationId, type: 'a2a.sync', payload, runAt })
+  else if (runAt < planned.runAt) await db.update(jobs).set({ runAt, payload }).where(inOrganization(jobs, organizationId, eq(jobs.id, planned.id)))
 }
 
 /** The agents this one can give tasks to. */
@@ -98,8 +125,16 @@ export async function listDirectory(db: DB, organizationId: string, agentId: str
   const agent = await agentById(db, organizationId, agentId)
   const everyone = await db.select().from(agents).where(inOrganization(agents, organizationId)).orderBy(asc(agents.handle))
   const reachable = await agentsMayTalk(db, agent, everyone)
+  const outside = await db
+    .select()
+    .from(outsideAgents)
+    .where(inOrganization(outsideAgents, organizationId, eq(outsideAgents.agentId, agentId), isNotNull(outsideAgents.endpoint)))
+    .orderBy(asc(outsideAgents.handle))
   return {
-    data: everyone.filter((other) => reachable.has(other.id)).map(({ handle, name, description }) => ({ handle, name, description })),
+    data: [
+      ...everyone.filter((other) => reachable.has(other.id)).map(({ handle, name, description }) => ({ handle, name, description, trust: 'internal' as const })),
+      ...outside.map(({ handle, description }) => ({ handle, name: handle, description, trust: 'external' as const })),
+    ],
   }
 }
 
@@ -109,18 +144,24 @@ async function refuse(db: DB, agent: Agent, actor: string, target: string, code:
   throw new AppError('rate_limit_error', message, code, 429)
 }
 
-async function requireRoomForTask(db: DB, from: Agent, to: Agent, actor: string) {
-  const limits = { ...DEFAULT_LIMITS, ...from.limits }
+interface Party {
+  id: string
+  handle: string
+}
+
+/** `ours` is the agent whose limits count: the one that gives the task, or the one an outside agent calls. */
+async function requireRoomForTask(db: DB, ours: Agent, from: Party, to: Party, actor: string) {
+  const limits = { ...DEFAULT_LIMITS, ...ours.limits }
   const recent = await db
     .select({ to: tasks.toAgentId, total: count() })
     .from(tasks)
-    .where(inOrganization(tasks, from.organizationId, eq(tasks.fromAgentId, from.id), gte(tasks.createdAt, new Date(Date.now() - HOUR).toISOString())))
+    .where(inOrganization(tasks, ours.organizationId, eq(tasks.fromAgentId, from.id), gte(tasks.createdAt, new Date(Date.now() - HOUR).toISOString())))
     .groupBy(tasks.toAgentId)
   if ((recent.find((row) => row.to === to.id)?.total ?? 0) >= limits.tasksPerAgentPerHour) {
-    await refuse(db, from, actor, to.handle, 'agent_task_limit', `This agent has given ${to.handle} ${limits.tasksPerAgentPerHour} tasks in the last hour`)
+    await refuse(db, ours, actor, to.handle, 'agent_task_limit', `This agent has given ${to.handle} ${limits.tasksPerAgentPerHour} tasks in the last hour`)
   }
   if (recent.reduce((sum, row) => sum + row.total, 0) >= limits.tasksPerHour) {
-    await refuse(db, from, actor, to.handle, 'task_limit', `This agent has given out ${limits.tasksPerHour} tasks in the last hour`)
+    await refuse(db, ours, actor, to.handle, 'task_limit', `This agent has given out ${limits.tasksPerHour} tasks in the last hour`)
   }
 }
 
@@ -141,25 +182,48 @@ const reused = (messageId: string) =>
 const sameContent = (message: TaskMessage, content: Content) =>
   (message.text ?? '') === (content.text ?? '') && JSON.stringify(message.data ?? null) === JSON.stringify(content.data ?? null)
 
+type NewTask = Content & { contextId?: string }
+
 export async function createTask(
   db: DB,
   organizationId: string,
   fromAgentId: string,
-  input: Content & { to: string; contextId?: string },
+  input: NewTask & { to: string },
   { actor, asAgent }: TaskActor,
 ) {
   const from = await agentById(db, organizationId, fromAgentId)
   if (from.status === 'paused') throw new ForbiddenError('This agent is paused', 'agent_paused')
-  if (!input.text && !input.data) throw new ValidationError('Either text or data is required')
 
   const byId = input.to.startsWith('agt_') ? eq(agents.id, input.to) : eq(agents.handle, input.to)
   const [to] = await db.select().from(agents).where(inOrganization(agents, organizationId, byId)).limit(1)
-  if (to?.id === from.id) throw new ValidationError('An agent cannot give itself a task')
+  if (!to) {
+    const match = isOutside(input.to) ? eq(outsideAgents.id, input.to) : eq(outsideAgents.handle, input.to)
+    const [outside] = await db
+      .select()
+      .from(outsideAgents)
+      .where(inOrganization(outsideAgents, organizationId, eq(outsideAgents.agentId, from.id), match, isNotNull(outsideAgents.endpoint)))
+      .limit(1)
+    if (!outside) throw new NotFoundError('Agent', input.to)
+    return storeTask(db, from, from, outside, input, { actor, asAgent })
+  }
+  if (to.id === from.id) throw new ValidationError('An agent cannot give itself a task')
   // An agent that may not be reached looks the same as one that does not exist
-  if (!to || !(await agentsMayTalk(db, from, [to])).has(to.id)) {
-    if (to) await audit(db, organizationId, { actor, action: 'task.refused', agentId: from.id, target: to.handle, detail: { code: 'agent_blocked' } })
+  if (!(await agentsMayTalk(db, from, [to])).has(to.id)) {
+    await audit(db, organizationId, { actor, action: 'task.refused', agentId: from.id, target: to.handle, detail: { code: 'agent_blocked' } })
     throw new NotFoundError('Agent', input.to)
   }
+  return storeTask(db, from, from, to, input, { actor, asAgent })
+}
+
+/** A task that an agent on another server gives to one of ours. The invitation is what allows it. */
+export async function receiveTask(db: DB, from: OutsideAgent, input: NewTask) {
+  const to = await agentById(db, from.organizationId, from.agentId)
+  return storeTask(db, to, from, to, input, { actor: `outside:${from.id}`, asAgent: true })
+}
+
+async function storeTask(db: DB, ours: Agent, from: Party, to: Party, input: NewTask, { actor, asAgent }: TaskActor) {
+  const { organizationId } = ours
+  if (!input.text && !input.data) throw new ValidationError('Either text or data is required')
 
   /** A repeated request answers with the task it made the first time. */
   const repeated = async () => {
@@ -178,12 +242,17 @@ export async function createTask(
   const before = await repeated()
   if (before) return before
 
+  let remoteContextId: string | null = null
   if (input.contextId) {
     const mine = or(eq(tasks.fromAgentId, from.id), eq(tasks.toAgentId, from.id))
-    const [known] = await db.select({ id: tasks.id }).from(tasks).where(inOrganization(tasks, organizationId, eq(tasks.contextId, input.contextId), mine)).limit(1)
-    if (!known) throw new NotFoundError('Context', input.contextId)
+    const known = await db
+      .select({ to: tasks.toAgentId, remoteContextId: tasks.remoteContextId })
+      .from(tasks)
+      .where(inOrganization(tasks, organizationId, eq(tasks.contextId, input.contextId), mine))
+    if (known.length === 0) throw new NotFoundError('Context', input.contextId)
+    remoteContextId = known.find((task) => task.to === to.id && task.remoteContextId)?.remoteContextId ?? null
   }
-  if (asAgent) await requireRoomForTask(db, from, to, actor)
+  if (asAgent) await requireRoomForTask(db, ours, from, to, actor)
 
   const id = generateId('task')
   const messageRow = generateId('taskMessage')
@@ -191,11 +260,11 @@ export async function createTask(
     await db.batch([
       db.insert(tasks).values({
         id, organizationId, contextId: input.contextId ?? generateId('taskContext'), fromAgentId: from.id, toAgentId: to.id,
-        summary: (input.text ?? JSON.stringify(input.data)).slice(0, 200),
+        summary: (input.text ?? JSON.stringify(input.data)).slice(0, 200), remoteContextId,
       }),
       db.insert(taskMessages).values({
         id: messageRow, organizationId, taskId: id, agentId: from.id, messageId: input.messageId ?? null,
-        text: input.text ?? null, data: input.data ?? null, state: 'submitted',
+        text: input.text ?? null, data: input.data ?? null, state: 'submitted', delivery: isOutside(to.id) ? 'pending' : null,
       }),
     ])
   } catch (err) {
@@ -205,11 +274,14 @@ export async function createTask(
     throw err
   }
   const task = await findTask(db, organizationId, from.id, id)
-  await audit(db, organizationId, { actor, action: 'task.created', agentId: from.id, target: to.handle, detail: { task: id } })
+  await audit(db, organizationId, { actor, action: 'task.created', agentId: ours.id, target: isOutside(from.id) ? from.handle : to.handle, detail: { task: id } })
   await tell(db, task, to.id, 'task.received', 'submitted')
-  await planNotice(db, organizationId, from.id, 'tasks', messageRow)
+  await planNotice(db, organizationId, ours.id, 'tasks', messageRow)
   return present(db, organizationId, task)
 }
+
+/** The agent of ours in a task. At least one side is always ours. */
+const oursIn = (task: Task) => (isOutside(task.toAgentId) ? task.fromAgentId : isOutside(task.fromAgentId) ? task.toAgentId : null)
 
 /**
  * Moves a task on, but only from the state it was read in. When two copies of an agent take the same task, one of
@@ -258,7 +330,7 @@ export async function addTaskMessage(
 
   // The limit stops two agents that keep answering each other. Ending the task is always possible
   if (asAgent && !FINISHED.includes(state)) {
-    const agent = await agentById(db, organizationId, agentId)
+    const agent = await agentById(db, organizationId, oursIn(task) ?? agentId)
     const { messagesPerTask } = { ...DEFAULT_LIMITS, ...agent.limits }
     const [{ total }] = await db.select({ total: count() }).from(taskMessages).where(inOrganization(taskMessages, organizationId, eq(taskMessages.taskId, task.id)))
     if (total >= messagesPerTask) {
@@ -272,17 +344,18 @@ export async function addTaskMessage(
     await db.insert(taskMessages).values({
       id: messageRow, organizationId, taskId: task.id, agentId, messageId: input.messageId ?? null,
       text: input.text ?? null, data: input.data ?? null, state: input.state ?? (state !== task.state ? state : null),
+      delivery: !isWorker && isOutside(task.toAgentId) ? 'pending' : null,
     })
   } catch (err) {
     if (!isUniqueViolation(err, 'task_messages')) throw err
     return present(db, organizationId, await findTask(db, organizationId, agentId, taskId))
   }
   if (FINISHED.includes(state)) {
-    await audit(db, organizationId, { actor, action: `task.${state}`, agentId, target: task.id })
+    await audit(db, organizationId, { actor, action: `task.${state}`, agentId: oursIn(task) ?? agentId, target: task.id })
   }
   await tell(db, task, isWorker ? task.fromAgentId : task.toAgentId, 'task.updated', state)
   // Posted by the app of the agent that gave the task, so a conversation shows up once
-  if (hasContent) await planNotice(db, organizationId, task.fromAgentId, 'tasks', messageRow)
+  if (hasContent) await planNotice(db, organizationId, oursIn(task) ?? task.fromAgentId, 'tasks', messageRow)
   return present(db, organizationId, await findTask(db, organizationId, agentId, taskId))
 }
 
@@ -295,7 +368,7 @@ export async function cancelTask(db: DB, organizationId: string, agentId: string
   if (task.state === 'canceled') return present(db, organizationId, task)
   if (FINISHED.includes(task.state)) throw new ConflictError(`This task is ${task.state}`, 'task_closed')
   await move(db, task, 'canceled')
-  await audit(db, organizationId, { actor, action: 'task.canceled', agentId, target: task.id })
+  await audit(db, organizationId, { actor, action: 'task.canceled', agentId: oursIn(task) ?? agentId, target: task.id })
   await tell(db, task, task.toAgentId, 'task.canceled', 'canceled')
   return present(db, organizationId, { ...task, state: 'canceled' })
 }
@@ -328,7 +401,7 @@ export async function listTasks(
   db: DB,
   organizationId: string,
   agentId: string,
-  opts: { role?: Role; state?: TaskState; contextId?: string; limit?: number; cursor?: string } & Wait = {},
+  opts: { role?: Role; state?: TaskState; trust?: 'internal' | 'external'; contextId?: string; limit?: number; cursor?: string } & Wait = {},
 ) {
   const limit = Math.min(opts.limit || 25, 100)
   const [sent, received] = [eq(tasks.fromAgentId, agentId), eq(tasks.toAgentId, agentId)]
@@ -345,6 +418,8 @@ export async function listTasks(
             opts.role === 'sent' ? sent : opts.role === 'received' ? received : or(sent, received),
             opts.state ? eq(tasks.state, opts.state) : undefined,
             opts.contextId ? eq(tasks.contextId, opts.contextId) : undefined,
+            opts.trust === 'external' ? or(like(tasks.fromAgentId, 'oag_%'), like(tasks.toAgentId, 'oag_%')) : undefined,
+            opts.trust === 'internal' ? and(notLike(tasks.fromAgentId, 'oag_%'), notLike(tasks.toAgentId, 'oag_%')) : undefined,
             afterCursor(tasks, opts.cursor),
           ),
         )
