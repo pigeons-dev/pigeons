@@ -2,6 +2,8 @@ import { eq, inArray } from 'drizzle-orm'
 import { emails, contacts } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { requireOwnDomain } from '../../services/domain-policy.js'
+import { admit } from '../../services/sending.js'
+import { AppError } from '../../utils/errors.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { fireWebhooks } from '../../services/webhook-service.js'
@@ -34,7 +36,28 @@ export async function handleSendEmail(
     throw err
   }
 
-  const recipients = email.to as string[]
+  const fail = async (reason: string) => {
+    await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+    await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, reason })
+  }
+  // The day's limit was counted when the email was accepted. Since then an address may have bounced, or the
+  // organization may have been paused
+  let admitted: Set<string>
+  try {
+    const everyone = [...(email.to as string[]), ...((email.cc as string[] | null) ?? []), ...((email.bcc as string[] | null) ?? [])]
+    admitted = new Set(await admit(db, organizationId, everyone, { skipSuppressed: true }))
+  } catch (err) {
+    if (!(err instanceof AppError)) throw err
+    await fail(err.code === 'recipient_suppressed' ? 'suppressed' : err.code)
+    return
+  }
+  const stillWanted = (addresses: string[] | null) => (addresses ?? []).filter((address) => admitted.has(address.trim().toLowerCase()))
+
+  const recipients = stillWanted(email.to as string[])
+  if (recipients.length === 0) {
+    await fail('suppressed')
+    return
+  }
   const knownContacts = await db
     .select({ email: contacts.email, unsubscribed: contacts.unsubscribed })
     .from(contacts)
@@ -66,8 +89,8 @@ export async function handleSendEmail(
   const result = await sendEmail(config, {
     from: email.from,
     to: filteredTo,
-    cc: (email.cc as string[]) ?? undefined,
-    bcc: (email.bcc as string[]) ?? undefined,
+    cc: stillWanted(email.cc as string[] | null),
+    bcc: stillWanted(email.bcc as string[] | null),
     subject: email.subject,
     html,
     text: email.text ?? undefined,

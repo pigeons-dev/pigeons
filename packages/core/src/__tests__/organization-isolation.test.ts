@@ -20,6 +20,7 @@ import { createEmailRoutes } from '../routes/emails.js'
 import { createInboxRoutes } from '../routes/inboxes.js'
 import { createSequenceRoutes } from '../routes/sequences.js'
 import { createStatsRoutes } from '../routes/stats.js'
+import { createSuppressionRoutes } from '../routes/suppressions.js'
 import { createTemplateRoutes } from '../routes/templates.js'
 import { createTopicRoutes } from '../routes/topics.js'
 import { createWebhookRoutes } from '../routes/webhooks.js'
@@ -50,6 +51,7 @@ async function fill() {
   ids.apiKey = (await make('/api-keys', { name: 'runtime', agent: 'atlas' })).id
   ids.message = (await make(`/agents/atlas/messages`, { to: 'x@alpha.example', subject: 'Secret', text: 'Secret' })).id
   ids.contact = (await make('/contacts', { email: 'person@alpha.example' })).id
+  ids.suppression = (await make('/suppressions', { address: 'gone@alpha.example' })).id
   ids.template = (await make('/templates', { slug: 'welcome', name: 'W', subject: 'S', body: '<p>Hi</p>' })).id
   ids.topic = (await make('/topics', { name: 'News' })).id
   ids.webhook = (await make('/webhooks', { url: 'https://alpha.example/hook', events: ['email.sent'] })).id
@@ -127,6 +129,7 @@ const routers: Array<{ prefix: string; router: Router; id: () => string[] }> = [
   { prefix: '/inboxes', router: createInboxRoutes(db, multiConfig), id: () => [ids.inbox] },
   { prefix: '/sequences', router: createSequenceRoutes(db, multiConfig), id: () => [ids.sequence] },
   { prefix: '/stats', router: createStatsRoutes(db), id: () => [] },
+  { prefix: '/suppressions', router: createSuppressionRoutes(db), id: () => [ids.suppression, 'gone@alpha.example'] },
   { prefix: '/templates', router: createTemplateRoutes(db), id: () => [ids.template, 'welcome'] },
   { prefix: '/topics', router: createTopicRoutes(db), id: () => [ids.topic] },
   { prefix: '/webhooks', router: createWebhookRoutes(db), id: () => [ids.webhook] },
@@ -180,7 +183,7 @@ describe('another organization', () => {
     },
   )
 
-  it.each(['/agents', '/approvals', '/audit', '/rules', '/api-keys', '/campaigns', '/contacts', '/domains', '/emails', '/inboxes', '/sequences', '/templates', '/topics', '/webhooks'])(
+  it.each(['/agents', '/approvals', '/audit', '/rules', '/api-keys', '/campaigns', '/contacts', '/domains', '/emails', '/inboxes', '/sequences', '/suppressions', '/templates', '/topics', '/webhooks'])(
     'sees none of it in GET %s',
     async (path) => {
       const mine = await server.call(ownerKey, 'GET', path)

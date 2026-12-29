@@ -32,7 +32,7 @@ const policy = z.object({
 })
 const limit = z.number().int().min(0).max(100_000).optional()
 const limits = z.object({ perRecipientPerHour: limit, newRecipientsPerDay: limit, turnsPerThreadPerHour: limit,
-  messagesPerTask: limit, tasksPerAgentPerHour: limit, tasksPerHour: limit,
+  messagesPerTask: limit, tasksPerAgentPerHour: limit, tasksPerHour: limit, messagesPerHour: limit, messagesPerDay: limit,
 })
 
 export const ruleSchema = z.object({

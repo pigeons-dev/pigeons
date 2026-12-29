@@ -4,6 +4,7 @@ import {
   integer,
   index,
   uniqueIndex,
+  primaryKey,
 } from 'drizzle-orm/sqlite-core'
 
 /**
@@ -63,6 +64,15 @@ export const organizations = sqliteTable('organizations', {
   approverEmail: text('approver_email'),
   /** A line added to email sent with an agent key, such as one saying that an AI wrote it */
   aiNotice: text('ai_notice'),
+  /** `paused` stops all email the organization sends, see services/sending.ts */
+  sendingStatus: text('sending_status', { enum: ['active', 'paused'] }).notNull().default('active'),
+  sendingPausedReason: text('sending_paused_reason', { enum: ['bounce_rate', 'complaint_rate', 'operator'] }),
+  sendingPausedAt: text('sending_paused_at'),
+  /** Goes up when sending is resumed. Bounces and complaints are counted for each period, so a resumed organization starts clean */
+  sendingPeriod: integer('sending_period').notNull().default(0),
+  sendingWarnedAt: text('sending_warned_at'),
+  /** Recipients outside its own domains that it may write to in a day. Null is no limit */
+  dailyRecipientLimit: integer('daily_recipient_limit'),
   metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
   ...timestamps(),
 })
@@ -78,6 +88,9 @@ export interface AgentLimits {
   tasksPerAgentPerHour?: number
   /** New tasks for all agents together */
   tasksPerHour?: number
+  /** Everything the agent sends, by email and, counted apart, in Slack */
+  messagesPerHour?: number
+  messagesPerDay?: number
 }
 
 export const agents = sqliteTable(
@@ -524,8 +537,48 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   automatic: integer('automatic', { mode: 'boolean' }).notNull().default(false),
   /** Stopped by a contact rule. Kept for the operator and never shown to the agent */
   blocked: integer('blocked', { mode: 'boolean' }).notNull().default(false),
+  /** What became of a message that was sent, as far as SES reported it */
+  deliveryStatus: text('delivery_status', { enum: ['delivered', 'bounced', 'complained'] }),
+  deliveryUpdatedAt: text('delivery_updated_at'),
+  /** The recipients that did not get it, or that marked it as spam */
+  failedRecipients: text('failed_recipients', { mode: 'json' }).$type<string[]>(),
   ...timestamps(),
 })
+
+/**
+ * Addresses an organization no longer writes to: they do not exist (a hard bounce), their owner marked a message as
+ * spam, or an operator added them. Every way of sending email refuses them, see services/sending.ts.
+ */
+export const suppressions = sqliteTable(
+  'suppressions',
+  {
+    id: text('id').primaryKey(),
+    ...owner(),
+    address: text('address').notNull(),
+    reason: text('reason', { enum: ['bounce', 'complaint', 'manual'] }).notNull(),
+    /** What SES said about a bounce, or a note of the operator */
+    detail: text('detail'),
+    createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [uniqueIndex('suppressions_organization_address_unique').on(table.organizationId, table.address)],
+)
+
+/** What an organization sent on one day, and what came back. The daily limit and the pause for bad rates read these. */
+export const sendingCounters = sqliteTable(
+  'sending_counters',
+  {
+    ...owner(),
+    /** UTC day, as 2026-12-29 */
+    day: text('day').notNull(),
+    period: integer('period').notNull().default(0),
+    recipients: integer('recipients').notNull().default(0),
+    /** Those of them outside the organization's own domains */
+    outside: integer('outside').notNull().default(0),
+    bounces: integer('bounces').notNull().default(0),
+    complaints: integer('complaints').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.organizationId, table.day, table.period] })],
+)
 
 export const webhooks = sqliteTable('webhooks', {
   id: text('id').primaryKey(),

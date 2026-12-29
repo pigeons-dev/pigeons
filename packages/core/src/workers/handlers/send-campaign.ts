@@ -2,6 +2,8 @@ import { eq } from 'drizzle-orm'
 import { campaigns, contacts, emails, templates } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
+import { admit, isSendingStop } from '../../services/sending.js'
+import { AppError } from '../../utils/errors.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { formatSender } from '../../utils/address.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
@@ -73,6 +75,20 @@ export async function handleSendCampaign(
           stats.failed++
           continue
         }
+      }
+
+      try {
+        await admit(db, organizationId, [contact.email], { count: true })
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err
+        if (isSendingStop(err)) {
+          // The rest waits. Resuming the campaign continues with whoever has not got it yet
+          await db.update(campaigns).set({ status: 'paused', stats }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
+          await fireWebhooks(db, organizationId, 'campaign.paused', { campaign_id: campaignId, reason: err.code, stats })
+          return
+        }
+        stats.failed++
+        continue
       }
 
       const emailId = generateId('email')

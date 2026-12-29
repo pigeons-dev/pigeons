@@ -27,6 +27,7 @@ import { createUnsubscribeRoutes } from './routes/unsubscribe.js'
 import { createA2aRoutes } from './routes/a2a.js'
 import { createSlackEventRoutes } from './routes/slack-events.js'
 import { createStatsRoutes } from './routes/stats.js'
+import { createSuppressionRoutes } from './routes/suppressions.js'
 import { isMultiTenant } from './services/domain-policy.js'
 import { configureSlack } from './services/slack/client.js'
 import { configureEncryption } from './utils/secret-box.js'
@@ -92,6 +93,7 @@ export function createApp(db: DB, config: Config): Express {
   api.use('/api-keys', limit(rl.apiKeys), requireScopes(db, 'api_keys'), createApiKeyRoutes(db))
   api.use('/templates', limit(rl.templates), requireScopes(db, 'templates'), createTemplateRoutes(db))
   api.use('/contacts', limit(rl.contacts), requireScopes(db, 'contacts'), createContactRoutes(db))
+  api.use('/suppressions', limit(rl.contacts), requireScopes(db, 'suppressions'), createSuppressionRoutes(db))
   api.use('/inboxes', limit(rl.inboxes), requireScopes(db, 'inboxes'), createInboxRoutes(db, config))
   api.use('/webhooks', limit(rl.webhooks), requireScopes(db, 'webhooks'), createWebhookRoutes(db))
   api.use('/campaigns', limit(rl.campaigns), requireScopes(db, 'campaigns'), createCampaignRoutes(db, config))

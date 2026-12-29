@@ -10,6 +10,7 @@ import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { addresses, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
 import { renderTemplate, interpolateSubject } from '../services/template-renderer.js'
 import { resolveSender } from '../services/domain-policy.js'
+import { admit } from '../services/sending.js'
 import { shouldTrackOpens } from '../services/open-tracking.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -72,6 +73,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       const to = Array.isArray(body.to) ? body.to : [body.to]
       const id = generateId('email')
       const from = await resolveSender(db, config, organizationOf(req), body.from)
+      await admit(db, organizationOf(req), [...to, ...(body.cc ?? []), ...(body.bcc ?? [])], { count: true })
       const trackOpens = shouldTrackOpens(body.trackOpens, config)
 
       await db.insert(emails).values({
@@ -119,6 +121,11 @@ export function createEmailRoutes(db: DB, config: Config): Router {
     try {
       const bodySchema = z.array(sendEmailSchema).min(1).max(100)
       const items = bodySchema.parse(req.body)
+
+      // All of them first, so that a batch is queued whole or not at all
+      for (const item of items) {
+        await admit(db, organizationOf(req), [...[item.to].flat(), ...(item.cc ?? []), ...(item.bcc ?? [])], { count: true })
+      }
 
       const results = []
       for (const item of items) {

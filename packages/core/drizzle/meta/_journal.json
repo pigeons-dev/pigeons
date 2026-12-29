@@ -85,6 +85,13 @@
       "when": 1798511387329,
       "tag": "0011_agents_on_other_servers",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798558192974,
+      "tag": "0012_sending_protection",
+      "breakpoints": true
     }
   ]
 }

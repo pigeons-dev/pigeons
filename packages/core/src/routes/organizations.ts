@@ -15,23 +15,30 @@ import {
 import { audit } from '../services/audit.js'
 import { createContactRule, deleteContactRule, listContactRules } from '../services/contact-rules.js'
 import { ruleSchema } from './agents.js'
-import { ForbiddenError, ValidationError } from '../utils/errors.js'
+import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js'
+import { isMultiTenant } from '../services/domain-policy.js'
+import { pauseSending, resumeSending, sendingOf } from '../services/sending.js'
 import { grants } from '../utils/scopes.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
 const metadata = z.record(z.string(), z.unknown())
 
+/** Recipients outside its own domains that an organization may write to in a day. `null` takes the limit away */
+const dailyRecipientLimit = z.number().int().min(0).max(100_000_000).nullable()
+
 const createSchema = z.object({
   name: z.string().min(1).max(255),
   externalId: z.string().min(1).max(255).optional(),
   metadata: metadata.optional(),
+  dailyRecipientLimit: dailyRecipientLimit.optional(),
 })
 
 const updateSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   metadata: metadata.optional(),
   status: z.enum(['active', 'suspended']).optional(),
+  dailyRecipientLimit: dailyRecipientLimit.optional(),
 })
 
 const settingsSchema = z.object({
@@ -96,6 +103,27 @@ export function createOrganizationRoutes(db: DB, config: Config): Router {
     }
   })
 
+  // Whether the organization may send email, and how its mail has fared. Only the operator of the server decides here
+  router.get('/:id/sending', async (req, res, next) => {
+    try {
+      const organization = await getOrganization(db, req.params.id)
+      res.json(await sendingOf(db, organization.id))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/:id/sending/:change', async (req, res, next) => {
+    try {
+      const organization = await getOrganization(db, req.params.id)
+      if (req.params.change === 'pause') res.json(await pauseSending(db, organization.id, 'operator', 'platform'))
+      else if (req.params.change === 'resume') res.json(await resumeSending(db, organization.id, 'platform'))
+      else throw new NotFoundError('Endpoint', req.params.change)
+    } catch (err) {
+      next(err)
+    }
+  })
+
   router.post('/:id/api-keys', async (req, res, next) => {
     try {
       const { name } = z.object({ name: z.string().min(1) }).parse(req.body)
@@ -126,6 +154,30 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
       const organization = await getOrganization(db, organizationOf(req))
       // Who approves its messages, and the notes of the operator, are not for the agent
       res.json(callingAgent(req) ? { id: organization.id, name: organization.name } : organization)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.get('/sending', async (req, res, next) => {
+    try {
+      requireAdmin(req)
+      res.json(await sendingOf(db, organizationOf(req)))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  // On a server with several organizations a pause protects the others, so there only the operator lifts it
+  router.post('/sending/:change', async (req, res, next) => {
+    try {
+      requireAdmin(req)
+      const key = apiKeyOf(req)
+      if (isMultiTenant(config)) throw new ForbiddenError('Pausing and resuming needs the platform key', 'platform_key_required')
+      if (!grants(key.scopes ?? null, 'domains', 'write')) throw new ForbiddenError("This API key needs the 'domains:write' scope")
+      if (req.params.change === 'pause') res.json(await pauseSending(db, key.organizationId, 'operator', actorOf(req)))
+      else if (req.params.change === 'resume') res.json(await resumeSending(db, key.organizationId, actorOf(req)))
+      else throw new NotFoundError('Endpoint', req.params.change)
     } catch (err) {
       next(err)
     }

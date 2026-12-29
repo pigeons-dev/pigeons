@@ -53,6 +53,8 @@ const configSchema = z.object({
   /** Where Slack's API is. Only changed in tests */
   slackApiUrl: z.string().url().optional(),
   openTracking: z.boolean().default(false),
+  /** Pauses an organization whose mail bounces or is reported as spam too often. On unless PIGEONS_SENDING_PROTECTION is off */
+  sendingProtection: z.boolean().optional(),
   /**
    * How many proxies stand in front of the server (PIGEONS_TRUST_PROXY). They name the caller in X-Forwarded-For.
    * Without one, anyone could write that header, so it is only read when this is set.
@@ -102,6 +104,7 @@ export function loadConfig(): Config {
     // Only these mean yes. Any text used to, and so did "false"
     openTracking: ['true', '1', 'yes', 'on'].includes((process.env.PIGEONS_OPEN_TRACKING ?? '').trim().toLowerCase()),
     trustProxy: process.env.PIGEONS_TRUST_PROXY || undefined,
+    sendingProtection: !['false', '0', 'no', 'off'].includes((process.env.PIGEONS_SENDING_PROTECTION ?? '').trim().toLowerCase()),
     baseUrl: process.env.PIGEONS_BASE_URL,
   })
 

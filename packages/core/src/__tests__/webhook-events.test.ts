@@ -162,6 +162,36 @@ describe('webhook events', () => {
     await say({ type: 'app_uninstalled' })
     expect(await arrives('slack.disconnected')).toMatchObject({ agent_id: agent.id, error: 'app_uninstalled' })
 
+    // what became of mail from a mailbox, and what follows from bounces
+    const [sentByBot] = await server.db.select().from(schema.inboxMessages).where(eq(schema.inboxMessages.direction, 'outbound'))
+    const about = { mail: { messageId: sentByBot.sesMessageId } }
+    await ses({ eventType: 'Delivery', ...about, delivery: { timestamp: 't' } })
+    expect(await arrives('inbox.message.delivered')).toMatchObject({ agent_id: agent.id, message_id: sentByBot.id })
+    await ses({ eventType: 'Bounce', ...about, bounce: { bounceType: 'Permanent', bounceSubType: 'NoEmail', bouncedRecipients: [{ emailAddress: 'gone@x.example' }] } })
+    expect(await arrives('inbox.message.bounced')).toMatchObject({ message_id: sentByBot.id, recipients: ['gone@x.example'] })
+    expect(await arrives('suppression.created')).toMatchObject({ address: 'gone@x.example', reason: 'bounce' })
+    await ses({ eventType: 'Complaint', ...about, complaint: { complainedRecipients: [] } })
+    await arrives('inbox.message.complained')
+    // 3 in 100 bounced: worth a warning, not yet a pause
+    await server.db.update(schema.sendingCounters).set({ recipients: 1000, bounces: 29 })
+    await ses({ eventType: 'Bounce', ...about, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'gone2@x.example' }] } })
+    expect(await arrives('sending.warning')).toMatchObject({ recipients: 1000, bounce_rate: 0.03 })
+
+    // a day that is full stops a campaign where it is
+    const [{ outside }] = await server.db.select().from(schema.sendingCounters)
+    await server.db.update(schema.organizations).set({ dailyRecipientLimit: outside })
+    await admin('POST', '/contacts', { email: 'd@x.example' })
+    const second = (await admin('POST', '/campaigns', { name: 'D', subject: 'S' })).data
+    await admin('POST', `/campaigns/${second.id}/send`)
+    expect(await arrives('campaign.paused')).toMatchObject({ campaign_id: second.id, reason: 'daily_limit' })
+    await server.db.update(schema.organizations).set({ dailyRecipientLimit: null })
+
+    expect((await admin('POST', '/organization/sending/pause')).data.status).toBe('paused')
+    expect(await arrives('sending.paused')).toMatchObject({ reason: 'operator' })
+    expect((await admin('POST', '/emails', { to: 'a@x.example', subject: 'S', text: 'T' })).data.error.code).toBe('sending_paused')
+    expect((await admin('POST', '/organization/sending/resume')).data.status).toBe('active')
+    await arrives('sending.resumed')
+
     const missing = WEBHOOK_EVENTS.filter((event) => seen(event).length === 0)
     expect(missing).toEqual([])
   }, 20_000)

@@ -8,6 +8,9 @@ export const ses = {
   beforeSend: undefined as undefined | (() => Promise<void>),
 }
 
+/** Counted apart from `sent`, which tests empty: two messages must never share an id */
+let ids = 0
+
 export function mockSes() {
   const named = (name: string) => Object.assign(new Error(name), { name })
   const command = (kind: string) =>
@@ -21,7 +24,7 @@ export function mockSes() {
         if (kind === 'send') {
           await ses.beforeSend?.()
           ses.sent.push(input)
-          return { MessageId: `ses-${ses.sent.length}` }
+          return { MessageId: `ses-${++ids}` }
         }
         const known = ses.identities.has(input.EmailIdentity)
         if (kind === 'create') {

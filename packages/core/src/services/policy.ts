@@ -22,6 +22,8 @@ export const DEFAULT_LIMITS: Required<AgentLimits> = {
   messagesPerTask: 40,
   tasksPerAgentPerHour: 30,
   tasksPerHour: 100,
+  messagesPerHour: 50,
+  messagesPerDay: 200,
 }
 
 /**
@@ -297,6 +299,15 @@ async function overLimit(
       ),
     )
   const refuse = (status: 409 | 429, code: string, text: string): OutboundVerdict => ({ kind: 'refuse', status, code, message: text })
+
+  // Everything together, whoever it goes to: an agent that was talked into writing to many people stops here
+  if (sent.length >= limits.messagesPerDay) {
+    return refuse(429, 'day_limit', `This agent has sent ${sent.length} messages in the last day, which is its limit`)
+  }
+  const lastHour = sent.filter((row) => row.createdAt >= ago(HOUR)).length
+  if (lastHour >= limits.messagesPerHour) {
+    return refuse(429, 'hour_limit', `This agent has sent ${lastHour} messages in the last hour, which is its limit`)
+  }
 
   for (const address of recipients) {
     const theirs = sent.filter((row) => addressesOf(row).includes(address))

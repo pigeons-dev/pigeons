@@ -321,6 +321,22 @@ async function judge(db: DB, agent: Agent, target: Target, text: string, asAgent
         eq(slackMessages.channel, target.channel.id), gte(slackMessages.createdAt, ago(HOUR)), inArray(slackMessages.status, ['sending', 'sent', 'unknown']),
       ),
     )
+  const sent = await db
+    .select({ createdAt: slackMessages.createdAt })
+    .from(slackMessages)
+    .where(
+      inOrganization(
+        slackMessages, agent.organizationId, eq(slackMessages.agentId, agent.id), eq(slackMessages.direction, 'outbound'),
+        gte(slackMessages.createdAt, ago(24 * HOUR)), inArray(slackMessages.status, ['sending', 'sent', 'unknown']),
+      ),
+    )
+  if (sent.length >= limits.messagesPerDay) {
+    throw new AppError('rate_limit_error', `This agent has sent ${sent.length} messages in Slack in the last day, which is its limit`, 'day_limit', 429)
+  }
+  const lastHour = sent.filter((message) => message.createdAt >= ago(HOUR)).length
+  if (lastHour >= limits.messagesPerHour) {
+    throw new AppError('rate_limit_error', `This agent has sent ${lastHour} messages in Slack in the last hour, which is its limit`, 'hour_limit', 429)
+  }
   const here = recent.filter((message) => message.threadTs === target.thread)
   if (here.some((message) => message.text === text && message.createdAt >= ago(HOUR / 6))) {
     throw new ConflictError(`The same message was sent to ${target.name} in the last ten minutes`, 'duplicate_message')

@@ -4,6 +4,7 @@ import { inOrganization } from '../db/scope.js'
 import { audit } from './audit.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { judgeOutbound, type OutboundVerdict } from './policy.js'
+import { admit } from './sending.js'
 import { fireWebhooks } from './webhook-service.js'
 import { oneAtATime } from '../utils/one-at-a-time.js'
 import { generateId } from '../utils/id.js'
@@ -57,6 +58,18 @@ function withNotice<T extends { text?: string; html?: string }>(message: T, noti
     html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${line}</body>`) : html + line
   }
   return { ...message, text, html }
+}
+
+/** Writes down a refusal for a suppressed address, a paused organization or a full day, and passes it on. */
+async function refusedBySending<T>(db: DB, organizationId: string, agentId: string | undefined, actor: string, check: () => Promise<T>): Promise<T> {
+  try {
+    return await check()
+  } catch (err) {
+    if (err instanceof AppError) {
+      await audit(db, organizationId, { actor, action: 'message.refused', agentId, detail: { code: err.code } })
+    }
+    throw err
+  }
 }
 
 /**
@@ -131,6 +144,9 @@ async function send(
   }
   const to = Array.isArray(request.to) ? request.to : [request.to]
   const input = withNotice({ ...request, to, subject }, notice)
+  const everyone = [...to, ...(input.cc ?? [])]
+  // Before a person is asked to approve it: a message that can never go out should not wait for a decision
+  await refusedBySending(db, organizationId, agent?.id, sender.actor, () => admit(db, organizationId, everyone))
 
   if (agent) {
     const verdict = await judgeOutbound(
@@ -152,6 +168,8 @@ async function send(
     }
     if (verdict.kind === 'hold') return { held: true, hold: verdict, input }
   }
+
+  await refusedBySending(db, organizationId, agent?.id, sender.actor, () => admit(db, organizationId, everyone, { count: true }))
 
   const threadId =
     parent?.threadId ??

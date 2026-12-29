@@ -1,8 +1,8 @@
 import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, lt } from 'drizzle-orm'
-import { campaigns, contacts, jobs } from '../db/schema.js'
+import { eq, desc, lt, sql } from 'drizzle-orm'
+import { campaigns, contacts, emails, jobs } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
@@ -261,13 +261,23 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         throw new ValidationError('Only paused campaigns can be resumed')
       }
 
+      // Everyone the campaign is for, less those it already wrote to
+      const written = await db
+        .select({ to: emails.to })
+        .from(emails)
+        .where(inOrganization(emails, organizationOf(req), sql`json_extract(${emails.tags}, '$[0]') = 'campaign'`, sql`json_extract(${emails.tags}, '$[1]') = ${campaign.id}`))
+      const done = new Set(written.flatMap(({ to }) => to as string[]))
+      const everyone = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req)))
+      const remaining = (campaign.audienceFilter ? everyone.filter((c) => matchAudienceFilter(c, campaign.audienceFilter!)) : everyone)
+        .filter((c) => !c.unsubscribed && !c.bounced && !c.complained && !done.has(c.email))
+
       await db.update(campaigns).set({ status: 'sending' }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
       await db.insert(jobs).values({
         organizationId: organizationOf(req),
         id: generateId('job'),
         type: 'send_campaign',
-        payload: { campaignId: campaign.id, contactIds: [] },
+        payload: { campaignId: campaign.id, contactIds: remaining.map((c) => c.id) },
       })
 
       const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)

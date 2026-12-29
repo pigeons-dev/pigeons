@@ -18,12 +18,14 @@ import {
   jobs,
   outsideAgents,
   organizations,
+  sendingCounters,
   sequenceEnrollments,
   sequenceSteps,
   sequences,
   slackApps,
   slackMessages,
   subscriptionTopics,
+  suppressions,
   taskMessages,
   tasks,
   templates,
@@ -34,6 +36,7 @@ import {
 import { inOrganization } from '../db/scope.js'
 import { createApiKeyRecord } from './api-key-service.js'
 import { hasDomain, requireOwnDomain } from './domain-policy.js'
+import { DEFAULT_DAILY_RECIPIENTS } from './sending.js'
 import { awsClientConfig } from '../utils/aws.js'
 import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
@@ -59,12 +62,14 @@ export const ORGANIZATION_TABLES = [
   inboxes,
   jobs,
   outsideAgents,
+  sendingCounters,
   sequenceEnrollments,
   sequenceSteps,
   sequences,
   slackApps,
   slackMessages,
   subscriptionTopics,
+  suppressions,
   taskMessages,
   tasks,
   templates,
@@ -91,7 +96,7 @@ async function externalIdTaken(db: DB, externalId: string): Promise<ConflictErro
 /** Creates an organization with its first admin key. The key is returned here and cannot be read again. */
 export async function createOrganization(
   db: DB,
-  input: { name: string; externalId?: string; metadata?: Record<string, unknown> },
+  input: { name: string; externalId?: string; metadata?: Record<string, unknown>; dailyRecipientLimit?: number | null },
 ) {
   const id = generateId('organization')
   try {
@@ -100,6 +105,8 @@ export async function createOrganization(
       name: input.name,
       externalId: input.externalId ?? null,
       metadata: input.metadata ?? null,
+      // A new organization has no record yet, and it sends through the account everyone shares
+      dailyRecipientLimit: input.dailyRecipientLimit === undefined ? DEFAULT_DAILY_RECIPIENTS : input.dailyRecipientLimit,
     })
   } catch (err) {
     if (input.externalId && isUniqueViolation(err, 'organizations.external_id')) throw await externalIdTaken(db, input.externalId)
@@ -125,7 +132,7 @@ export async function listOrganizations(db: DB, opts: { limit?: number; cursor?:
 export async function updateOrganization(
   db: DB,
   id: string,
-  input: { name?: string; metadata?: Record<string, unknown>; status?: 'active' | 'suspended' },
+  input: { name?: string; metadata?: Record<string, unknown>; status?: 'active' | 'suspended'; dailyRecipientLimit?: number | null },
 ) {
   await getOrganization(db, id)
   await db

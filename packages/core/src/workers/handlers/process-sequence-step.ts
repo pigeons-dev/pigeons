@@ -10,6 +10,7 @@ import {
 } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
+import { admit, isSendingStop, suppressedAmong } from '../../services/sending.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
 import { generateId } from '../../utils/id.js'
@@ -76,7 +77,8 @@ export async function handleProcessSequenceStep(
     .where(inOrganization(contacts, organizationId, eq(contacts.id, enrollment.contactId)))
     .limit(1)
 
-  if (!contact || contact.unsubscribed || contact.bounced || contact.complained) {
+  const suppressed = contact ? (await suppressedAmong(db, organizationId, [contact.email])).length > 0 : false
+  if (!contact || contact.unsubscribed || contact.bounced || contact.complained || suppressed) {
     await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
     const seqStats = sequence.stats
     await db.update(sequences).set({
@@ -114,6 +116,17 @@ export async function handleProcessSequenceStep(
       unsubscribeLink,
       organizationId,
     )
+
+    try {
+      await admit(db, organizationId, [contact.email], { count: true })
+    } catch (err) {
+      if (!isSendingStop(err)) throw err
+      // Paused, or the day is full: the step is tried again in an hour, and the contact stays in the sequence
+      await db.insert(jobs).values({
+        organizationId, id: generateId('job'), type: 'process_sequence_step', payload: { enrollmentId, stepId }, runAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      })
+      return
+    }
 
     const from = await resolveSender(db, config, organizationId)
     const emailId = generateId('email')
