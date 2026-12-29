@@ -14,6 +14,7 @@ import { admit } from '../services/sending.js'
 import { shouldTrackOpens } from '../services/open-tracking.js'
 import { ATTACHMENT_LIMITS, downloadHeaders, prepareAttachments, storeAttachments } from '../services/attachments.js'
 import { emailFile } from '../services/message-files.js'
+import { MAX_HEADERS, fitsHeader } from '../services/email-sender.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -28,7 +29,12 @@ const sendEmailSchema = z.object({
   templateId: z.string().optional(),
   data: z.record(z.string(), z.unknown()).optional(),
   tags: z.array(z.string()).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
+  // Refused here, with a reason, and not by SES after the email was accepted
+  headers: z
+    .record(z.string(), z.string())
+    .refine((headers) => Object.keys(headers).length <= MAX_HEADERS, `An email takes at most ${MAX_HEADERS} headers`)
+    .refine((headers) => Object.entries(headers).every(([name, value]) => fitsHeader(name, value)), 'The name and value of a header are plain ASCII on one line, up to 996 characters together')
+    .optional(),
   scheduledAt: z.string().datetime().optional(),
   trackOpens: z.boolean().optional(),
   attachments: attachmentInputs.optional(),

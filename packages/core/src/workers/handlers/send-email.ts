@@ -78,10 +78,7 @@ export async function handleSendEmail(
 
   await db.update(emails).set({ status: 'sending' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
 
-  const headers: Record<string, string> = {
-    ...((email.headers as Record<string, string>) ?? {}),
-    'List-Unsubscribe': `<mailto:unsubscribe@${email.from.split('@')[1]}?subject=unsubscribe>`,
-  }
+  const headers = (email.headers as Record<string, string> | null) ?? {}
 
   let html = email.html ?? undefined
   if (html && email.trackOpens) {

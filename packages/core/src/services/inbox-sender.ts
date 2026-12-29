@@ -8,12 +8,12 @@ import { admit } from './sending.js'
 import { fireWebhooks } from './webhook-service.js'
 import { oneAtATime } from '../utils/one-at-a-time.js'
 import { generateId } from '../utils/id.js'
-import { sendEmail } from './email-sender.js'
+import { fitsHeader, sendEmail, wireMessageId } from './email-sender.js'
 import { loadAttachments, moveAttachments, prepareAttachments, storeAttachments, textOf, type Attachment, type AttachmentInput, type Owner } from './attachments.js'
 import {
-  generateMessageId,
   generateThreadIndex,
   buildReferences,
+  referencesHeader,
   isMessageId,
   resolveThread,
   incrementThreadCount,
@@ -204,18 +204,18 @@ async function send(
     (await resolveThread(db, organizationId, inboxId, { subject, from: inbox.emailAddress, to, direction: 'outbound' })).threadId
 
   // Threading headers, so the reply lands in the same conversation in the recipient's mail client
-  // Mail stored by an older version can hold ids that are not ids
-  const parentMessageId = isMessageId(parent?.messageId) ? parent.messageId : undefined
-  const messageId = generateMessageId(inbox.emailAddress.split('@')[1], threadId)
-  const references = parentMessageId ? buildReferences(parent?.references ?? [], parentMessageId) : [messageId]
+  // Mail stored by an older version can hold ids that are not ids, and for our own messages one that nobody ever saw
+  const parentMessageId = parent?.direction === 'outbound' && parent.sesMessageId ? wireMessageId(parent.sesMessageId, config.aws.region) : isMessageId(parent?.messageId) ? parent.messageId : undefined
+  const references = parentMessageId ? buildReferences(parent?.references ?? [], parentMessageId) : []
+  const topic = stripSubjectPrefix(subject) || subject
   const headers: Record<string, string> = {
-    'Message-ID': messageId,
     'Thread-Index': generateThreadIndex(parent?.headers?.['thread-index']),
-    'Thread-Topic': stripSubjectPrefix(subject) || subject,
+    // Only for mail programs that go by it, and only when it can be written as it is
+    ...(fitsHeader('Thread-Topic', topic) ? { 'Thread-Topic': topic } : {}),
   }
   if (parentMessageId) {
     headers['In-Reply-To'] = parentMessageId
-    headers['References'] = references.join(' ')
+    headers['References'] = referencesHeader(references)
   }
 
   const { messageId: sesMessageId } = await sendEmail(config, {
@@ -245,7 +245,7 @@ async function send(
     html: input.html ?? null,
     text: input.text ?? null,
     threadId,
-    messageId,
+    messageId: wireMessageId(sesMessageId, config.aws.region),
     inReplyTo: parentMessageId ?? null,
     references,
     sesMessageId,

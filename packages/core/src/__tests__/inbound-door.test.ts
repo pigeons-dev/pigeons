@@ -147,6 +147,13 @@ describe('storage', () => {
 })
 
 describe('what is kept of a message', () => {
+  it('says how to leave the list it came from', async () => {
+    s3.raw = 'From: ana@partner.example\r\nTo: door@example.com\r\nSubject: News\r\nList-Id: News <news.partner.example>\r\nList-Unsubscribe: <https://partner.example/u/1>,\r\n <mailto:leave@partner.example>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\nHello\r\n'
+    const { data } = await arrive()
+    const { data: message } = await server.call(server.defaultKey, 'GET', `/inboxes/${inboxId}/messages/${data.messageId}`)
+    expect(message).toMatchObject({ automatic: true, headers: { 'list-id': 'News <news.partner.example>', 'list-unsubscribe': '<https://partner.example/u/1>, <mailto:leave@partner.example>', 'list-unsubscribe-post': 'List-Unsubscribe=One-Click' } })
+  })
+
   it('is bounded, however many headers it has', async () => {
     s3.raw = `${Array.from({ length: 600 }, (_, i) => `X-H${i}: v`).join('\r\n')}\r\nFrom: ana@partner.example\r\nTo: door@example.com\r\nSubject: Many\r\n\r\nHello\r\n`
     const { data } = await arrive()

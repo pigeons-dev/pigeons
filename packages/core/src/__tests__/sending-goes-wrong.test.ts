@@ -223,3 +223,46 @@ describe('the picture that counts opens', () => {
     }
   })
 })
+
+describe('the headers of a message', () => {
+  const headersOf = (mail: any) => Object.fromEntries((mail.Content.Simple.Headers ?? []).map((one: { Name: string; Value: string }) => [one.Name.toLowerCase(), one.Value]))
+
+  it('keep an answer in its conversation, in the mail program of the person and here', async () => {
+    const { data: bot } = await admin('POST', '/agents', { handle: 'thread', email: 'thread@example.com', policy: { outbound: 'allow' } })
+    const send = (body: Record<string, unknown>) => admin('POST', '/agents/thread/messages', { to: 'ana@partner.example', text: 'T', ...body })
+    const first = (await send({ subject: 'Rechnung für März' })).data
+    // SES gives the message this id, and this is the one Ana's mail program knows
+    expect(first.messageId).toMatch(/^<0100[0-9a-z-]+@email\.amazonses\.com>$/)
+    expect(headersOf(ses.sent[0])).not.toHaveProperty('message-id')
+    expect(headersOf(ses.sent[0])).not.toHaveProperty('in-reply-to')
+
+    const follow = (await send({ inReplyTo: first.id, text: 'And one more thing' })).data
+    expect(headersOf(ses.sent[1])).toMatchObject({ 'in-reply-to': first.messageId, references: first.messageId })
+    expect(follow.threadId).toBe(first.threadId)
+
+    // Ana answers and changes the subject, so only the ids say where it belongs
+    const { resolveThread } = await import('../services/threading.js')
+    const answer = await resolveThread(server.db, 'org_default', bot.email.inboxId, { inReplyTo: follow.messageId, references: [first.messageId, follow.messageId], subject: 'Something else', from: 'ana@partner.example', to: ['thread@example.com'] })
+    expect(answer).toEqual({ threadId: first.threadId, isNew: false })
+  })
+
+  it('that an email brings are sent, and refused at once when SES would not take them', async () => {
+    const email = (headers: Record<string, string>) => admin('POST', '/emails', { to: 'a@b.example', subject: 'S', text: 'T', headers })
+    const { data } = await email({ 'X-Campaign': 'spring', 'Message-ID': '<mine@b.example>' })
+    await handleSendEmail(server.db, config, { emailId: data.id })
+    // A single email is no newsletter: it offers no way out that nobody listens to
+    expect(headersOf(ses.sent[0])).toEqual({ 'x-campaign': 'spring' })
+    for (const headers of [{ 'X-A': 'zwei\r\nBcc: x@y.example' }, { 'X-Ä': 'a' }, { 'X-A': 'für' }, { 'X A': 'a' }, { 'X-A': 'a'.repeat(996) }, Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`X-${i}`, 'a']))]) {
+      expect([Object.keys(headers)[0], (await email(headers)).status]).toEqual([Object.keys(headers)[0], 400])
+    }
+  })
+
+  it('let people leave a campaign with one click', async () => {
+    const person = await contact()
+    const { data: template } = await admin('POST', '/templates', { slug: `leave-${++count}`, name: 'N', subject: 'News', body: '<p>Hi</p>' })
+    const { data } = await admin('POST', '/campaigns', { name: 'News', templateId: template.id })
+    await server.db.update(schema.campaigns).set({ status: 'sending' }).where(eq(schema.campaigns.id, data.id))
+    await handleSendCampaign(server.db, config, { campaignId: data.id, contactIds: [person.id] })
+    expect(headersOf(ses.sent[0])).toMatchObject({ 'list-unsubscribe': expect.stringMatching(/^<https:\/\/pigeons\.example\.com\/v1\/u\/[\w-]+>$/), 'list-unsubscribe-post': 'List-Unsubscribe=One-Click' })
+  })
+})

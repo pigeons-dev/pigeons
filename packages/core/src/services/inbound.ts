@@ -316,7 +316,7 @@ export async function processInboundEmail(
     }
   })
 
-  const headers = headersToRecord(parsed.headers)
+  const headers = headersToRecord(parsed)
 
   // Store message
   const messageId = generateId('inboxMessage')
@@ -438,17 +438,21 @@ function soleSender(parsed: ParsedMail, readBySes: string[] | undefined): string
   return named.every(same) ? sender : null
 }
 
-function headersToRecord(headers: ParsedMail['headers']): Record<string, string> {
+function headersToRecord({ headers, headerLines }: ParsedMail): Record<string, string> {
   const result: Record<string, string> = {}
   let kept = 0
-  if (headers) {
-    headers.forEach((value, key) => {
-      if (kept >= MAX_HEADERS) return
-      const text = typeof value === 'string' ? value : value && typeof value === 'object' && 'text' in value ? (value as { text: unknown }).text : undefined
-      if (typeof text !== 'string') return
-      result[cut(key, 100)] = cut(text, MAX_HEADER_VALUE)
-      kept++
-    })
+  const keep = (name: string, value: string) => {
+    if (kept >= MAX_HEADERS) return
+    result[cut(name, 100)] = cut(value, MAX_HEADER_VALUE)
+    kept++
+  }
+  headers?.forEach((value, key) => {
+    const text = typeof value === 'string' ? value : value && typeof value === 'object' && 'text' in value ? (value as { text: unknown }).text : undefined
+    if (typeof text === 'string') keep(key, text)
+  })
+  // The parser gathers these into one value of its own. They say how to leave a list, so they are kept as written
+  for (const { key, line } of headerLines ?? []) {
+    if (key.startsWith('list-')) keep(key, line.slice(line.indexOf(':') + 1).replace(/\s+/g, ' ').trim())
   }
   return result
 }

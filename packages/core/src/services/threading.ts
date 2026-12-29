@@ -7,16 +7,6 @@ import type { DB } from '../db/index.js'
 
 const MAX_REFERENCES = 20
 
-export function generateMessageId(domain: string, threadId?: string): string {
-  const random = randomBytes(8).toString('hex')
-  const ts = Date.now().toString(36)
-  if (threadId) {
-    const encoded = Buffer.from(threadId).toString('base64url')
-    return `<tid.${encoded}.${ts}.${random}@${domain}>`
-  }
-  return `<${ts}.${random}@${domain}>`
-}
-
 /** A message id as mail programs write it. Ids come from other people's mail and go into the headers of an answer */
 export const isMessageId = (value: unknown): value is string => typeof value === 'string' && /^<[^<>\s]{1,250}>$/.test(value)
 
@@ -26,21 +16,17 @@ export function buildReferences(parentReferences: string[], parentMessageId: str
   return [chain[0], ...chain.slice(-(MAX_REFERENCES - 1))]
 }
 
-export function foldReferencesHeader(references: string[]): string {
-  if (references.length === 0) return ''
-  const lines: string[] = []
-  let current = references[0]
-  for (let i = 1; i < references.length; i++) {
-    if (current.length + 1 + references[i].length > 76) {
-      lines.push(current)
-      current = references[i]
-    } else {
-      current += ' ' + references[i]
-    }
-  }
-  lines.push(current)
-  return lines.join('\r\n ')
+/** The chain as one header. When it is too long for one, the first and the latest are what mail programs go by. */
+export function referencesHeader(references: string[]): string {
+  const room = 980
+  let latest = references.slice(1)
+  while (latest.length > 0 && [references[0], ...latest].join(' ').length > room) latest = latest.slice(1)
+  const line = [references[0], ...latest].join(' ')
+  return line.length <= room ? line : references[references.length - 1]
 }
+
+/** The SES id inside a Message-ID that SES wrote, or null for any other. */
+export const sesIdOf = (messageId: string): string | null => /^<([0-9a-z-]{20,100})@[a-z0-9-]+\.amazonses\.com>$/i.exec(messageId)?.[1] ?? null
 
 // Thread-Index: 22-byte base (6 bytes timestamp + 16 bytes GUID), base64-encoded
 // Child messages append 5-byte blocks for each reply level
@@ -77,16 +63,6 @@ export function stripSubjectPrefix(subject: string): string {
   ).trim()
 }
 
-export function extractThreadIdFromMessageId(messageId: string): string | null {
-  const match = messageId.match(/<tid\.([A-Za-z0-9_-]+)\./)
-  if (!match) return null
-  try {
-    return Buffer.from(match[1], 'base64url').toString()
-  } catch {
-    return null
-  }
-}
-
 export async function resolveThread(
   db: DB,
   organizationId: string,
@@ -107,27 +83,15 @@ export async function resolveThread(
   if (opts.references) candidateIds.push(...opts.references)
 
   if (candidateIds.length > 0) {
-    // Check for embedded thread IDs (our tid. format survives SES rewrite)
-    for (const id of candidateIds) {
-      const threadId = extractThreadIdFromMessageId(id)
-      if (threadId) {
-        const [existing] = await db
-          .select()
-          .from(threads)
-          .where(inOrganization(threads, organizationId, eq(threads.id, threadId), eq(threads.inboxId, inboxId)))
-          .limit(1)
-        if (existing) return { threadId, isNew: false }
-      }
-    }
-
-    // Match against stored messageId or sesMessageId on inbox_messages
+    // An answer to a message of ours names the id that SES gave it
+    const sesIds = [...candidateIds, ...candidateIds.map(sesIdOf).filter((id): id is string => id !== null)]
     const matches = await db
       .select({ threadId: inboxMessages.threadId })
       .from(inboxMessages)
       .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId),
           or(
             inArray(inboxMessages.messageId, candidateIds),
-            inArray(inboxMessages.sesMessageId, candidateIds),
+            inArray(inboxMessages.sesMessageId, sesIds),
           )))
       .limit(1)
 

@@ -8,10 +8,7 @@ import { generateId } from '../utils/id.js'
 import {
   resolveThread,
   incrementThreadCount,
-  generateMessageId,
-  extractThreadIdFromMessageId,
   buildReferences,
-  foldReferencesHeader,
   stripSubjectPrefix,
   generateThreadIndex,
 } from '../services/threading.js'
@@ -78,36 +75,7 @@ describe('resolveThread', () => {
     inboxId = await createTestInbox('resolve-test')
   })
 
-  it('finds thread via embedded tid in InReplyTo', async () => {
-    const threadId = await insertThread(inboxId)
-    const messageIdWithTid = generateMessageId('example.com', threadId)
-
-    const result = await resolveThread(db, 'org_default', inboxId, {
-      inReplyTo: messageIdWithTid,
-      from: 'reply@example.com',
-      to: ['resolve-test@mail.example.com'],
-    })
-
-    expect(result.threadId).toBe(threadId)
-    expect(result.isNew).toBe(false)
-  })
-
-  it('finds thread via embedded tid in References array', async () => {
-    const threadId = await insertThread(inboxId)
-    const messageIdWithTid = generateMessageId('example.com', threadId)
-    const otherRef = '<random-id-1234@someserver.com>'
-
-    const result = await resolveThread(db, 'org_default', inboxId, {
-      references: [otherRef, messageIdWithTid],
-      from: 'reply@example.com',
-      to: ['resolve-test@mail.example.com'],
-    })
-
-    expect(result.threadId).toBe(threadId)
-    expect(result.isNew).toBe(false)
-  })
-
-  it('falls back to messageId lookup when no tid found', async () => {
+  it('finds the thread by the id of a message in it', async () => {
     const threadId = await insertThread(inboxId)
     const storedMsgId = '<stored-msg-id-1@example.com>'
     await insertMessage(inboxId, threadId, { messageId: storedMsgId })
@@ -122,10 +90,11 @@ describe('resolveThread', () => {
     expect(result.isNew).toBe(false)
   })
 
-  it('falls back to sesMessageId lookup', async () => {
+  it('finds the thread of a message of ours by the id that SES gave it, as the answer names it', async () => {
     const threadId = await insertThread(inboxId)
-    const sesId = '<ses-0100abc@us-east-1.amazonses.com>'
-    await insertMessage(inboxId, threadId, { sesMessageId: sesId })
+    // What SES returns, and what a person's mail program then answers to
+    const kept = '010001a2c3f3e722-ce39b047-5f21-443a-85ba-708bf63f816f-000000', sesId = `<${kept}@email.amazonses.com>`
+    await insertMessage(inboxId, threadId, { sesMessageId: kept })
 
     const result = await resolveThread(db, 'org_default', inboxId, {
       inReplyTo: sesId,
@@ -233,24 +202,7 @@ describe('resolveThread', () => {
     expect(result.isNew).toBe(true)
   })
 
-  it('prioritizes tid match over messageId match', async () => {
-    const tidThread = await insertThread(inboxId, { subject: 'tid-priority' })
-    const msgIdThread = await insertThread(inboxId, { subject: 'msgid-priority' })
-
-    const tidRef = generateMessageId('example.com', tidThread)
-    const storedMsgId = '<priority-msg@example.com>'
-    await insertMessage(inboxId, msgIdThread, { messageId: storedMsgId })
-
-    const result = await resolveThread(db, 'org_default', inboxId, {
-      references: [storedMsgId, tidRef],
-      from: 'user@example.com',
-      to: ['resolve-test@mail.example.com'],
-    })
-
-    expect(result.threadId).toBe(tidThread)
-  })
-
-  it('handles corrupted tid gracefully and falls through', async () => {
+  it('starts a new thread for an id that is none', async () => {
     const corruptRef = '<tid.!!!invalid-base64!!!.abc.1234@example.com>'
 
     const result = await resolveThread(db, 'org_default', inboxId, {
@@ -324,43 +276,6 @@ describe('incrementThreadCount', () => {
   })
 })
 
-describe('generateMessageId edge cases', () => {
-  it('different domains produce different suffixes', () => {
-    const a = generateMessageId('alpha.com')
-    const b = generateMessageId('beta.com')
-    expect(a).toContain('@alpha.com>')
-    expect(b).toContain('@beta.com>')
-  })
-
-  it('thread ID round-trips through encode/decode', () => {
-    const threadId = 'thr_abcdefghij1234567890'
-    const msgId = generateMessageId('example.com', threadId)
-    const extracted = extractThreadIdFromMessageId(msgId)
-    expect(extracted).toBe(threadId)
-  })
-
-  it('handles thread IDs with special characters', () => {
-    const threadId = 'thr_abc+def/ghi=jkl'
-    const msgId = generateMessageId('example.com', threadId)
-    const extracted = extractThreadIdFromMessageId(msgId)
-    expect(extracted).toBe(threadId)
-  })
-})
-
-describe('extractThreadIdFromMessageId edge cases', () => {
-  it('returns null for empty string', () => {
-    expect(extractThreadIdFromMessageId('')).toBeNull()
-  })
-
-  it('returns null for plain email address', () => {
-    expect(extractThreadIdFromMessageId('user@example.com')).toBeNull()
-  })
-
-  it('returns null for angle-bracketed non-tid', () => {
-    expect(extractThreadIdFromMessageId('<abc123@example.com>')).toBeNull()
-  })
-})
-
 describe('buildReferences edge cases', () => {
   it('handles exact boundary of 20 entries', () => {
     const chain = Array.from({ length: 19 }, (_, i) => `<msg${i}@ex.com>`)
@@ -389,32 +304,6 @@ describe('buildReferences edge cases', () => {
   it('single parent with no chain', () => {
     const refs = buildReferences([], '<root@ex.com>')
     expect(refs).toEqual(['<root@ex.com>'])
-  })
-})
-
-describe('foldReferencesHeader edge cases', () => {
-  it('single very long reference stays on one line', () => {
-    const longRef = `<${'a'.repeat(100)}@example.com>`
-    const result = foldReferencesHeader([longRef])
-    expect(result).toBe(longRef)
-  })
-
-  it('two short references fit on one line', () => {
-    const refs = ['<a@x.com>', '<b@x.com>']
-    const result = foldReferencesHeader(refs)
-    expect(result).toBe('<a@x.com> <b@x.com>')
-    expect(result).not.toContain('\r\n')
-  })
-
-  it('folds correctly when each ref is near the 76-char limit', () => {
-    const refs = [
-      `<${'a'.repeat(30)}@example.com>`,
-      `<${'b'.repeat(30)}@example.com>`,
-      `<${'c'.repeat(30)}@example.com>`,
-    ]
-    const result = foldReferencesHeader(refs)
-    // Each ref is ~44 chars; two exceed 76 so they should fold
-    expect(result.split('\r\n ').length).toBeGreaterThan(1)
   })
 })
 

@@ -548,7 +548,7 @@ describe('a header an API call adds to an email', () => {
       text: 'T',
       headers: { 'X-Campaign': 'spring', Sender: 'boss@other.example', 'resent-from': 'boss@other.example', 'Resent-Sender ': 'boss@other.example', FROM: 'boss@other.example', 'Return-Path': 'boss@other.example' },
     })
-    expect(ses.sent[0].Headers).toEqual([{ Name: 'X-Campaign', Value: 'spring' }])
+    expect(ses.sent[0].Content.Simple.Headers).toEqual([{ Name: 'X-Campaign', Value: 'spring' }])
   })
 })
 
