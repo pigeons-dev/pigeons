@@ -425,8 +425,8 @@ export function createPigeonsMcpServer(options: PigeonsMcpOptions): McpServer {
     'create_inbox',
     'Create a new agent inbox with a real email address.',
     {
-      name: z.string().describe('Inbox name (used to derive the email address)'),
-      emailAddress: z.string().optional().describe('Explicit email address (optional)'),
+      name: z.string().describe('Inbox name'),
+      emailAddress: z.string().describe('Its email address, at a domain that is set up on this server'),
       description: z.string().optional().describe('Description of the inbox purpose'),
       webhookUrl: z.string().optional().describe('URL to receive inbound message webhooks'),
       metadata: z.record(z.string(), z.unknown()).optional().describe('Arbitrary key-value metadata'),

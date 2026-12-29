@@ -32,6 +32,14 @@ pnpm --filter @pigeons/core test -- --run src/__tests__/emails.test.ts
 
 Unit tests use in-memory SQLite and do not require AWS credentials.
 
+Some tests list everything there is and fail when something new is missing from them. That is on purpose:
+
+- **A new API route** needs its router in `organization-isolation.test.ts`, which asks every route with every kind of key. Then run `UPDATE_ROUTES=1 pnpm --filter @pigeons/core test` to write it down in `api-routes.json`, and copy that file to `contract/` in the SDK repository.
+- **A new CLI command** needs a line in `packages/cli/src/__tests__/commands.test.ts` with what it asks the server.
+- **A new MCP tool** that changes something needs a line in `packages/mcp/src/__tests__/server.test.ts`.
+
+`pnpm --filter @pigeons/core test:coverage` shows what no test runs.
+
 ### E2E tests
 
 E2E tests run against real AWS SES and require credentials. See `e2e/README.md` for setup.
