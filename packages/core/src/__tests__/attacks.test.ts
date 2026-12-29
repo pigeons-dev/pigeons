@@ -170,6 +170,15 @@ describe('the log', () => {
   })
 })
 
+describe('an agent key', () => {
+  it('learns only the name of its organization', async () => {
+    await admin('PATCH', '/organization', { approverEmail: 'boss@example.com' })
+    const { data: key } = await admin('POST', '/api-keys', { name: 'k', agent: (await agent()).handle })
+    expect((await server.call(key.key, 'GET', '/organization')).data).toEqual({ id: 'org_default', name: 'Default' })
+    await admin('PATCH', '/organization', { approverEmail: null })
+  })
+})
+
 describe('reading the database', () => {
   it('does not give away a secret from a stored response', async () => {
     const headers = { 'idempotency-key': 'k-1' }

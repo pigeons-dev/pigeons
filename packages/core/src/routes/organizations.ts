@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
+import { callingAgent, actorOf, apiKeyOf, organizationOf, requireAdmin } from '../middleware/context.js'
 import { createApiKeyRecord } from '../services/api-key-service.js'
 import {
   createOrganization,
@@ -122,7 +122,9 @@ export function createOwnOrganizationRoutes(db: DB, config: Config): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      res.json(await getOrganization(db, organizationOf(req)))
+      const organization = await getOrganization(db, organizationOf(req))
+      // Who approves its messages, and the notes of the operator, are not for the agent
+      res.json(callingAgent(req) ? { id: organization.id, name: organization.name } : organization)
     } catch (err) {
       next(err)
     }
