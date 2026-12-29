@@ -11,7 +11,7 @@ export interface Approval {
   recipients: string[]
   reason: string | null
   channel: 'email' | 'slack'
-  message: { toName?: string; to: string[]; cc?: string[]; subject?: string; text?: string; html?: string }
+  message: { toName?: string; to: string[]; cc?: string[]; subject?: string; text?: string; html?: string; attachments?: Array<{ id: string; filename: string; size: number }> }
   expiresAt: string
   decidedBy: string | null
   decisionReason: string | null
@@ -80,6 +80,7 @@ approvalsCommand
       console.log(
         `Held:     ${{ new_recipient: 'the agent has not talked to', sender_check_failed: 'the sender check failed for', sender_not_confirmed: 'nobody could confirm the sender', secret_found: 'it seems to hold a password or a key, and goes to', data_in_link: 'a link in it carries data in its address, and it goes to', outside_workspace: 'people outside your workspace can read' }[approval.why]} ${approval.channel === 'slack' ? toOf(approval) : approval.recipients.join(', ')}`,
       )
+      for (const file of message.attachments ?? []) console.log(`File:     ${file.id}  ${file.filename} (${file.size} bytes)`)
       if (approval.reason) console.log(`Agent:    ${approval.reason}`)
       if (approval.decisionReason) console.log(`Reason:   ${approval.decisionReason}`)
       console.log(`Expires:  ${approval.expiresAt}, and is then not sent`)

@@ -110,6 +110,7 @@ const COMMANDS: Array<[string, string[]]> = [
   ['agent rules add all --block spam.example --direction inbound', ['POST /v1/rules {"action":"block","match":"spam.example","direction":"inbound"}']],
   ['agent rules remove atlas rul_1', ['DELETE /v1/agents/atlas/rules/rul_1']],
   ['agent get ../api-keys', ['GET /v1/agents/..%2Fapi-keys']],
+  ['agent message atlas imsg_1', ['GET /v1/agents/atlas/messages/imsg_1']],
   ['agent messages me', ['GET /v1/agents/me/messages?limit=25']],
   ['approvals list', ['GET /v1/approvals?limit=25&status=pending']],
   ['approvals show apr_1', ['GET /v1/approvals/apr_1']],
@@ -245,4 +246,58 @@ describe('when something goes wrong', () => {
     expect(again.code).toBe(1)
     expect(readFileSync(file, 'utf8')).toBe('mine')
   }, 30_000)
+})
+
+describe('files', () => {
+  it('go along with a message when they are named, as they are on disk', async () => {
+    writeFileSync(join(home, 'report.pdf'), Buffer.from([37, 80, 68, 70, 0, 255]))
+    writeFileSync(join(home, 'notes.txt'), 'Hi')
+    expect((await pigeons(['agent', 'send', 'atlas', '--to', 'a@example.com', '--subject', 'S', '--text', 'T', '--attach', 'report.pdf', '--attach', join(home, 'notes.txt')])).code).toBe(0)
+    expect((await pigeons(['send', '--to', 'a@example.com', '--subject', 'S', '--text', 'T', '--attach', 'notes.txt'])).out).toContain('with 1 file(s)')
+    expect(asked).toEqual([
+      'POST /v1/agents/atlas/messages {"to":["a@example.com"],"subject":"S","text":"T","attachments":[{"filename":"report.pdf","content":"JVBERgD/"},{"filename":"notes.txt","content":"SGk="}]}',
+      'POST /v1/emails {"to":"a@example.com","subject":"S","text":"T","attachments":[{"filename":"notes.txt","content":"SGk="}]}',
+    ])
+  }, 30_000)
+
+  it('are not sent when one cannot be read, or when they are too large together', async () => {
+    writeFileSync(join(home, 'large.bin'), Buffer.alloc(11 * 1024 * 1024))
+    for (const [file, why] of [['missing.pdf', 'Cannot read missing.pdf'], ['.', 'Cannot read .'], ['large.bin', '10 MB together']]) {
+      const { code, out } = await pigeons(['agent', 'send', 'atlas', '--to', 'a@example.com', '--subject', 'S', '--text', 'T', '--attach', file])
+      expect([file, code, out.includes(why)]).toEqual([file, 1, true])
+    }
+    expect(asked).toEqual([])
+  }, 30_000)
+})
+
+describe('a file that someone sent', () => {
+  /** Answers the next request with a file of this name, as the server does */
+  const serve = (name: string, content: Buffer) => {
+    api.removeAllListeners('request')
+    api.on('request', (req, res) => {
+      asked.push(`${req.method} ${req.url}`)
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="x"; filename*=UTF-8''${encodeURIComponent(name)}`, 'x-attachment-content-type': 'application/pdf' }).end(content)
+    })
+  }
+
+  it('is saved in this folder for its owner only, whatever name and folder it claims, and never over another file', async () => {
+    const bytes = Buffer.from([37, 80, 68, 70, 0, 255])
+    for (const [claimed, saved] of [['invoice.pdf', 'invoice.pdf'], ['../../.ssh/authorized_keys', 'authorized_keys'], ['.zshrc', '_zshrc'], ['C:\\Users\\x\\run.cmd', 'run.cmd'], ['...', '_'], ['a\u0007b.txt', 'a_b.txt']]) {
+      serve(claimed, bytes)
+      const { code, out } = await pigeons(['agent', 'attachment', 'atlas', 'imsg_1', '0'])
+      expect([claimed, code]).toEqual([claimed, 0])
+      expect(out).toContain(`Wrote ${saved} (6 bytes`)
+      expect(readFileSync(join(home, saved)).equals(bytes)).toBe(true)
+      expect(statSync(join(home, saved)).mode & 0o777).toBe(0o600)
+    }
+    expect(asked[0]).toBe('GET /v1/agents/atlas/messages/imsg_1/attachments/0')
+
+    // The same name again: the file that is there stays
+    writeFileSync(join(home, 'mine.pdf'), 'mine')
+    serve('mine.pdf', bytes)
+    const again = await pigeons(['agent', 'attachment', 'atlas', 'imsg_1', '0'])
+    expect([again.code, again.out.includes('already there'), readFileSync(join(home, 'mine.pdf'), 'utf8')]).toEqual([1, true, 'mine'])
+    expect((await pigeons(['agent', 'attachment', 'atlas', 'imsg_1', '0', '--out', 'other.pdf'])).code).toBe(0)
+    expect(readFileSync(join(home, 'other.pdf')).equals(bytes)).toBe(true)
+  }, 60_000)
 })

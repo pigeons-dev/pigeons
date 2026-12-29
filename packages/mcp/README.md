@@ -2,7 +2,7 @@
 
 # @pigeons/mcp
 
-An MCP server for [Pigeons](https://github.com/pigeons-dev/pigeons), the open source, self-hosted email platform for developers and AI agents. It gives Claude and any other MCP client 49 tools to send email, manage agents, work their inboxes, reply in threads, and run contacts, campaigns and sequences on your own Pigeons server.
+An MCP server for [Pigeons](https://github.com/pigeons-dev/pigeons), the open source, self-hosted email platform for developers and AI agents. It gives Claude and any other MCP client 50 tools to send email, manage agents, work their inboxes, reply in threads, and run contacts, campaigns and sequences on your own Pigeons server.
 
 You need a running Pigeons server and an API key. See [Quick start](https://github.com/pigeons-dev/pigeons#quick-start).
 

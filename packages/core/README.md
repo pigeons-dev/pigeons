@@ -290,6 +290,15 @@ Everything is in your database and your S3 bucket. The database file is created 
 
 Deleting a person, exporting and shortening the time need an admin key without scopes. The log names the domain an error is about and not the address.
 
+## Attachments
+
+`attachments` on `POST /v1/emails`, `/v1/emails/batch`, `/v1/agents/:agent/messages` and `/v1/inboxes/:id/messages` takes up to 10 files and 10 MB, each as `{ "filename", "content" }` with the content as base64. A message lists its files, and `GET .../messages/:id/attachments/:attachmentId` returns one: a sent file by its `att_` id, a received one by its place in the message (`0`, `1`, ...).
+
+- Programs, scripts and shortcuts are refused. So are names with a folder, a line break or reversed text.
+- A text file with a credential in it holds an agent's message for approval, like a credential in the text. A held message keeps its files, and the approver can open them.
+- A file is always served as a download, and an agent gets only the files of mail it may read.
+- The content of a sent file is cleared 30 days after sending. A received file is read from the original message in S3.
+
 ## Templates
 
 A template body is one of two kinds, and both work for single emails, campaigns and sequences:

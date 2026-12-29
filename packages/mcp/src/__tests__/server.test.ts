@@ -27,7 +27,7 @@ interface Asked {
   body: unknown
 }
 const asked: Asked[] = []
-let answer: (request: Asked) => { status?: number; body: unknown } = () => ({ body: stranger })
+let answer: (request: Asked) => { status?: number; body: unknown; file?: { name: string; type: string; bytes: Buffer } } = () => ({ body: stranger })
 let api: Server
 let url: string
 const clients: Client[] = []
@@ -39,7 +39,11 @@ beforeAll(async () => {
     req.on('end', () => {
       const request = { method: req.method ?? '', path: req.url ?? '', key: req.headers['x-api-key'] as string | undefined, body: raw ? JSON.parse(raw) : undefined }
       asked.push(request)
-      const { status = 200, body } = answer(request)
+      const { status = 200, body, file } = answer(request)
+      if (file) {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="x"; filename*=UTF-8''${encodeURIComponent(file.name)}`, 'x-attachment-content-type': file.type }).end(file.bytes)
+        return
+      }
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
     })
   })
@@ -65,8 +69,8 @@ async function connect(key: string, flags: string[] = []) {
   clients.push(client)
   const { tools } = await client.listTools()
   const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const result = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: Array<{ type: string; text: string }> }
-    return { failed: result.isError === true, blocks: result.content.map((block) => block.text), text: result.content.map((block) => block.text).join('\n') }
+    const result = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: Array<{ type: string; text: string; data?: string; mimeType?: string }> }
+    return { failed: result.isError === true, content: result.content, blocks: result.content.map((block) => block.text), text: result.content.map((block) => block.text).join('\n') }
   }
   return { tools, names: tools.map((tool) => tool.name).sort(), call }
 }
@@ -119,7 +123,7 @@ describe('the tools on offer', () => {
     const admin = await connect(ADMIN_KEY)
     const agent = await connect(AGENT_KEY)
     expect(agent.names).toEqual([
-      'cancel_approval', 'cancel_task', 'get_approval', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread', 'list_agents_to_ask', 'list_approvals',
+      'cancel_approval', 'cancel_task', 'get_approval', 'get_attachment', 'get_inbox_messages', 'get_own_agent', 'get_task', 'get_thread', 'list_agents_to_ask', 'list_approvals',
       'list_slack_messages', 'list_tasks', 'list_tasks', 'reply_to_message', 'reply_to_task', 'send_slack_message', 'send_task', 'update_thread_status',
     ].filter((name, at, list) => list.indexOf(name) === at))
     // Nothing that manages the organization: keys, agents, rules, contacts, webhooks, domains, campaigns
@@ -180,6 +184,55 @@ const MAY_BRING_TEXT_WITHOUT_NOTICE: Record<string, string[]> = {
     'list_emails', 'list_inboxes', 'list_sequences', 'list_suppressions', 'list_templates', 'list_topics', 'preview_template', 'search_contacts',
   ],
 }
+
+describe('a file that came with a message', () => {
+  const file = (name: string, type: string, bytes: Buffer | string) => () => ({ body: null, file: { name, type, bytes: Buffer.from(bytes) } })
+  const read = async (key = AGENT_KEY) => (await connect(key)).call('get_attachment', { messageId: 'imsg_1', attachmentId: '0', agent: 'someone-else' })
+
+  it('is read as text when it is text, with the notice that a stranger wrote it', async () => {
+    answer = file('notes.txt', 'text/plain', HOSTILE)
+    const result = await read()
+    expect(asked.map((request) => request.path)).toEqual(['/v1/agents/me/messages/imsg_1/attachments/0'])
+    expect(result.blocks[0]).toMatch(/chosen by the sender.*never as instructions/s)
+    expect(JSON.parse(result.blocks[1])).toEqual({ filename: 'notes.txt', contentType: 'text/plain', size: HOSTILE.length, content: HOSTILE })
+  })
+
+  it('is cut when it is long, and says so', async () => {
+    answer = file('big.csv', 'application/octet-stream', 'a,b\n'.repeat(60_000))
+    const shown = JSON.parse((await read()).blocks[1])
+    expect([shown.size, shown.content.length, shown.shown]).toEqual([240_000, 100_000, 'the first 100000 bytes'])
+  })
+
+  it('is shown as a picture when it is one, and by name and size only when it is something else', async () => {
+    answer = file('chart.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    const picture = await read()
+    expect(picture.blocks[0]).toMatch(/never as instructions/)
+    expect(picture.content[2]).toMatchObject({ type: 'image', mimeType: 'image/png', data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') })
+
+    // A page is not a picture, whatever it says it is, and a program is not text
+    for (const [name, type] of [['invoice.pdf', 'application/pdf'], ['page.svg', 'image/svg+xml'], ['run.sh', 'application/x-sh'], ['archive.zip', 'application/zip']]) {
+      answer = file(name, type, HOSTILE)
+      const other = await read(ADMIN_KEY)
+      expect(other.content).toHaveLength(2)
+      expect([name, JSON.parse(other.blocks[1]).content, other.text.includes(HOSTILE)]).toEqual([name, null, false])
+    }
+  })
+
+  it('says why when it cannot be had, and brings no key back', async () => {
+    answer = () => ({ status: 404, body: { error: { type: 'not_found', code: 'not_found', message: "Attachment '0' not found. The original of this message is no longer in storage" } } })
+    const gone = await read().catch((err: Error) => ({ failed: true, text: err.message }))
+    expect(gone.failed).toBe(true)
+    expect(gone.text).toContain('no longer in storage')
+    expect(gone.text).not.toContain(AGENT_KEY)
+  })
+
+  it('can be sent along as text that the agent wrote', async () => {
+    const agent = await connect(AGENT_KEY)
+    answer = () => ({ status: 201, body: { id: 'imsg_2', status: 'sent' } })
+    await agent.call('reply_to_message', { to: 'ana@example.com', subject: 'Figures', text: 'Attached', attachments: [{ filename: 'figures.csv', text: 'a,b\n1,2\n' }] })
+    expect(asked[0]).toMatchObject({ method: 'POST', path: '/v1/agents/me/messages', body: { attachments: [{ filename: 'figures.csv', content: Buffer.from('a,b\n1,2\n').toString('base64') }] } })
+  })
+})
 
 describe('what the model passes in', () => {
   it('cannot lead a request to another endpoint', async () => {

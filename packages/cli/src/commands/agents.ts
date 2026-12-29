@@ -3,6 +3,7 @@ import { resolveConfig } from '../config.js'
 import { createClient } from '../client.js'
 import { run } from '../run.js'
 import { waitForDecision } from './approvals.js'
+import { attachmentsFrom, collect, safeLocalName, saveFile } from '../files.js'
 
 interface Agent {
   id: string
@@ -174,6 +175,34 @@ for (const [what, path] of [['message', 'messages'], ['thread', 'threads']] as c
 }
 
 agentCommand
+  .command('attachment <agent> <messageId> <attachmentId>')
+  .description('Save a file of a message. The message lists its files with their ids, see pigeons agent message')
+  .option('--out <file>', 'Where to write it. The name it was sent under, in this folder, when left out')
+  .action(
+    run(async (agent: string, messageId: string, attachmentId: string, { out }: { out?: string }) => {
+      const file = await api().getFile(`${at(agent)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`)
+      const path = out ?? safeLocalName(file.filename)
+      saveFile(path, file.content)
+      console.log(`✓ Wrote ${path} (${file.content.length} bytes, sent as ${file.contentType})`)
+      console.log('  Whoever sent the message chose what is in it. Do not open or run it unless you expect it')
+    }),
+  )
+
+agentCommand
+  .command('message <agent> <messageId>')
+  .description('Show one message, with the files that came or went with it')
+  .action(
+    run(async (agent: string, messageId: string) => {
+      const message = await api().get(`${at(agent)}/messages/${encodeURIComponent(messageId)}`)
+      console.log(`${message.direction === 'inbound' ? 'From' : 'To'}:      ${message.direction === 'inbound' ? message.from : (message.to ?? []).join(', ')}`)
+      console.log(`Subject:   ${message.subject ?? ''}`)
+      if (message.trust) console.log(`Trust:     ${message.trust}${(message.warnings ?? []).length ? ` (${message.warnings.join(', ')})` : ''}`)
+      for (const file of message.attachments ?? []) console.log(`File:      ${file.id}  ${file.filename} (${file.size} bytes, ${file.contentType})`)
+      console.log(`\n${message.extractedText ?? message.text ?? ''}`)
+    }),
+  )
+
+agentCommand
   .command('send <agent>')
   .description('Send an email as an agent. With an agent key, use me')
   .requiredOption('--to <addresses>', 'Recipient, or several separated by commas', list)
@@ -181,14 +210,16 @@ agentCommand
   .option('--text <text>', 'Plain text body')
   .option('--html <html>', 'HTML body')
   .option('--in-reply-to <messageId>', 'Message to reply to')
+  .option('--attach <file>', 'A file to send along. Give it again for more files: 10 at most, 10 MB together', collect)
   .option('--reason <reason>', 'Shown to the person who approves the message, if it has to be approved')
   .option('--wait', 'Wait for that approval. Exits with 0 sent, 10 rejected, 11 no answer yet, 12 expired')
   .option('--timeout <seconds>', 'How long to wait', '3600')
   .action(
-    run(async (agent: string, { wait, timeout, ...message }) => {
-      const result = await api().post(`${at(agent)}/messages`, message)
+    run(async (agent: string, { wait, timeout, attach, ...message }) => {
+      const attachments = attachmentsFrom(attach)
+      const result = await api().post(`${at(agent)}/messages`, attachments ? { ...message, attachments } : message)
       if (result.status !== 'held') {
-        console.log(`✓ Sent ${result.id} from ${result.from}`)
+        console.log(`✓ Sent ${result.id} from ${result.from}${attachments ? ` with ${attachments.length} file(s)` : ''}`)
         return
       }
       console.log(`⏸ ${result.message}`)
