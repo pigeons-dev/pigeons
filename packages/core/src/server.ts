@@ -57,6 +57,8 @@ async function main() {
     console.log('Shutting down...')
     worker.stop()
     server.close(() => process.exit(0))
+    // Agents that wait for a task or a decision hold their request open, and ask again when it is cut
+    setTimeout(() => server.closeAllConnections(), 5000).unref()
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
