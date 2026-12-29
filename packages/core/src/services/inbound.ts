@@ -279,7 +279,7 @@ export async function processInboundEmail(
     also: [
       ...[parsed.from?.text ?? '', ...(parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((attachment) => attachment.filename ?? '')].map((text) => cut(text, MAX_HEADER_VALUE)),
       // A text file is read like the message. Other files are not opened
-      cut(textOf((parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((file) => ({ filename: file.filename ?? '', contentType: String(file.contentType), content: file.content }))), MAX_BODY),
+      textOf((parsed.attachments ?? []).slice(0, MAX_ATTACHMENTS).map((file) => ({ filename: file.filename ?? '', contentType: String(file.contentType), content: file.content })), MAX_BODY),
     ],
   })
   if (truncated) warnings.push('truncated')

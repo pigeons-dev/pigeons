@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
 import { approvals, attachments, emails, inboxMessages, scheduledMessages, type AttachmentInfo } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
-import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { AppError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 
@@ -80,6 +80,9 @@ function checkedType(given: unknown, filename: string): string {
   if (typeof given === 'string' && given.trim()) {
     const type = given.trim().toLowerCase()
     if (!/^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,80}$/.test(type)) throw invalid(`'${type.slice(0, 60)}' is not a content type. Use one such as application/pdf, or leave it out`)
+    // A part that says it is a message, or parts of one, is opened by mail programs as mail inside the mail, with
+    // a sender and a subject of its own. It goes as a plain file, which is what it is here
+    if (/^(message|multipart)\//.test(type)) return 'application/octet-stream'
     return type
   }
   return TYPES[filename.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream'
@@ -158,11 +161,44 @@ const READ_AS_TEXT = 1024 * 1024
  * What can be read of files as text, for the same checks the message itself gets. A file of another kind, such as a
  * PDF or an archive, is not opened: what is inside it is not checked.
  */
-export function textOf(files: Array<{ filename: string; contentType: string; content: Buffer }>): string {
-  return files
-    .filter((file) => TEXT_TYPES.test(file.contentType) || TEXT_ENDINGS.test(file.filename))
-    .map((file) => file.content.subarray(0, READ_AS_TEXT).toString('utf8'))
-    .join('\n')
+export function textOf(files: Array<{ filename: string; contentType: string; content: Buffer }>, most = Infinity): string {
+  const texts: string[] = []
+  let read = 0
+  for (const file of files) {
+    if (read >= most) break
+    if (!TEXT_TYPES.test(file.contentType) && !TEXT_ENDINGS.test(file.filename)) continue
+    const text = file.content.subarray(0, Math.min(READ_AS_TEXT, most - read)).toString('utf8')
+    read += text.length
+    texts.push(text)
+  }
+  return texts.join('\n')
+}
+
+/** Files that may wait at one time for one agent, or in one mailbox: held for approval, or set for later */
+const MAX_WAITING_BYTES = 50 * 1024 * 1024
+
+/**
+ * Makes sure the files of a message that is about to wait have room. Messages wait in the database, with their
+ * files. Without a limit a single key could fill it: a hundred held messages of ten megabytes are a gigabyte.
+ */
+export async function requireRoomForWaitingFiles(db: DB, organizationId: string, owners: { type: 'approval' | 'scheduled'; ids: string[] }, files: Attachment[]): Promise<void> {
+  const coming = files.reduce((sum, file) => sum + file.size, 0)
+  if (coming === 0) return
+  const [{ kept }] =
+    owners.ids.length === 0
+      ? [{ kept: 0 }]
+      : await db
+          .select({ kept: sql<number>`coalesce(sum(${attachments.size}), 0)` })
+          .from(attachments)
+          .where(inOrganization(attachments, organizationId, eq(attachments.ownerType, owners.type), inArray(attachments.ownerId, owners.ids), isNotNull(attachments.content)))
+  if (Number(kept) + coming > MAX_WAITING_BYTES) {
+    throw new AppError(
+      'rate_limit_error',
+      `Messages that wait already hold ${Math.round(Number(kept) / 1024 / 1024)} MB of files, and ${MAX_WAITING_BYTES / 1024 / 1024} MB is the most. Wait for them to go, or cancel some`,
+      'too_many_files_waiting',
+      429,
+    )
+  }
 }
 
 const info = ({ id, filename, contentType, size }: AttachmentInfo): AttachmentInfo => ({ id, filename, contentType, size })

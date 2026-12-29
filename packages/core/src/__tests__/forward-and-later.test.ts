@@ -132,6 +132,20 @@ describe('passing a message on', () => {
     expect(ses.sent[0].Content.Simple.Body.Text.Data).toContain('[Not passed on with this message: setup.exe]')
   })
 
+  it('gives the new message a subject of one line, whatever the old one held', async () => {
+    const bot = await agent()
+    const id = await receive(bot.address)
+    await server.db.update(schema.inboxMessages).set({ subject: 'Invoice\r\nBcc: everyone@elsewhere.example\u0085\t 4821\u2028!' }).where(eq(schema.inboxMessages.id, id))
+    const sent = await bot.call('POST', `/messages/${id}/forward`, { to: 'boss@example.com' })
+    expect(sent.status).toBe(201)
+    expect(ses.sent[0].Content.Simple.Subject.Data).toBe('Fwd: Invoice Bcc: everyone@elsewhere.example 4821 !')
+    expect(ses.sent[0].Destination).toEqual({ ToAddresses: ['boss@example.com'] })
+    // The same for an answer, whose subject is the one of the mail it answers
+    ses.sent.length = 0
+    expect((await bot.call('POST', '/messages', { to: 'who@other.example', text: 'Thanks', inReplyTo: id })).status).toBe(201)
+    expect(ses.sent[0].Content.Simple.Subject.Data).toBe('Re: Invoice Bcc: everyone@elsewhere.example 4821 !')
+  })
+
   it('goes the way of any message: held for someone new, held with a credential in it, refused where a rule refuses', async () => {
     const bot = await agent({ policy: { outbound: 'approve_new' } })
     const id = await receive(bot.address, { files: [{ filename: 'invoice.pdf', type: 'application/pdf', content: PDF }] })
@@ -284,6 +298,39 @@ describe('a message for later', () => {
     expect(await scheduled(stopped.data.scheduledId)).toMatchObject({ status: 'failed', error: 'agent_paused' })
     expect(ses.sent).toHaveLength(1)
   })
+
+  it('does not go out once the key that set it is revoked, or has run out', async () => {
+    const bot = await agent()
+    const [revoked, expired, fine] = [await bot.later(), await bot.later(), await bot.later()]
+    const second = (await admin('POST', '/api-keys', { name: 'second', agent: bot.handle })).data
+    const viaSecond = await server.call(second.key, 'POST', '/agents/me/messages', { to: 'ana@partner.example', subject: 'S', text: 'T', scheduledAt: inAnHour() })
+
+    // The second key is given up: what it set for later is not sent in its name any more
+    expect((await admin('DELETE', `/api-keys/${second.id}`)).status).toBe(200)
+    await sendScheduled(server.db, config, viaSecond.data.scheduledId)
+    expect(await scheduled(viaSecond.data.scheduledId)).toMatchObject({ status: 'failed', error: 'key_revoked' })
+    // What the first key set still goes, as long as that key is good
+    await sendScheduled(server.db, config, fine.data.scheduledId)
+    expect((await scheduled(fine.data.scheduledId)).status).toBe('sent')
+
+    await server.db.update(schema.apiKeys).set({ expiresAt: '2020-01-01T00:00:00.000Z' }).where(eq(schema.apiKeys.agentId, bot.id))
+    await sendScheduled(server.db, config, expired.data.scheduledId)
+    expect(await scheduled(expired.data.scheduledId)).toMatchObject({ status: 'failed', error: 'key_revoked' })
+    await server.db.delete(schema.apiKeys).where(eq(schema.apiKeys.agentId, bot.id))
+    await sendScheduled(server.db, config, revoked.data.scheduledId)
+    expect(await scheduled(revoked.data.scheduledId)).toMatchObject({ status: 'failed', error: 'key_revoked' })
+    expect(ses.sent).toHaveLength(1)
+  })
+
+  it('cannot fill the database with files that wait for their time', async () => {
+    const bot = await agent()
+    const large = [{ filename: 'large.bin', content: base64(Buffer.alloc(9 * 1024 * 1024, 5)) }]
+    const replies: number[] = []
+    for (let i = 0; i < 7; i++) replies.push((await bot.later({ attachments: large })).status)
+    expect(replies).toEqual([202, 202, 202, 202, 202, 429, 429])
+    expect((await bot.later({ attachments: large })).data.error.code).toBe('too_many_files_waiting')
+    expect((await bot.later()).status).toBe(202)
+  }, 60_000)
 
   it('is limited to a hundred that wait in one mailbox', async () => {
     const bot = await agent()

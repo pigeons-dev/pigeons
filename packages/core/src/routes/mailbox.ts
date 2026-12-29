@@ -100,7 +100,8 @@ export function addMailboxRoutes(
         fresh: req.query.new === 'true',
         trust: typeof req.query.trust === 'string' ? TRUST.array().parse(req.query.trust.split(',')) : undefined,
         automatic: req.query.automatic === 'true' ? true : req.query.automatic === 'false' ? false : undefined,
-        ...waitFor(req, res),
+        // Waiting is for new mail. A search, or a list of everything, is asked once and answered once
+        ...(req.query.new === 'true' && req.query.q === undefined ? waitFor(req, res) : {}),
       })
       res.json(result)
     } catch (err) {

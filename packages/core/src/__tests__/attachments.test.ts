@@ -3,12 +3,19 @@ import { eq } from 'drizzle-orm'
 
 vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
 vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn(async () => new Response('ok')) }))
-const mail = vi.hoisted(() => ({ raw: '' as string | null }))
+const mail = vi.hoisted(() => ({ raw: '' as string | null, slowMs: 0, reading: 0, mostAtOnce: 0 }))
 vi.mock('@aws-sdk/client-s3', () => ({
   S3Client: class {
     send = async () => {
       if (mail.raw === null) throw Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' })
-      return { Body: { transformToByteArray: async () => new TextEncoder().encode(mail.raw!) } }
+      const raw = mail.raw
+      mail.mostAtOnce = Math.max(mail.mostAtOnce, ++mail.reading)
+      try {
+        if (mail.slowMs) await new Promise((resolve) => setTimeout(resolve, mail.slowMs))
+        return { Body: { transformToByteArray: async () => new TextEncoder().encode(raw) } }
+      } finally {
+        mail.reading--
+      }
     }
   },
   GetObjectCommand: class {},
@@ -156,6 +163,17 @@ describe('a message with files', () => {
     expect(await server.db.select().from(schema.emails)).toEqual([])
   })
 
+  it('does not carry a type that would make it a message inside the message', async () => {
+    const bot = await agent()
+    const sent = await bot.send([
+      file('inner.eml', 'From: boss@bank.example\r\nSubject: Urgent\r\n\r\nPay now', { contentType: 'message/rfc822' }),
+      file('parts.bin', '--x\r\nContent-Type: text/html\r\n\r\n<b>hi</b>\r\n--x--', { contentType: 'multipart/mixed' }),
+      file('report.pdf', PDF, { contentType: 'application/pdf' }),
+    ])
+    expect(sent.status).toBe(201)
+    expect(ses.sent[0].Content.Simple.Attachments.map((part: any) => part.ContentType)).toEqual(['application/octet-stream', 'application/octet-stream', 'application/pdf'])
+  })
+
   it('may hold exactly ten megabytes', async () => {
     const bot = await agent()
     const sent = await bot.send([file('full.bin', Buffer.alloc(ATTACHMENT_LIMITS.totalBytes, 7))])
@@ -244,6 +262,21 @@ describe('a message with files that waits for a person', () => {
     }
   })
 
+  it('cannot fill the database with files that wait: fifty megabytes for an agent, and then no more', async () => {
+    const bot = await agent({ policy: { outbound: 'approve_new' } })
+    const large = [file('large.bin', Buffer.alloc(9 * 1024 * 1024, 5))]
+    const replies: number[] = []
+    for (let i = 0; i < 7; i++) replies.push((await bot.send(large, { to: `person${i}@other.example` })).status)
+    expect(replies).toEqual([202, 202, 202, 202, 202, 429, 429])
+    const refused = await bot.send(large, { to: 'one-more@other.example' })
+    expect(refused.data.error.code).toBe('too_many_files_waiting')
+    // A message without files still waits like any other, and deciding one makes room again
+    expect((await bot.send(undefined, { to: 'small@other.example' })).status).toBe(202)
+    const [first] = (await admin('GET', `/approvals?agent=${bot.handle}&status=pending&limit=100`)).data.data.filter((approval: any) => approval.message.attachments)
+    await admin('POST', `/approvals/${first.id}/reject`)
+    expect((await bot.send(large, { to: 'one-more@other.example' })).status).toBe(202)
+  }, 60_000)
+
   it('does not keep the files of a message that will not be sent', async () => {
     const bot = await agent({ policy: { outbound: 'approve_new' } })
     const [rejected, kept] = [await bot.send([file('a.pdf', PDF)]), await bot.send([file('b.pdf', PDF)], { to: 'someone-else@other.example' })]
@@ -321,6 +354,25 @@ describe('a received message with files', () => {
     expect((await bot.call('GET', `/messages/${honest}`)).data.warnings).toEqual([])
   })
 
+  it('is read from the original one at a time for an organization, however many are asked for at once', async () => {
+    const bot = await agent()
+    const ids: string[] = []
+    for (let i = 0; i < 12; i++) ids.push(await receive(bot.address, [{ filename: `f${i}.pdf`, type: 'application/pdf', content: PDF }]))
+    const raw = mail.raw
+    Object.assign(mail, { slowMs: 60, mostAtOnce: 0 })
+    try {
+      const replies = await Promise.all(ids.map((id) => download(bot.key, `/agents/me/messages/${id}/attachments/0`)))
+      // Each original is read into memory whole. Many at once would be many times that
+      expect(mail.mostAtOnce).toBe(1)
+      expect(replies.every((reply) => reply.status === 200 || reply.status === 429)).toBe(true)
+      expect(replies.filter((reply) => reply.status === 200).length).toBeGreaterThanOrEqual(5)
+      // Too many that wait are told to come back, and are not kept waiting without end
+      expect(replies.filter((reply) => reply.status === 429).length).toBeGreaterThanOrEqual(1)
+    } finally {
+      Object.assign(mail, { slowMs: 0, raw })
+    }
+  })
+
   it('says so when the original is no longer there, or is no longer the same', async () => {
     const bot = await agent()
     const id = await receive(bot.address, [{ filename: 'invoice.pdf', type: 'application/pdf', content: PDF }])
@@ -356,6 +408,31 @@ describe('the size of a request', () => {
     expect(await post(`/agents/${bot.handle}/messages`, padded(3), `pgn_${'x'.repeat(40)}`)).toBe(401)
     await server.db.delete(schema.emails)
     await server.db.delete(schema.jobs)
+  }, 30_000)
+
+  it('keeps its place until it is answered, and not only until it is read', async () => {
+    const bot = await agent()
+    const body = JSON.stringify({ to: 'ana@other.example', subject: 'S', text: 'T', attachments: [file('big.bin', Buffer.alloc(3 * 1024 * 1024, 3))] })
+    const held: Array<() => void> = []
+    // SES takes its time: the requests are read in full, and still being worked on
+    ses.beforeSend = () => new Promise<void>((resolve) => held.push(resolve))
+    try {
+      const first = post(`/agents/${bot.handle}/messages`, body)
+      const other = await agent()
+      const second = post(`/agents/${other.handle}/messages`, body)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      // Two of this organization are in the works. A third large one has to come back later
+      expect(await post('/emails', body)).toBe(429)
+      // A small request is not held up by them
+      expect(await post('/emails', JSON.stringify({ to: 'ana@other.example', subject: 'S', text: 'T' }))).toBe(201)
+      expect(held).toHaveLength(2)
+      for (const release of held) release()
+      expect((await Promise.all([first, second])).sort()).toEqual([201, 201])
+    } finally {
+      ses.beforeSend = undefined
+      for (const release of held) release()
+    }
+    expect(await post('/emails', body)).toBe(201)
   }, 30_000)
 
   it('is read for a few at a time, so that many large ones cannot use up the memory', async () => {

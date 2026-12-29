@@ -38,19 +38,20 @@ import type { Config } from './config.js'
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
 /** Sending an email or a message from a mailbox: the requests that can carry files */
-const TAKES_FILES = /^\/v1\/(?:emails(?:\/batch)?|(?:agents|inboxes)\/[^/]+\/messages)\/?$/
+const TAKES_FILES = /^\/v1\/(?:emails(?:\/batch)?|(?:agents|inboxes)\/[^/]+\/messages)\/?$/i
 const takesFiles = (req: Request) => req.method === 'POST' && TAKES_FILES.test(req.originalUrl.split('?')[0])
 
 /** Ten megabytes of files are fourteen as base64, and the rest of the message comes on top */
 const UPLOAD_LIMIT = '15mb'
-/** Large requests that are read at the same time: on the whole server, and for one organization */
+/** Large requests that are in the works at the same time: on the whole server, and for one organization */
 const UPLOADS_AT_ONCE = 6
 const UPLOADS_AT_ONCE_EACH = 2
 
 /**
  * Reads the body of a request that may carry files. It runs behind the key check, so a stranger cannot make the
- * server take in fifteen megabytes. And only a few large ones are read at a time: each is held in memory whole,
- * and one organization that sends many at once must not use up what the others need.
+ * server take in fifteen megabytes. And only a few large ones are in the works at a time: each is held in memory
+ * whole, as text and again as its files, until it is answered. One organization that sends many at once must not
+ * use up what the others need.
  */
 function uploads() {
   const large = express.json({ limit: UPLOAD_LIMIT })
@@ -78,12 +79,10 @@ function uploads() {
       if (left > 0) readingFor.set(organization, left)
       else readingFor.delete(organization)
     }
+    // The place is given back when the answer has gone out, and not when the request has been read: what was read
+    // stays in memory for as long as it is worked on
     res.once('close', done)
-    large(req, res, (err?: unknown) => {
-      // Read, or refused: either way it is no longer being read
-      done()
-      next(err)
-    })
+    large(req, res, next)
   }
 }
 

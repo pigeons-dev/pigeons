@@ -37,8 +37,9 @@ export function isPlatformRequest(req: Request): boolean {
   return (req as any).platform === true
 }
 
-/** Requests of one key that are held open at the same time */
+/** Requests of one key that are held open at the same time, and of all keys of one organization together */
 const MAX_WAITING = 20
+const MAX_WAITING_ORGANIZATION = 100
 const waiting = new Map<string, number>()
 
 /**
@@ -49,15 +50,19 @@ export function waitFor(req: Request, res: Response): { waitSeconds: number; clo
   let closed = false
   res.on('close', () => (closed = true))
   const asked = Number(req.query.wait) || 0
-  const { id } = apiKeyOf(req)
-  const open = waiting.get(id) ?? 0
-  if (asked <= 0 || open >= MAX_WAITING) return { waitSeconds: 0, closed: () => closed }
+  const { id, organizationId } = apiKeyOf(req)
+  // A request that waits asks the database twice a second. More keys must not mean more of that without end
+  const counted = [id, `all:${organizationId}`]
+  const [open, openForAll] = counted.map((key) => waiting.get(key) ?? 0)
+  if (asked <= 0 || open >= MAX_WAITING || openForAll >= MAX_WAITING_ORGANIZATION) return { waitSeconds: 0, closed: () => closed }
 
-  waiting.set(id, open + 1)
+  for (const key of counted) waiting.set(key, (waiting.get(key) ?? 0) + 1)
   res.on('close', () => {
-    const left = (waiting.get(id) ?? 1) - 1
-    if (left > 0) waiting.set(id, left)
-    else waiting.delete(id)
+    for (const key of counted) {
+      const left = (waiting.get(key) ?? 1) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
   })
   return { waitSeconds: asked, closed: () => closed }
 }

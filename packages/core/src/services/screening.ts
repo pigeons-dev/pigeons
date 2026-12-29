@@ -53,7 +53,8 @@ const agentOf = async (db: DB, message: Message) =>
 export async function releaseMessage(db: DB, organizationId: string, messageId: string, by: string, inboxId?: string) {
   const message = await held(db, organizationId, messageId, inboxId)
   // The decision comes first: of two people who release at the same moment, only one goes on from here
-  await decide(db, message, 'released', by, { blocked: false })
+  // New to the agent from this moment, whoever looked at it before
+  await decide(db, message, 'released', by, { blocked: false, takenAt: null })
   // Held mail joined no conversation. It does now
   const { threadId } = await resolveThread(db, organizationId, message.inboxId, {
     inReplyTo: message.inReplyTo ?? undefined,

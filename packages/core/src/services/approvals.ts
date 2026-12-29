@@ -8,7 +8,7 @@ import { createContactRule, isPublicMailDomain } from './contact-rules.js'
 import { heldMessages, unannounced } from './screening.js'
 import { domainOf } from './domain-policy.js'
 import { sendEmail } from './email-sender.js'
-import { storeAttachments, type Attachment } from './attachments.js'
+import { requireRoomForWaitingFiles, storeAttachments, type Attachment } from './attachments.js'
 import { sendInboxMessage, type Hold } from './inbox-sender.js'
 import { sendSlackMessage } from './slack/messages.js'
 import { planNotice } from './slack/notices.js'
@@ -82,6 +82,11 @@ export async function holdMessage(
   const id = generateId('approval')
   const hours = Math.min(held.expiresInHours ?? MAX_WAIT_HOURS, MAX_WAIT_HOURS)
   const expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString()
+  const others = await db
+    .select({ id: approvals.id })
+    .from(approvals)
+    .where(inOrganization(approvals, organizationId, eq(approvals.agentId, held.agentId), eq(approvals.status, 'pending')))
+  await requireRoomForWaitingFiles(db, organizationId, { type: 'approval', ids: others.map((other) => other.id) }, held.files ?? [])
   const kept = await storeAttachments(db, organizationId, { type: 'approval', id }, held.files ?? [])
   await db.insert(approvals).values({
     id,

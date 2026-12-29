@@ -145,7 +145,13 @@ async function send(
       .limit(1)
     if (!parent) throw new NotFoundError('Message', request.inReplyTo)
   }
-  const subject = request.subject || (parent?.subject ? `Re: ${stripSubjectPrefix(parent.subject)}` : '')
+  // One line, whatever it is made of. The subject of an answer comes from the mail it answers, and a stranger can
+  // write a subject that holds line breaks: in a header, those would start a header of their own
+  const subject = (request.subject || (parent?.subject ? `Re: ${stripSubjectPrefix(parent.subject)}` : ''))
+    .replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, 998)
   if (!subject) throw new ValidationError('Subject is required for new conversations')
 
   let notice: string | null = null

@@ -5,12 +5,19 @@ import { readStoredAttachment } from './attachments.js'
 import { readReceivedFile } from './inbound.js'
 import { getInbox } from './inbox-service.js'
 import { NotFoundError } from '../utils/errors.js'
-import { oneAtATime } from '../utils/one-at-a-time.js'
+import { gate } from '../utils/gate.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
 // Handing out a file of a message. A file that was sent is kept in the database. One that was received is taken
 // out of the original message in S3 each time it is asked for.
+
+/**
+ * Reading an original again takes a moment, and its whole size in memory: up to thirty megabytes, and as much again
+ * while it is taken apart. So three are read at a time on a server, one for an organization, and eight more of an
+ * organization may wait their turn.
+ */
+export const readingOriginals = gate({ atOnce: 3, waitingEach: 8 })
 
 /**
  * A file of a message in a mailbox. Whoever may not read the message may not read its files: mail that is blocked,
@@ -33,8 +40,7 @@ export async function messageFile(db: DB, config: Config, organizationId: string
   const at = /^\d{1,3}$/.test(fileId) ? Number(fileId) : -1
   const expected = listed[at]
   if (!expected) throw new NotFoundError('Attachment', fileId)
-  // Reading the original again takes a moment and its whole size in memory. One at a time for a message
-  return oneAtATime(`original:${message.id}`, () => readReceivedFile(config, message.rawMimePath, at, expected))
+  return readingOriginals(organizationId, () => readReceivedFile(config, message.rawMimePath, at, expected))
 }
 
 /** A file of an email that was sent with the API. */

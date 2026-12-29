@@ -1,8 +1,8 @@
 import { count, desc, eq } from 'drizzle-orm'
-import { jobs, scheduledMessages, type HeldMessage } from '../db/schema.js'
+import { apiKeys, jobs, scheduledMessages, type HeldMessage } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { holdMessage } from './approvals.js'
-import { storeAttachments } from './attachments.js'
+import { requireRoomForWaitingFiles, storeAttachments } from './attachments.js'
 import { audit } from './audit.js'
 import { sendInboxMessage, type SendInboxMessageInput, type Sender } from './inbox-sender.js'
 import { getInbox } from './inbox-service.js'
@@ -58,6 +58,12 @@ export async function scheduleMessage(
     )
   }
   if (checked.message) throw new Error('A check sent a message')
+
+  const others = await db
+    .select({ id: scheduledMessages.id })
+    .from(scheduledMessages)
+    .where(inOrganization(scheduledMessages, organizationId, eq(scheduledMessages.inboxId, inboxId), eq(scheduledMessages.status, 'scheduled')))
+  await requireRoomForWaitingFiles(db, organizationId, { type: 'scheduled', ids: others.map((other) => other.id) }, checked.files)
 
   const id = generateId('scheduledMessage')
   const kept = await storeAttachments(db, organizationId, { type: 'scheduled', id }, checked.files)
@@ -140,6 +146,14 @@ export async function sendScheduled(db: DB, config: Config, scheduledId: string)
 
   const filesFrom = row.message.attachments?.length ? { type: 'scheduled' as const, id: row.id } : undefined
   try {
+    // It goes out in the name of the key that set it. A key that was revoked since, or has run out, sends nothing
+    // any more: giving up a key has to stop what was done with it
+    const [, keyId] = /^key:(.+)$/.exec(row.actor) ?? []
+    const [key] = keyId ? await db.select({ expiresAt: apiKeys.expiresAt }).from(apiKeys).where(inOrganization(apiKeys, organizationId, eq(apiKeys.id, keyId))).limit(1) : []
+    if (!key || (key.expiresAt && new Date(key.expiresAt) < new Date())) {
+      throw new AppError('authentication_error', 'The key that scheduled this message is no longer valid', 'key_revoked', 401)
+    }
+
     // The whole check again, as if the message were sent now by whoever scheduled it
     const result = await sendInboxMessage(db, config, organizationId, row.inboxId, row.message, { actor: row.actor, asAgent: row.asAgent, filesFrom })
     if (!result.held) {

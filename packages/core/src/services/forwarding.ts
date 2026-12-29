@@ -3,6 +3,7 @@ import { inboxMessages } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { loadAttachments, prepareForwarded, type Attachment } from './attachments.js'
 import { readReceivedFiles } from './inbound.js'
+import { readingOriginals } from './message-files.js'
 import { sendInboxMessage, type SendResult, type Sender } from './inbox-sender.js'
 import { stripSubjectPrefix } from './threading.js'
 import { NotFoundError } from '../utils/errors.js'
@@ -66,7 +67,7 @@ export async function forwardMessage(
   if (input.includeAttachments !== false && message.attachments?.length) {
     const original =
       message.direction === 'inbound'
-        ? await readReceivedFiles(config, message.rawMimePath)
+        ? await readingOriginals(organizationId, () => readReceivedFiles(config, message.rawMimePath))
         : await loadAttachments(db, organizationId, { type: 'message', id: message.id })
     ;({ files, leftOut } = prepareForwarded(original))
   }
