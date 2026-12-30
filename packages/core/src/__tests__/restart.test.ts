@@ -114,6 +114,40 @@ describe('after a crash', () => {
   })
 })
 
+describe('a message whose sender got no answer', () => {
+  const send = (bot: string, key: string, signal?: AbortSignal) =>
+    fetch(`${server.url}/v1/agents/${bot}/messages`, {
+      method: 'POST', signal, headers: { 'x-api-key': server.defaultKey, 'content-type': 'application/json', 'idempotency-key': key },
+      body: JSON.stringify({ to: 'ana@people.example', subject: 'S', text: 'T' }),
+    }).then(async (res) => ({ status: res.status, data: (await res.json()) as any }))
+
+  it('is not sent a second time, and the sender is told', async () => {
+    await admin('POST', '/agents', { handle: 'cut', email: 'cut@people.example' })
+    let goOn = () => {}
+    ses.beforeSend = () => new Promise((resolve) => (goOn = resolve))
+    const caller = new AbortController()
+    const first = send('cut', 'k-1', caller.signal).catch(() => 'cut off')
+    await until(async () => expect((await server.db.select().from(schema.idempotencyKeys)).map((row) => row.statusCode)).toEqual([0]))
+    caller.abort()
+    expect(await first).toBe('cut off')
+    // Nobody can say now whether it goes out. The same request does not start another one
+    await until(async () => expect((await send('cut', 'k-1')).data.error.code).toBe('request_interrupted'))
+    goOn()
+    await until(async () => expect((await send('cut', 'k-1')).status).toBe(201))
+    expect(ses.sent).toHaveLength(1)
+  })
+
+  it('may be sent again when it was refused for the moment', async () => {
+    await admin('POST', '/agents', { handle: 'busy', email: 'busy@people.example' })
+    ses.beforeSend = async () => { throw Object.assign(new Error('Slow down'), { name: 'TooManyRequestsException', $metadata: { httpStatusCode: 429 } }) }
+    expect((await send('busy', 'k-2')).status).toBe(429)
+    ses.beforeSend = undefined
+    await until(async () => expect((await send('busy', 'k-2')).status).toBe(201))
+    expect((await send('busy', 'k-2')).status).toBe(201)
+    expect(ses.sent).toHaveLength(1)
+  })
+})
+
 describe('a server that is stopped in good order', () => {
   it('finishes the message it is sending, and the next start goes on with the rest', async () => {
     const news = await campaign(8)

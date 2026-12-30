@@ -85,6 +85,11 @@ async function main() {
   void warnWithoutAccountSuppression(config)
 
   let closing = false
+  // Told to stop, the server finishes what it has begun and takes on nothing new. A proxy would go on using its open
+  // connections, so each is closed with its answer
+  server.prependListener('request', (_req, res) => {
+    if (closing) res.setHeader('Connection', 'close')
+  })
   const shutdown = () => {
     if (closing) process.exit(1)
     closing = true
@@ -92,6 +97,7 @@ async function main() {
     void slack.stop()
     endWaits()
     const answered = new Promise<void>((resolve) => server.close(() => resolve()))
+    setInterval(() => server.closeIdleConnections(), 50).unref()
     // What is on its way to SES or to someone's server is waited for, but not for ever
     const patience = new Promise<void>((resolve) => setTimeout(resolve, 8000))
     void Promise.all([answered, Promise.race([worker.stop(), patience])]).then(() => process.exit(0))

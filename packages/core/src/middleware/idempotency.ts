@@ -11,6 +11,14 @@ import type { DB } from '../db/index.js'
 /** Responses from these paths contain a new API key, which is shown once and never stored, so they are not kept */
 const NEVER_STORED = /^\/(api-keys|organizations)(\/|$)|^\/agents\/[^/]+\/a2a(\/|$)|^\/webhooks\/[^/]+\/rotate-secret$/
 
+/**
+ * Requests that send a message before they are answered. They are noted first: when the server is killed in between, the
+ * same request must not send it a second time. Other requests only write to the database.
+ */
+const SENDS = /^\/(agents|inboxes)\/[^/]+\/messages(\/[^/]+\/forward)?$/
+/** The status of a request that was begun and has no answer */
+const BEGUN = 0
+
 const context = (key: string) => `idempotency:${key}`
 
 /** Some answers hold a secret, such as that of a new webhook, so they are kept encrypted like the secret itself. */
@@ -84,24 +92,39 @@ export function createIdempotencyMiddleware(db: DB) {
           ),
         )
       }
+      if (existing.statusCode === BEGUN) {
+        return next(
+          new AppError(
+            'idempotency_error',
+            'An earlier attempt at this request got no answer, so the message may have gone out. Look for it before you send it with another Idempotency-Key',
+            'request_interrupted',
+            409,
+          ),
+        )
+      }
       res.status(existing.statusCode).json(unseal(existing.response, scopedKey))
       return
     }
 
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    const sends = SENDS.test(req.path)
+    if (sends) await db.insert(idempotencyKeys).values({ organizationId, key: scopedKey, requestHash, response: {}, statusCode: BEGUN, expiresAt }).onConflictDoNothing()
+
     const originalJson = res.json.bind(res)
     res.json = function (body: any) {
       if (storable(res.statusCode)) {
+        const answer = { response: seal(body, scopedKey), statusCode: res.statusCode }
         stored = db
           .insert(idempotencyKeys)
-          .values({
-            organizationId: organizationId,
-            key: scopedKey,
-            requestHash,
-            response: seal(body, scopedKey),
-            statusCode: res.statusCode,
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-          })
-          .onConflictDoNothing()
+          .values({ organizationId, key: scopedKey, requestHash, expiresAt, ...answer })
+          .onConflictDoUpdate({ target: idempotencyKeys.key, set: answer, setWhere: eq(idempotencyKeys.statusCode, BEGUN) })
+          .run()
+          .catch(() => {})
+      } else if (sends) {
+        // Refused for the moment. The same request may be tried again
+        stored = db
+          .delete(idempotencyKeys)
+          .where(inOrganization(idempotencyKeys, organizationId, eq(idempotencyKeys.key, scopedKey), eq(idempotencyKeys.statusCode, BEGUN)))
           .run()
           .catch(() => {})
       }

@@ -147,8 +147,10 @@ describe('starting the server', () => {
     const waiting = call('/agents/waiter/messages?new=true&wait=30').then(async (res) => [res.status, ((await res.json()) as { data: unknown }).data])
     // Asked after the first one, so that the first one is being held by then
     await call('/agents/waiter/messages?new=true')
+    const asked = performance.now()
     expect(await server.stop()).toBe(0)
-    // Cut off, it would be an error here
+    // After five seconds everything is cut. It does not come to that, though this connection could be used for 75 more
+    expect(performance.now() - asked).toBeLessThan(4500)
     expect(await waiting).toEqual([200, []])
   }, 90_000)
 
