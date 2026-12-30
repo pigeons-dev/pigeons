@@ -172,10 +172,13 @@ export async function noteSubjects(db: DB): Promise<void> {
       // cross-organization: startup upgrade over every organization
       .where(sql`${threads.subjectKey} is null and ${threads.subject} is not null`)
       .limit(500)
-    for (const row of rows) {
-      // the conversation itself did not change, so it keeps its time of last update
-      await db.update(threads).set({ subjectKey: stripSubjectPrefix(row.subject!), updatedAt: row.updatedAt }).where(inOrganization(threads, row.organizationId, eq(threads.id, row.id)))
-    }
+    if (rows.length === 0) return
+    // the conversation itself did not change, so it keeps its time of last update
+    const noted = rows.map((row) =>
+      db.update(threads).set({ subjectKey: stripSubjectPrefix(row.subject!), updatedAt: row.updatedAt }).where(inOrganization(threads, row.organizationId, eq(threads.id, row.id))),
+    )
+    // Together, because every write on its own waits for the disk
+    await db.batch([noted[0], ...noted.slice(1)])
     if (rows.length < 500) return
   }
 }
