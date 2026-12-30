@@ -587,6 +587,26 @@ describe('deliverWebhook edge cases', () => {
       expect(new Set(got).size).toBe(3)
     })
 
+    it('hears of many things one after the other, without the pause that the worker makes when there is nothing to do', async () => {
+      const got = new Set<string>()
+      const receiver = http.createServer((req, res) => {
+        got.add(String(req.headers['webhook-id']))
+        res.end('ok')
+      })
+      await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve))
+      const own = drizzle(createClient({ url: ':memory:' }), { schema }) as DB
+      await migrate(own, { migrationsFolder: 'drizzle' })
+      await createWebhook(own, 'org_default', { url: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`, events: ['email.sent'] })
+      for (let i = 0; i < 50; i++) await fireWebhooks(own, 'org_default', 'email.sent', { email_id: `msg_${i}` })
+      const { createWorker } = await import('../workers/queue.js')
+      // Ten minutes: only the first eight would arrive if it counted
+      const worker = createWorker(own, { workerPollInterval: 600_000 } as never)
+      worker.start()
+      await until(() => expect(got.size).toBe(50))
+      await worker.stop()
+      receiver.close()
+    })
+
     it('is tried at once when someone asks for a delivery again', async () => {
       const { replayDelivery } = await import('../services/webhook-service.js')
       const webhook = await failing({ failureCount: 20, failingSince: ago(HOUR), nextTryAt: new Date(Date.now() + HOUR).toISOString() })

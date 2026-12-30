@@ -50,6 +50,9 @@ const MAX_OUTSIDE_PER_ORGANIZATION = 8
 const BULK = ['send_campaign', 'process_sequence_step']
 const MAX_BULK = 4
 
+/** Milliseconds between two looks for work while jobs are under way */
+const SHORT_PAUSE = 100
+
 /** Jobs of one organization that are run before the next organization has its turn */
 const TURN = 10
 
@@ -155,19 +158,25 @@ export function createWorker(db: DB, config: Config) {
     return job
   }
 
-  /** Calls `round` again and again until the worker stops: at once when it found work, otherwise after a pause. */
-  function repeat(round: () => Promise<boolean>) {
+  /**
+   * Calls `round` again and again until the worker stops: at once when it found work, otherwise after a pause. The
+   * pause is short while jobs of the round are still under way, because each that ends makes room for the next, and
+   * longer when looking for work takes long, so that a great many waiting jobs do not keep the server busy.
+   */
+  function repeat(round: () => Promise<boolean>, underWay = () => false) {
     const next = async () => {
       if (!running) return
+      const from = performance.now()
       const busy = await round().catch((err) => {
         logError('Worker poll error', err)
         return false
       })
       if (!running) return
+      const short = Math.min(config.workerPollInterval, Math.max(SHORT_PAUSE, 5 * (performance.now() - from)))
       const timer = setTimeout(() => {
         timers.delete(timer)
         void next()
-      }, busy ? 0 : config.workerPollInterval)
+      }, busy ? 0 : underWay() ? short : config.workerPollInterval)
       timers.add(timer)
     }
     void next()
@@ -188,7 +197,7 @@ export function createWorker(db: DB, config: Config) {
   function beside(types: string[], max: number, each: number) {
     const running = new Map<string, number>()
     let total = 0
-    return async function round() {
+    async function round() {
       let started = false
       if (total >= max) return started
       const busy = [...running].filter(([, count]) => count >= each).map(([id]) => id)
@@ -212,15 +221,16 @@ export function createWorker(db: DB, config: Config) {
       }
       return started
     }
+    return [round, () => total > 0] as const
   }
 
   return {
     start() {
       running = true
       repeat(ownJobs)
-      repeat(beside(OUTSIDE, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
-      repeat(beside(AGENTS, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
-      repeat(beside(BULK, MAX_BULK, 1))
+      repeat(...beside(OUTSIDE, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
+      repeat(...beside(AGENTS, MAX_OUTSIDE, MAX_OUTSIDE_PER_ORGANIZATION))
+      repeat(...beside(BULK, MAX_BULK, 1))
     },
     /** Starts nothing more. Resolves when what is under way has ended, so that no email is cut off on its way */
     async stop(): Promise<void> {
