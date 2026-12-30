@@ -22,8 +22,14 @@ const OUTCOME: Record<string, string> = {
   canceled: 'Withdrawn. It was not sent',
 }
 
-// Everything an agent or a stranger wrote goes into plain text blocks, where links and mentions do nothing
-const plain = (text: string) => ({ type: 'section' as const, text: { type: 'plain_text' as const, text: text.slice(0, 3000) || ' ', emoji: false } })
+// Everything goes into rich text made of bare text, where links and mentions do nothing and lines stay apart. What an
+// agent or a stranger wrote is set off as a quote, so that it cannot pass for something Pigeons says
+const rich = (type: 'rich_text_section' | 'rich_text_quote', text: string) => ({
+  type: 'rich_text' as const, elements: [{ type, elements: [{ type: 'text' as const, text: text.slice(0, 3000) || ' ' }] }],
+})
+const plain = (text: string) => rich('rich_text_section', text)
+const quoted = (text: string) => rich('rich_text_quote', text)
+const oneLine = (text: string) => text.replace(/\s+/g, ' ')
 const button = (text: string, action: string, id: string, style?: 'primary' | 'danger') => ({
   type: 'button' as const, text: { type: 'plain_text' as const, text }, action_id: action, value: id, ...(style ? { style } : {}),
 })
@@ -45,17 +51,19 @@ export async function postNotice(db: DB, payload: { organizationId: string; agen
   if (app?.status !== 'connected' || !app.notify) return
   if (kind === 'approvals') return postApproval(db, app, id)
   if (kind === 'reviews') return postReview(db, app, id)
-  const text = kind === 'email' ? await emailNews(db, organizationId, id) : await taskNews(db, organizationId, id)
-  if (!text) return
+  const news = kind === 'email' ? await emailNews(db, organizationId, id) : await taskNews(db, organizationId, id)
+  if (!news) return
   const { channel } = app.notify
-  await withApp(db, app, (client) => client.chat.postMessage({ channel, text: 'News from an agent', blocks: [plain(text)], unfurl_links: false, unfurl_media: false }))
+  await withApp(db, app, (client) => client.chat.postMessage({ channel, text: 'News from an agent', blocks: [plain(news.head), quoted(news.said)], unfurl_links: false, unfurl_media: false }))
 }
 
-async function emailNews(db: DB, organizationId: string, id: string): Promise<string | null> {
+interface News { head: string; said: string }
+
+async function emailNews(db: DB, organizationId: string, id: string): Promise<News | null> {
   const [message] = await db.select().from(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, id))).limit(1)
   if (!message) return null
   const unsure = message.trust === 'unverified' ? ' (sender not verified)' : ''
-  return `New email from ${message.from}${unsure}\n${message.subject ?? '(no subject)'}`
+  return { head: `New email from ${oneLine(message.from)}${unsure}`, said: oneLine(message.subject ?? '(no subject)') }
 }
 
 const WARNINGS: Record<string, string> = {
@@ -76,14 +84,14 @@ async function postReview(db: DB, app: SlackApp, id: string): Promise<void> {
   const unsure = message.trust === 'unverified' ? ' (sender not confirmed)' : ''
   const text = message.text ?? ''
   const blocks = [
-    plain(`Mail for ${agent?.handle ?? 'an agent'} was held, because ${inWords(message.warnings ?? []) || 'it looks suspicious'}.\nFrom: ${message.from}${unsure}\nSubject: ${(message.subject ?? '(no subject)').replace(/\s+/g, ' ')}`),
-    plain(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text),
+    plain(`Mail for ${agent?.handle ?? 'an agent'} was held, because ${inWords(message.warnings ?? []) || 'it looks suspicious'}.\nFrom: ${oneLine(message.from)}${unsure}\nSubject: ${oneLine(message.subject ?? '(no subject)')}`),
+    quoted(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text),
     { type: 'actions', elements: [button('Release to the agent', ACTIONS.release, id, 'primary'), button('Drop', ACTIONS.drop, id, 'danger')] },
   ]
   await withApp(db, app, (client) => client.chat.postMessage({ channel: app.notify!.channel, text: 'Mail for an agent was held for review', blocks, unfurl_links: false, unfurl_media: false }))
 }
 
-async function taskNews(db: DB, organizationId: string, id: string): Promise<string | null> {
+async function taskNews(db: DB, organizationId: string, id: string): Promise<News | null> {
   const [message] = await db.select().from(taskMessages).where(inOrganization(taskMessages, organizationId, eq(taskMessages.id, id))).limit(1)
   if (!message) return null
   const [task] = await db.select().from(tasks).where(inOrganization(tasks, organizationId, eq(tasks.id, message.taskId))).limit(1)
@@ -93,7 +101,7 @@ async function taskNews(db: DB, organizationId: string, id: string): Promise<str
   const other = message.agentId === task?.fromAgentId ? task?.toAgentId : task?.fromAgentId
   const text = message.text ?? (message.data ? JSON.stringify(message.data) : '')
   const state = message.state && message.state !== 'submitted' ? ` (${message.state.replace('_', ' ')})` : ''
-  return `${handle(message.agentId)} to ${handle(other)}${state}\n${text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text}`
+  return { head: `${handle(message.agentId)} to ${handle(other)}${state}`, said: text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text }
 }
 
 /** Asks for a decision, or shows in the same message what became of it. */
@@ -101,12 +109,12 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   const { organizationId } = app
   const approval = await getApproval(db, organizationId, id)
   const { message } = approval
-  const to = message.toName ?? message.to.join(', ')
+  const to = oneLine(message.toName ?? message.to.join(', '))
   const [agent] = await db.select({ handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, eq(agents.id, approval.agentId))).limit(1)
   const title = `${agent?.handle ?? 'An agent'} wants to write to ${to}${message.cc?.length ? `, with a copy to ${message.cc.join(', ')}` : ''}`
   const text = message.text ?? ''
-  const files = message.attachments?.length ? `\nFiles: ${message.attachments.map((file) => file.filename.replace(/\s+/g, ' ')).join(', ')}` : ''
-  const head = (message.subject ? `${title}\nSubject: ${message.subject.replace(/\s+/g, ' ')}` : title) + files
+  const files = message.attachments?.length ? `\nFiles: ${message.attachments.map((file) => oneLine(file.filename)).join(', ')}` : ''
+  const head = (message.subject ? `${title}\nSubject: ${oneLine(message.subject)}` : title) + files
   const blocks: any[] = [plain(head)]
 
   if (approval.status !== 'pending') {
@@ -119,7 +127,7 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   // A job that runs twice does not ask twice
   if (approval.slackNotice) return
 
-  if (approval.reason) blocks.push(plain(`The agent says: ${approval.reason}`))
+  if (approval.reason) blocks.push(plain('Why, in the words of the agent:'), quoted(approval.reason))
   if (approval.why === 'outside_workspace') blocks.push(plain('People outside your workspace can read this.'))
   if (approval.why === 'sender_check_failed') blocks.push(plain('Mail from this address failed its sender check, so it may be forged.'))
   if (approval.why === 'secret_found') blocks.push(plain('The message seems to hold a password or a key.'))
@@ -127,7 +135,8 @@ async function postApproval(db: DB, app: SlackApp, id: string): Promise<void> {
   if (approval.why === 'sender_not_confirmed') blocks.push(plain('Nobody could confirm that the mail from this address really came from there.'))
   // Nobody approves here what they cannot read here, and that includes everyone it goes to
   const readable = !message.html && text.length <= MAX_SHOWN && head.length <= MAX_SHOWN
-  blocks.push(plain(readable ? text : `${text.slice(0, MAX_SHOWN)}${text.length > MAX_SHOWN ? '...' : ''}`))
+  if (approval.reason) blocks.push(plain('The message:'))
+  blocks.push(quoted(readable ? text : `${text.slice(0, MAX_SHOWN)}${text.length > MAX_SHOWN ? '...' : ''}`))
   if (!readable) {
     blocks.push(plain(`${message.html ? 'People will see an HTML version that Slack cannot show.' : 'The message or its list of recipients is longer than this.'} Read and approve it with: pigeons approvals show ${id}`))
   }
@@ -187,9 +196,11 @@ export async function handleInteraction(db: DB, config: Config, app: SlackApp, p
       if (release) await releaseMessage(db, app.organizationId, id, by, mailbox.id)
       else await dropMessage(db, app.organizationId, id, by, mailbox.id)
       const outcome = release ? 'Released to the agent' : 'Dropped. The agent never sees it'
+      const [mail] = await db.select({ from: inboxMessages.from, subject: inboxMessages.subject }).from(inboxMessages).where(inOrganization(inboxMessages, app.organizationId, eq(inboxMessages.id, id))).limit(1)
+      const which = plain(`Mail from ${oneLine(mail?.from ?? '')}\nSubject: ${oneLine(mail?.subject ?? '(no subject)')}`)
       const { channel, message } = payload
       if (channel?.id && message?.ts) {
-        await withApp(db, app, (client) => client.chat.update({ channel: channel.id!, ts: message.ts!, text: outcome, blocks: [plain(outcome)] })).catch((err) => {
+        await withApp(db, app, (client) => client.chat.update({ channel: channel.id!, ts: message.ts!, text: outcome, blocks: [which, plain(outcome)] })).catch((err) => {
           if (!slackError(err)) throw err
         })
       }

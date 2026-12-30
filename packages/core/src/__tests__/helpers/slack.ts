@@ -13,6 +13,8 @@ export interface SlackCall {
 export const HOME = 'T0HOME00'
 export const PEOPLE: Record<string, any> = {
   U0SAM000: { id: 'U0SAM000', team_id: HOME, name: 'sam', profile: { display_name: 'sam' } },
+  // Never set a display name, as many people have not. Slack shows the full name then
+  U0KIM000: { id: 'U0KIM000', team_id: HOME, name: 'kim.w', real_name: 'Kim Woo', profile: { display_name: '', real_name: 'Kim Woo' } },
   U0ANN000: { id: 'U0ANN000', team_id: HOME, name: 'ann', profile: { display_name: 'Ann' } },
   U0GUEST0: { id: 'U0GUEST0', team_id: HOME, name: 'guest', is_ultra_restricted: true, profile: { display_name: 'Guest' } },
   U0OTHER0: { id: 'U0OTHER0', team_id: 'T0ELSE00', name: 'other', profile: { display_name: 'Other' } },
@@ -30,8 +32,8 @@ export const CHANNELS: Record<string, any> = {
 export async function startSlack() {
   const calls: SlackCall[] = []
   const sockets = new Set<WebSocket>()
-  /** Answers instead of the usual one: a reply, or `hang up` to close the connection without an answer */
-  const answers: Record<string, Params | 'hang up' | undefined> = {}
+  /** Answers instead of the usual one: a reply, a function that gives one, or `hang up` to close the connection without an answer */
+  const answers: Record<string, Params | 'hang up' | ((params: Params) => Params | Promise<Params>) | undefined> = {}
   const acks: string[] = []
   let count = 0
   let clock = 1_700_000_000
@@ -71,7 +73,7 @@ export async function startSlack() {
       calls.push({ method, token, params })
       const answer = answers[method]
       if (answer === 'hang up') return req.socket.destroy()
-      const body = answer ?? (await usual[method]?.(params)) ?? {}
+      const body = (typeof answer === 'function' ? await answer(params) : answer) ?? (await usual[method]?.(params)) ?? {}
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify({ ok: true, ...body }))
     })

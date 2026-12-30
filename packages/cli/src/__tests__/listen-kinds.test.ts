@@ -208,6 +208,15 @@ describe('pigeons listen for Slack', () => {
     await program.stop()
     expect(asked.find(({ line }) => line === `POST ${SLACK}`)!.body.text).toBe('Sorry, I could not finish this.')
   })
+
+  it('tells the person when the server refuses the answer, and only this machine why', async () => {
+    instead = (line, body) => (line === `POST ${SLACK}` && body.text === 'Nine' ? { status: 429, body: { error: { message: 'This agent has reached its limit' } } } : undefined)
+    const program = listen(['--on', 'slack', '--run', 'echo Nine'])
+    await until(() => program.seen.out.includes('is failed'), 'it is given up')
+    await program.stop()
+    expect(asked.filter(({ line }) => line === `POST ${SLACK}`).map(({ body }) => body.text)).toEqual(['Nine', 'Sorry, I could not finish this.'])
+    expect(program.seen.out).toContain('This agent has reached its limit')
+  })
 })
 
 describe('pigeons listen', () => {

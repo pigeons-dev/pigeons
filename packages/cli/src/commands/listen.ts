@@ -206,6 +206,8 @@ export function inputForSlack(handle: string, message: SlackMessage, thread: Sla
   return lines.join('\n') + '\n'
 }
 
+const NOT_FINISHED = 'Sorry, I could not finish this.'
+
 function slackSource(api: Api, handle: string): Source {
   const base = '/v1/agents/me/slack/messages'
   // One id for the answer, so that sending it again after a lost connection posts it once
@@ -220,12 +222,19 @@ function slackSource(api: Api, handle: string): Source {
       const thread = query ? (await api.get<{ data: SlackMessage[] }>(`${base}?${query}`)).data.reverse() : []
       await api.post(`${base}/${id}/working`, {}).catch(() => {})
       try {
-        const { state, text } = await start(inputForSlack(handle, message, thread), { PIGEONS_SLACK_MESSAGE_ID: id })
+        const { text, ...outcome } = await start(inputForSlack(handle, message, thread), { PIGEONS_SLACK_MESSAGE_ID: id })
+        let state: string = outcome.state
         // People in Slack hear that it failed. Why is only shown here
         if (state === 'failed') log(`${id}: ${text}`)
-        const said = state === 'failed' ? 'Sorry, I could not finish this.' : text.slice(0, MAX_SLACK)
+        const said = state === 'failed' ? NOT_FINISHED : text.slice(0, MAX_SLACK)
         if (!said) return 'finished without an answer'
-        const sent = await deliver(() => answer(id, said))
+        const sent = await deliver(() => answer(id, said)).catch((err) => {
+          if (!answered(err) || state === 'failed') throw err
+          // The server refused the answer. Why is only shown here, and the person is not left waiting for ever
+          log(`${id}: ${err instanceof Error ? err.message : err}`)
+          state = 'failed'
+          return deliver(() => answer(id, NOT_FINISHED))
+        })
         return sent.status === 'held' ? `answered, and waits for approval ${sent.approvalId}` : state === 'failed' ? 'failed' : 'answered'
       } finally {
         await api.post(`${base}/${id}/working`, { working: false }).catch(() => {})

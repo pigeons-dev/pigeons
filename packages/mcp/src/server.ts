@@ -812,7 +812,7 @@ export function createPigeonsMcpServer(options: PigeonsMcpOptions): McpServer {
       'may be held until a person approves it; the result then says it was not sent.',
     {
       to: z.string().describe('A message ID to answer (smg_...), a channel (#name or ID) or a person (@name or ID)'),
-      text: z.string().describe('The message'),
+      text: z.string().describe('The message, as Markdown'),
       reason: z.string().optional().describe('Why you are writing. A person reads it if the message has to be approved'),
     },
     async (body) => sendResult(await api<{ status?: string }>('/agents/me/slack/messages', { body })),

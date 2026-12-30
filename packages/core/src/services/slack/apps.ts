@@ -149,6 +149,7 @@ export interface ConnectInput {
 const CREATE_ERRORS: Record<string, string> = {
   invalid_auth: 'Slack does not accept this configuration token. It may be older than 12 hours',
   token_expired: 'This configuration token has expired. Create a new one, they last 12 hours',
+  token_revoked: 'This configuration token was revoked. Create a new one',
   not_allowed_token_type: 'This is not an app configuration token. It starts with xoxe.xoxp-',
   ratelimited: 'Slack creates about one app a minute. Try again shortly',
 }
@@ -334,6 +335,8 @@ export async function disconnectSlack(db: DB, organizationId: string, agentId: s
   if (!app) return null
   let uninstalled = false
   if (app.botToken) {
+    // Slack reports the removal at once. By then it is no news, or it would look as if someone else had done it
+    await change(db, app, { status: 'disconnected' })
     try {
       const client = slackClient(open(app, 'botToken'))
       if (app.clientId && app.clientSecret) await client.apps.uninstall({ client_id: app.clientId, client_secret: open(app, 'clientSecret') })

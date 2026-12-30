@@ -64,7 +64,8 @@ export async function findPerson(client: WebClient, home: Home, who: string): Pr
     const page = await client.users.list({ limit: 200, cursor })
     found.push(
       ...((page.members ?? []) as SlackUser[]).filter(
-        (user) => !user.deleted && [user.name, user.profile?.display_name].some((value) => value?.toLowerCase() === name),
+        // The name that Slack shows counts as well. Many people have never set a display name, and it is their full name then
+        (user) => !user.deleted && [user.name, personFrom(user, home).name].some((value) => value?.toLowerCase() === name),
       ),
     )
     cursor = page.response_metadata?.next_cursor || undefined

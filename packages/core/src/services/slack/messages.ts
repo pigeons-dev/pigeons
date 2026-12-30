@@ -1,3 +1,4 @@
+import type { WebClient } from '@slack/web-api'
 import { and, desc, eq, gte, inArray, isNull, lt, or } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
 import { agents, contactRules, jobs, slackMessages, type HeldMessage } from '../../db/schema.js'
@@ -51,10 +52,20 @@ interface SlackEvent {
   thread_ts?: string
   channel?: string
   channel_type?: string
+  files?: Array<{ name?: string }>
 }
 
 const TEXT_SUBTYPES = new Set([undefined, 'file_share', 'thread_broadcast'])
 const TYPES: Record<string, SlackMessage['channelType']> = { im: 'direct', mpim: 'group' }
+
+/** What the person typed. Slack sends three characters encoded, which would spoil every piece of code. */
+const decoded = (text: string) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/** Files are not passed on. The agent is told, or it would answer as if there had been none. */
+function withFiles(event: SlackEvent): string {
+  const names = (event.files ?? []).map((file) => (file.name ?? 'unnamed').replace(/\s+/g, ' ').slice(0, 100))
+  return [decoded(event.text ?? ''), names.length > 0 ? `[Sent with files that you cannot open: ${names.join(', ')}]` : ''].filter(Boolean).join('\n\n')
+}
 
 /**
  * Takes an event from Slack. Only what is meant for the agent is stored: direct messages, mentions, and answers in
@@ -70,10 +81,12 @@ export async function receiveEvent(db: DB, app: SlackApp, event: SlackEvent): Pr
   if (app.status !== 'connected' || (event.type !== 'message' && event.type !== 'app_mention')) return
   // Agents talk to each other through tasks. Two bots that answer each other here would never stop
   if (event.bot_id || !event.user || event.user === app.botUserId) return
-  if (!TEXT_SUBTYPES.has(event.subtype) || !event.ts || !event.channel || !event.text) return
+  if (!TEXT_SUBTYPES.has(event.subtype) || !event.ts || !event.channel) return
+  const text = withFiles(event)
+  if (!text) return
 
   const direct = event.channel_type === 'im'
-  const mentioned = event.type === 'app_mention' || (app.botUserId !== null && event.text.includes(`<@${app.botUserId}>`))
+  const mentioned = event.type === 'app_mention' || (app.botUserId !== null && (event.text ?? '').includes(`<@${app.botUserId}>`))
   if (!direct && !mentioned) {
     if (!event.thread_ts) return
     const [known] = await db
@@ -94,7 +107,7 @@ export async function receiveEvent(db: DB, app: SlackApp, event: SlackEvent): Pr
     await db.batch([
       db.insert(slackMessages).values({
         id, organizationId, agentId, direction: 'inbound', channel: event.channel, channelType: TYPES[event.channel_type ?? ''] ?? 'channel',
-        ts: event.ts, threadTs: event.thread_ts ?? null, userId: event.user, text: event.text, blocked: true, status: 'checking',
+        ts: event.ts, threadTs: event.thread_ts ?? null, userId: event.user, text, blocked: true, status: 'checking',
       }),
       db.insert(jobs).values({ id: generateId('job'), organizationId, type: 'slack.receive', payload: { organizationId, messageId: id } }),
     ])
@@ -140,7 +153,8 @@ export async function checkReceived(db: DB, organizationId: string, id: string):
   const blocked = sender.bot || rule?.action === 'block' || trust === 'stranger' || (agent.inboundPolicy === 'rules_only' && trust !== 'allowed')
   const updated = await db
     .update(slackMessages)
-    .set({ status: 'new', userName: sender.name, trust, blocked })
+    // The agent knows itself by its handle, and not by the id that Slack gave its app
+    .set({ status: 'new', userName: sender.name, trust, blocked, text: message.text.replaceAll(`<@${app.botUserId}>`, `@${agent.handle}`) })
     .where(inOrganization(slackMessages, organizationId, eq(slackMessages.id, id), eq(slackMessages.status, 'checking')))
     .returning({ id: slackMessages.id })
   if (updated.length === 0) return
@@ -260,8 +274,48 @@ const REFUSALS: Record<string, string> = {
 }
 const refused = (error: string) => new UnprocessableError(REFUSALS[error] ?? `Slack refused the message: ${error}`, 'slack_refused')
 
-/** Turns off mentions of whole channels and groups, which an agent could be talked into using. */
-const calm = (text: string) => text.replace(/<!/g, '&lt;!')
+/**
+ * Turns off mentions of whole channels and groups, which an agent could be talked into using. For Markdown, Slack
+ * keeps a second copy as text in which an escaped `&lt;!channel>` is a plain `<!channel>` again. An invisible character
+ * breaks the word in both. HTML comments and doctypes, which are common in code, stay as they are.
+ */
+const calmText = (text: string) => text.replace(/<!/g, '&lt;!')
+const calmMarkdown = (text: string) =>
+  text.replace(/((?:<|&lt;|&#0*60;|&#x0*3c;)\\?(?:!|&excl;|&#0*33;|&#x0*21;))(?!--|doctype|\[cdata)/gi, '$1\u2060')
+
+/** Slack takes this much as Markdown, and no more than 50 headings, tables and the like in one message */
+const MAX_MARKDOWN = 12_000
+const NOT_AS_MARKDOWN = ['invalid_blocks', 'msg_blocks_too_long', 'msg_too_long']
+
+/** Slack leaves out the rows and columns of a table that go beyond this, and says nothing */
+const MAX_TABLE = { rows: 100, columns: 20 }
+
+function losesCells(text: string): boolean {
+  const lines = text.split('\n').map((line) => line.replace(/^[\s>]+/, '').trimEnd())
+  const cells = (line: string) => line.replace(/^\|/, '').replace(/\|$/, '').split('|')
+  return lines.some((line, at) => {
+    // The line of dashes below the head of a table
+    if (at === 0 || !line.includes('|') || !cells(line).every((cell) => /^:?-+:?$/.test(cell.trim()))) return false
+    const end = lines.indexOf('', at)
+    const rows = (end < 0 ? lines.length : end) - at
+    return rows > MAX_TABLE.rows || cells(line).length > MAX_TABLE.columns
+  })
+}
+
+/** Posts what an agent wrote. Agents write Markdown. What Slack cannot show as that is posted as it is written. */
+async function post(client: WebClient, text: string, to: { channel: string; thread_ts?: string }) {
+  // Slack would open links to show a preview, and an address can carry data out
+  const options = { ...to, unfurl_links: false, unfurl_media: false }
+  const markdown = calmMarkdown(text)
+  if (markdown.length <= MAX_MARKDOWN && !losesCells(text)) {
+    try {
+      return await client.chat.postMessage({ ...options, markdown_text: markdown })
+    } catch (err) {
+      if (!NOT_AS_MARKDOWN.includes(slackError(err) ?? '')) throw err
+    }
+  }
+  return client.chat.postMessage({ ...options, text: calmText(text) })
+}
 
 interface Target {
   channel: Channel
@@ -271,16 +325,21 @@ interface Target {
   /** Someone who is not a member of the workspace would read it */
   outside: boolean
   name: string
+  /** When the message was written that this one answers */
+  since: string | null
 }
 
 async function resolve(db: DB, app: SlackApp, input: SlackSendInput): Promise<Target> {
   let { to } = input
   let thread = input.thread ?? null
+  let since: string | null = null
   if (to.startsWith('smg_')) {
     const original = await find(db, app.organizationId, app.agentId, to)
     to = original.channel
-    // In a channel the answer goes below the message, and in a direct message only when a thread was started
-    thread = original.threadTs ?? (original.channelType === 'channel' ? original.ts : null)
+    // Below the message, in direct messages too: there Slack opens a thread as soon as it shows that the agent works, so
+    // that is where the person looks and writes on, and it keeps what belongs together for the agent
+    thread = original.threadTs ?? original.ts
+    since = original.createdAt
   }
   return withApp(db, app, async (client) => {
     let channel: Channel
@@ -291,11 +350,12 @@ async function resolve(db: DB, app: SlackApp, input: SlackSendInput): Promise<Ta
     } else {
       channel = await findChannel(client, to)
     }
-    if (channel.type !== 'direct') return { channel, thread, ids: [channel.id], outside: channel.outside, name: channel.name }
+    if (channel.type !== 'direct') return { channel, thread, ids: [channel.id], outside: channel.outside, name: channel.name, since }
     const other = channel.user ? await person(client, app, channel.user) : null
     return {
       channel, thread, ids: [channel.id, ...(channel.user ? [channel.user] : [])], outside: channel.outside || !other || other.outside, // A name can be copied, so an outsider is shown with the id
       name: !other ? channel.id : other.outside ? `@${other.name} (${other.id}, outside your workspace)` : `@${other.name}`,
+      since,
     }
   }).catch((err) => {
     const error = slackError(err)
@@ -339,7 +399,8 @@ async function judge(db: DB, agent: Agent, target: Target, text: string, asAgent
     throw new AppError('rate_limit_error', `This agent has sent ${lastHour} messages in Slack in the last hour, which is its limit`, 'hour_limit', 429)
   }
   const here = recent.filter((message) => message.threadTs === target.thread)
-  if (here.some((message) => message.text === text && message.createdAt >= ago(HOUR / 6))) {
+  // The same answer to another question, such as a short yes, is not a repetition
+  if (here.some((message) => message.text === text && message.createdAt >= ago(HOUR / 6) && message.createdAt > (target.since ?? ''))) {
     throw new ConflictError(`The same message was sent to ${target.name} in the last ten minutes`, 'duplicate_message')
   }
   const [limit, code] = target.thread
@@ -416,12 +477,7 @@ async function send(db: DB, organizationId: string, agentId: string, input: Slac
   let status: 'sent' | 'unknown' = 'sent'
   let ts: string | null = null
   try {
-    // Slack would open links to show a preview, and an address can carry data out
-    const reply = await withApp(db, app, (client) =>
-      client.chat.postMessage({
-        channel: target.channel.id, text: calm(input.text), unfurl_links: false, unfurl_media: false, ...(target.thread ? { thread_ts: target.thread } : {}),
-      }),
-    )
+    const reply = await withApp(db, app, (client) => post(client, input.text, { channel: target.channel.id, ...(target.thread ? { thread_ts: target.thread } : {}) }))
     ts = reply.ts ?? null
   } catch (err) {
     const error = slackError(err)

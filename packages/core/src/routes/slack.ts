@@ -119,7 +119,10 @@ export function addSlackRoutes(router: Router, db: DB, config: Config, agentOf: 
     return {
       status: 'held',
       approvalId: approval.id,
-      message: `Not sent yet: people outside your workspace can read ${result.input.toName}, so a person has to approve this message.`,
+      message: {
+        secret_found: 'Not sent yet: the message seems to hold a password or a key, so a person has to approve it.',
+        data_in_link: 'Not sent yet: a link or a picture in the message carries a long piece of data in its address, so a person has to approve it.',
+      }[approval.why as string] ?? `Not sent yet: people outside your workspace can read ${result.input.toName}, so a person has to approve this message.`,
       expiresAt: approval.expiresAt,
     }
   }))

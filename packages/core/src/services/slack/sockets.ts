@@ -31,7 +31,9 @@ export function createSlackConnections(db: DB, config: Config) {
         if (type === 'events_api') {
           // Confirmed only once it is stored, so Slack sends it again if that fails
           await receiveEvent(db, current, body?.event ?? {})
-          await ack()
+          // It fails when the connection is gone, as after the news that the app was removed. Slack then sends the event
+          // again to the next connection, and what is stored already is not stored twice
+          await ack().catch(() => {})
         } else {
           await ack()
           if (type === 'interactive') await handleInteraction(db, config, current, body ?? {})
