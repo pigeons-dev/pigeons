@@ -167,7 +167,9 @@ export const approvals = sqliteTable('approvals', {
   /** The message with buttons that asks for this decision in Slack */
   slackNotice: text('slack_notice', { mode: 'json' }).$type<{ channel: string; ts: string }>(),
   ...timestamps(),
-}, (table) => [index('approvals_organization_status_idx').on(table.organizationId, table.status, table.createdAt)])
+}, (table) => [index('approvals_organization_status_idx').on(table.organizationId, table.status, table.createdAt),
+  index('approvals_organization_created_idx').on(table.organizationId, table.createdAt),
+])
 
 /** What the agent asked to send. */
 export interface HeldMessage {
@@ -347,6 +349,8 @@ export const tasks = sqliteTable('tasks', {
 }, (table) => [
   index('tasks_to_idx').on(table.organizationId, table.toAgentId, table.state, table.createdAt),
   index('tasks_from_idx').on(table.organizationId, table.fromAgentId, table.createdAt),
+  index('tasks_organization_created_idx').on(table.organizationId, table.createdAt),
+  index('tasks_context_idx').on(table.organizationId, table.contextId),
 ])
 
 export const taskMessages = sqliteTable('task_messages', {
@@ -400,7 +404,10 @@ export const apiKeys = sqliteTable('api_keys', {
   expiresAt: text('expires_at'),
   lastUsedAt: text('last_used_at'),
   ...timestamps(),
-})
+}, (table) => [
+  index('api_keys_hash_idx').on(table.hash),
+  index('api_keys_organization_idx').on(table.organizationId),
+])
 
 export const emails = sqliteTable('emails', {
   id: text('id').primaryKey(),
@@ -433,7 +440,10 @@ export const emails = sqliteTable('emails', {
   idempotencyKey: text('idempotency_key'),
   scheduledAt: text('scheduled_at'),
   ...timestamps(),
-}, (table) => [index('emails_organization_created_idx').on(table.organizationId, table.createdAt)])
+}, (table) => [
+  index('emails_organization_created_idx').on(table.organizationId, table.createdAt),
+  index('emails_ses_message_idx').on(table.sesMessageId),
+])
 
 export const domains = sqliteTable('domains', {
   id: text('id').primaryKey(),
@@ -463,7 +473,9 @@ export const domains = sqliteTable('domains', {
     }>
   >(),
   ...timestamps(),
-})
+}, (table) => [
+  index('domains_organization_idx').on(table.organizationId),
+])
 
 export const jobs = sqliteTable('jobs', {
   id: text('id').primaryKey(),
@@ -484,7 +496,11 @@ export const jobs = sqliteTable('jobs', {
   maxAttempts: integer('max_attempts').notNull().default(3),
   lastError: text('last_error'),
   ...timestamps(),
-})
+}, (table) => [
+  index('jobs_due_idx').on(table.status, table.runAt),
+  index('jobs_type_idx').on(table.organizationId, table.type, table.status),
+  index('jobs_completed_idx').on(table.completedAt),
+])
 
 export const templates = sqliteTable('templates', {
   id: text('id').primaryKey(),
@@ -515,7 +531,9 @@ export const contacts = sqliteTable('contacts', {
   complainedAt: text('complained_at'),
   unsubscribeToken: text('unsubscribe_token').unique(),
   ...timestamps(),
-}, (table) => [uniqueIndex('contacts_organization_email_unique').on(table.organizationId, table.email)])
+}, (table) => [uniqueIndex('contacts_organization_email_unique').on(table.organizationId, table.email),
+  index('contacts_organization_created_idx').on(table.organizationId, table.createdAt),
+])
 
 export const inboxes = sqliteTable('inboxes', {
   id: text('id').primaryKey(),
@@ -537,13 +555,17 @@ export const inboxes = sqliteTable('inboxes', {
   /** The agent this is the mailbox of. An agent has at most one */
   agentId: text('agent_id').unique(),
   ...timestamps(),
-})
+}, (table) => [
+  index('inboxes_organization_idx').on(table.organizationId, table.createdAt),
+])
 
 export const threads = sqliteTable('threads', {
   id: text('id').primaryKey(),
   ...owner(),
   inboxId: text('inbox_id').notNull(),
   subject: text('subject'),
+  /** The subject without "Re:" and the like, by which an answer finds its conversation, see services/threading.ts */
+  subjectKey: text('subject_key'),
   lastMessageAt: text('last_message_at')
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
@@ -558,7 +580,10 @@ export const threads = sqliteTable('threads', {
     .default('open'),
   metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
   ...timestamps(),
-})
+}, (table) => [
+  index('threads_inbox_idx').on(table.organizationId, table.inboxId, table.lastMessageAt),
+  index('threads_subject_idx').on(table.organizationId, table.inboxId, table.subjectKey),
+])
 
 export const inboxMessages = sqliteTable('inbox_messages', {
   id: text('id').primaryKey(),
@@ -620,7 +645,38 @@ export const inboxMessages = sqliteTable('inbox_messages', {
   /** The recipients that did not get it, or that marked it as spam */
   failedRecipients: text('failed_recipients', { mode: 'json' }).$type<string[]>(),
   ...timestamps(),
-})
+}, (table) => [
+  // Every condition a query has on equal values comes first, then what it is sorted by. SQLite takes the index with the
+  // most equal values, and one that knows only the mailbox would make it read the whole mailbox
+  index('inbox_messages_inbox_idx').on(table.organizationId, table.inboxId, table.createdAt),
+  index('inbox_messages_new_idx').on(table.organizationId, table.inboxId, table.direction, table.takenAt, table.createdAt),
+  index('inbox_messages_thread_idx').on(table.organizationId, table.inboxId, table.threadId, table.createdAt),
+  index('inbox_messages_message_id_idx').on(table.organizationId, table.inboxId, table.messageId),
+  index('inbox_messages_ses_message_idx').on(table.sesMessageId, table.organizationId, table.inboxId, table.direction),
+])
+
+/**
+ * Who a mailbox wrote to and heard from, one row for each address of each message. Before every message that goes out,
+ * and for every one that comes in, the server asks whether it knows someone. Triggers keep it, see migration 0020:
+ * nothing else writes to it.
+ */
+export const messagePeople = sqliteTable(
+  'message_people',
+  {
+    ...owner(),
+    inboxId: text('inbox_id').notNull(),
+    /** In lower case */
+    address: text('address').notNull(),
+    /** `to` for an address we wrote to, `from` for the sender of a received message, `named` for whoever else is on it */
+    kind: text('kind', { enum: ['to', 'from', 'named'] }).notNull(),
+    createdAt: text('created_at').notNull(),
+    messageId: text('message_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.inboxId, table.address, table.kind, table.createdAt, table.messageId] }),
+    index('message_people_message_idx').on(table.messageId),
+  ],
+)
 
 /**
  * Addresses an organization no longer writes to: they do not exist (a hard bounce), their owner marked a message as
@@ -678,7 +734,9 @@ export const webhooks = sqliteTable('webhooks', {
   failureCount: integer('failure_count').notNull().default(0),
   lastTriggeredAt: text('last_triggered_at'),
   ...timestamps(),
-})
+}, (table) => [
+  index('webhooks_organization_idx').on(table.organizationId),
+])
 
 export const webhookDeliveries = sqliteTable('webhook_deliveries', {
   id: text('id').primaryKey(),
@@ -693,7 +751,10 @@ export const webhookDeliveries = sqliteTable('webhook_deliveries', {
   createdAt: text('created_at')
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
-})
+}, (table) => [
+  index('webhook_deliveries_webhook_idx').on(table.organizationId, table.webhookId, table.createdAt),
+  index('webhook_deliveries_created_idx').on(table.createdAt),
+])
 
 export const subscriptionTopics = sqliteTable('subscription_topics', {
   id: text('id').primaryKey(),
@@ -727,7 +788,9 @@ export const campaigns = sqliteTable('campaigns', {
     .$type<{ total: number; sent: number; delivered: number; opened: number; bounced: number; complained: number; failed: number }>()
     .$defaultFn(() => ({ total: 0, sent: 0, delivered: 0, opened: 0, bounced: 0, complained: 0, failed: 0 })),
   ...timestamps(),
-})
+}, (table) => [
+  index('campaigns_organization_idx').on(table.organizationId, table.createdAt),
+])
 
 export const sequences = sqliteTable('sequences', {
   id: text('id').primaryKey(),
@@ -744,7 +807,9 @@ export const sequences = sqliteTable('sequences', {
     .$type<{ enrolled: number; completed: number; exited: number; active: number }>()
     .$defaultFn(() => ({ enrolled: 0, completed: 0, exited: 0, active: 0 })),
   ...timestamps(),
-})
+}, (table) => [
+  index('sequences_organization_idx').on(table.organizationId, table.createdAt),
+])
 
 export const sequenceSteps = sqliteTable('sequence_steps', {
   id: text('id').primaryKey(),
@@ -765,7 +830,9 @@ export const sequenceSteps = sqliteTable('sequence_steps', {
     .$type<{ sent: number; delivered: number; opened: number; bounced: number; complained: number }>()
     .$defaultFn(() => ({ sent: 0, delivered: 0, opened: 0, bounced: 0, complained: 0 })),
   ...timestamps(),
-})
+}, (table) => [
+  index('sequence_steps_sequence_idx').on(table.organizationId, table.sequenceId, table.position),
+])
 
 export const sequenceEnrollments = sqliteTable('sequence_enrollments', {
   id: text('id').primaryKey(),
@@ -783,7 +850,10 @@ export const sequenceEnrollments = sqliteTable('sequence_enrollments', {
     .$defaultFn(() => new Date().toISOString()),
   completedAt: text('completed_at'),
   ...timestamps(),
-})
+}, (table) => [
+  index('sequence_enrollments_sequence_idx').on(table.organizationId, table.sequenceId, table.status, table.enrolledAt),
+  index('sequence_enrollments_contact_idx').on(table.organizationId, table.contactId),
+])
 
 export const idempotencyKeys = sqliteTable('idempotency_keys', {
   key: text('key').primaryKey(),
@@ -795,4 +865,6 @@ export const idempotencyKeys = sqliteTable('idempotency_keys', {
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
   expiresAt: text('expires_at').notNull(),
-})
+}, (table) => [
+  index('idempotency_keys_expires_idx').on(table.expiresAt),
+])

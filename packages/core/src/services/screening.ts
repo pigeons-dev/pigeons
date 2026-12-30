@@ -1,6 +1,6 @@
 import { eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import { inboxMessages, inboxes } from '../db/schema.js'
-import { inOrganization } from '../db/scope.js'
+import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
 import { presentMessage } from './inbox-service.js'
 import { SUSPICIOUS } from './message-checks.js'
@@ -97,5 +97,5 @@ export const heldMessages = (db: DB, organizationId: string, ids: string[]) =>
     : db
         .select()
         .from(inboxMessages)
-        .where(inOrganization(inboxMessages, organizationId, inArray(inboxMessages.id, ids), isNotNull(inboxMessages.review)))
+        .where(inOrganization(inboxMessages, organizationId, oneOf(inboxMessages.id, ids), isNotNull(inboxMessages.review)))
         .orderBy(inboxMessages.createdAt)

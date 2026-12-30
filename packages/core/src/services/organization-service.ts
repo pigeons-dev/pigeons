@@ -17,6 +17,7 @@ import {
   inboxMessages,
   inboxes,
   jobs,
+  messagePeople,
   outsideAgents,
   scheduledMessages,
   organizations,
@@ -49,6 +50,7 @@ import type { Config } from '../config.js'
 
 /** Every table that holds an organization's data. The scope test checks that none is missing. */
 export const ORGANIZATION_TABLES = [
+  messagePeople,
   agents,
   apiKeys,
   approvalLinks,

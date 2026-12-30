@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
+import { and, eq, exists, inArray, isNotNull, lt, sql } from 'drizzle-orm'
 import { approvals, attachments, emails, inboxMessages, scheduledMessages, type AttachmentInfo } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { AppError, NotFoundError, ValidationError } from '../utils/errors.js'
@@ -291,12 +291,13 @@ export async function clearSentContent(db: DB, days: number): Promise<void> {
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
   // cross-organization: the operator sets one time for the whole server
   await db.update(attachments).set({ content: null }).where(and(eq(attachments.ownerType, 'message'), isNotNull(attachments.content), lt(attachments.createdAt, cutoff)))
-  const sent = db.select({ id: emails.id }).from(emails).where(inArray(emails.status, ['sent', 'delivered', 'bounced', 'complained', 'failed']))
   // cross-organization: the same. An email that is still queued or scheduled keeps its files
+  const sent = db.select({ id: emails.id }).from(emails).where(and(eq(emails.id, attachments.ownerId), inArray(emails.status, ['sent', 'delivered', 'bounced', 'complained', 'failed'])))
+  // cross-organization: the same
   await db
     .update(attachments)
     .set({ content: null })
-    .where(and(eq(attachments.ownerType, 'email'), isNotNull(attachments.content), lt(attachments.createdAt, cutoff), inArray(attachments.ownerId, sent)))
+    .where(and(eq(attachments.ownerType, 'email'), isNotNull(attachments.content), lt(attachments.createdAt, cutoff), exists(sent)))
 }
 
 /** The header that makes a browser save a file instead of showing it, with a name it cannot misread. */

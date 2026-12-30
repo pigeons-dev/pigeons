@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { and, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
 import { agents, approvalLinks, approvals, inboxMessages, inboxes, jobs, organizations, type HeldMessage } from '../db/schema.js'
-import { inOrganization } from '../db/scope.js'
+import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
 import { createContactRule, isPublicMailDomain } from './contact-rules.js'
 import { heldMessages, unannounced } from './screening.js'
@@ -433,13 +433,13 @@ export async function notifyApprover(db: DB, config: Config, organizationId: str
     await db
       .update(approvals)
       .set({ notifiedAt: now })
-      .where(inOrganization(approvals, organizationId, inArray(approvals.id, waiting.map((approval) => approval.id))))
+      .where(inOrganization(approvals, organizationId, oneOf(approvals.id, waiting.map((approval) => approval.id))))
   }
   if (held.length > 0) {
     await db
       .update(inboxMessages)
       .set({ reviewNotifiedAt: now, updatedAt: sql`${inboxMessages.updatedAt}` })
-      .where(inOrganization(inboxMessages, organizationId, inArray(inboxMessages.id, held.map((message) => message.id))))
+      .where(inOrganization(inboxMessages, organizationId, oneOf(inboxMessages.id, held.map((message) => message.id))))
   }
 }
 
@@ -463,12 +463,12 @@ export async function openLink(db: DB, token: string) {
   const rows = await db
     .select()
     .from(approvals)
-    .where(inOrganization(approvals, organizationId, inArray(approvals.id, link.approvalIds)))
+    .where(inOrganization(approvals, organizationId, oneOf(approvals.id, link.approvalIds)))
     .orderBy(approvals.createdAt)
   const handles = await db
     .select({ id: agents.id, handle: agents.handle })
     .from(agents)
-    .where(inOrganization(agents, organizationId, inArray(agents.id, rows.map((row) => row.agentId))))
+    .where(inOrganization(agents, organizationId, oneOf(agents.id, rows.map((row) => row.agentId))))
   const handleOf = new Map(handles.map((agent) => [agent.id, agent.handle]))
   const messages = await heldMessages(db, organizationId, link.messageIds ?? [])
   const mailboxes = await db.select({ id: inboxes.id, agentId: inboxes.agentId, address: inboxes.emailAddress }).from(inboxes).where(inOrganization(inboxes, organizationId))

@@ -54,6 +54,11 @@ export function errorHandler(err: Error, _req: Request, res: Response, _next: Ne
     })
     return
   }
+  // The caller hung up while it was still sending. Nobody reads the answer, and nothing went wrong here
+  if (parserError.type === 'request.aborted') {
+    res.status(400).json({ error: { type: 'validation_error', message: 'The request ended before its body did', code: 'request_aborted' } })
+    return
+  }
   if (parserError.type === 'entity.too.large') {
     res.status(413).json({
       error: { type: 'validation_error', message: 'The request body is too large', code: 'payload_too_large' },

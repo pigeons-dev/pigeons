@@ -42,6 +42,9 @@ export function createDatabase(config: Config): DB {
 /** How long a statement waits for another program that is using the file */
 const BUSY_MS = 5000
 
+/** How long statements may follow each other before everything else has its turn */
+const TURN_MS = 20
+
 /** Refusals that say something about the statement, and leave the connection as it was */
 const ABOUT_THE_STATEMENT = /^SQLITE_(CONSTRAINT|ERROR|MISMATCH|RANGE|TOOBIG)/
 
@@ -52,6 +55,9 @@ const ABOUT_THE_STATEMENT = /^SQLITE_(CONSTRAINT|ERROR|MISMATCH|RANGE|TOOBIG)/
  * done. Everything written after it is then answered with success, is seen by this server, and is lost when it stops,
  * because SQLite stores nothing until that first write is finished. So a statement waits for its turn, readers and
  * writers do not block each other (WAL), and after a failure like that the connection is opened anew.
+ *
+ * A statement is also carried out at once, inside this process, so work that is one statement after another would
+ * never let a request in. After some of it, the next answer comes only when everything else has had its turn.
  */
 function steady(client: Client): Client {
   const [execute, batch] = [client.execute.bind(client), client.batch.bind(client)] as [(statement: InStatement) => Promise<ResultSet>, Client['batch']]
@@ -61,9 +67,17 @@ function steady(client: Client): Client {
       execute(setting).catch((err) => logError('A setting of the database was refused', err))
     }
   }
+  let since: number | null = null
+  const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
   const guarded = <Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) => async (...args: Args): Promise<Result> => {
+    if (since === null) {
+      since = performance.now()
+      setImmediate(() => (since = null))
+    }
     try {
-      return await run(...args)
+      const result = await run(...args)
+      if (since !== null && performance.now() - since > TURN_MS) await nextTurn()
+      return result
     } catch (err) {
       if (!ABOUT_THE_STATEMENT.test(String((err as { code?: unknown }).code))) {
         // Nothing else is under way on it: a statement is finished before the next one is begun

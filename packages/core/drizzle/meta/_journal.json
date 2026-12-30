@@ -141,6 +141,13 @@
       "when": 1798570727890,
       "tag": "0019_scheduled_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1798642531035,
+      "tag": "0020_indexes_for_large_mailboxes",
+      "breakpoints": true
     }
   ]
 }

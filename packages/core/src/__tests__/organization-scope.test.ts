@@ -66,7 +66,7 @@ function unscoped(source: string): string[] {
   }
 
   if (/\bdb\.query\b/.test(source)) problems.push('uses db.query, which this check cannot read')
-  if (/\bdb\.(run|all|get|values)\(/.test(source)) problems.push('runs raw SQL, which this check cannot read')
+  if (/\bdb\.(run|all|get|values)\s*[(<]/.test(source)) problems.push('runs raw SQL, which this check cannot read')
   return problems
 }
 

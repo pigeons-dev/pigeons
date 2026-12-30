@@ -1,4 +1,4 @@
-import { eq, gte, like } from 'drizzle-orm'
+import { eq, gte, inArray, like, sql, type SQL } from 'drizzle-orm'
 import { emails, domains } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { NotFoundError } from '../utils/errors.js'
@@ -69,31 +69,19 @@ async function aggregateEmails(
     conditions.push(like(emails.from, `%@${domainPattern}`))
   }
 
-  const rows = await db
+  // Counted by the database, which has to read a month of mail for it
+  const total = (which: SQL) => sql<number>`coalesce(sum(${which}), 0)`
+  const [{ sent, delivered, opened, bounced, complained, failed }] = await db
     .select({
-      status: emails.status,
-      trackOpens: emails.trackOpens,
-      openCount: emails.openCount,
+      sent: total(inArray(emails.status, ['sent', 'delivered', 'bounced', 'complained'])),
+      delivered: total(eq(emails.status, 'delivered')),
+      opened: total(sql`${emails.trackOpens} = 1 and ${emails.openCount} > 0`),
+      bounced: total(eq(emails.status, 'bounced')),
+      complained: total(eq(emails.status, 'complained')),
+      failed: total(eq(emails.status, 'failed')),
     })
     .from(emails)
     .where(inOrganization(emails, organizationId, ...conditions))
-
-  let sent = 0
-  let delivered = 0
-  let opened = 0
-  let bounced = 0
-  let complained = 0
-  let failed = 0
-
-  for (const row of rows) {
-    const s = row.status
-    if (s === 'sent' || s === 'delivered' || s === 'bounced' || s === 'complained') sent++
-    if (s === 'delivered') delivered++
-    if (s === 'bounced') bounced++
-    if (s === 'complained') complained++
-    if (s === 'failed') failed++
-    if (row.trackOpens && row.openCount > 0) opened++
-  }
 
   return computeRates({ sent, delivered, opened, bounced, complained, failed })
 }

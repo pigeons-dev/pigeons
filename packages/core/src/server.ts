@@ -73,7 +73,8 @@ async function main() {
     Promise.all([pruneAudit(db, config.auditDays ?? 90), pruneRecords(db, config.retentionDays ?? 30), pruneMessages(db)]).catch((err) =>
       logError('Could not clear old records', err),
     )
-  void prune()
+  // Not before the server answers: after a long time off there can be a lot to clear
+  setTimeout(prune, 10_000).unref()
   setInterval(prune, 24 * 60 * 60 * 1000).unref()
 
   const server = app.listen(config.port, () => {

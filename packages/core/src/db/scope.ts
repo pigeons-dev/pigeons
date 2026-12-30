@@ -1,4 +1,20 @@
-import { and, eq, type Column, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, sql, type Column, type SQL } from 'drizzle-orm'
+
+/** Conditions that name the rows themselves */
+const naming = new WeakSet<SQL>()
+
+/**
+ * Rows by their ids, any number of them. With several ids SQLite would rather go through everything the organization
+ * has than look up each one, so `inOrganization` then only checks the organization and does not search by it.
+ */
+export function oneOf(id: Column, ids: string[]): SQL {
+  return namingRows(inArray(id, ids))
+}
+
+export function namingRows(condition: SQL): SQL {
+  naming.add(condition)
+  return condition
+}
 
 /**
  * The WHERE clause for a row that belongs to an organization. Every query on such a table goes through this, so
@@ -14,5 +30,7 @@ export function inOrganization(
   organizationId: string,
   ...conditions: (SQL | undefined)[]
 ): SQL {
-  return and(eq(table.organizationId, organizationId), ...conditions)!
+  const named = conditions.some((condition) => condition && naming.has(condition))
+  // A plus before a column keeps SQLite from using an index for it. It changes nothing else
+  return and(named ? sql`+${table.organizationId} = ${organizationId}` : eq(table.organizationId, organizationId), ...conditions)!
 }

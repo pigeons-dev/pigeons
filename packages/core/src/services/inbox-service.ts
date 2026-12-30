@@ -1,5 +1,5 @@
 import { pageSize } from '../utils/cursor.js'
-import { eq, desc, gt, lt, inArray, isNull, sql } from 'drizzle-orm'
+import { eq, desc, getTableColumns, gt, lt, inArray, isNull, sql } from 'drizzle-orm'
 import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleForAddress } from './agent-service.js'
@@ -340,6 +340,9 @@ export async function takeMessage(db: DB, organizationId: string, inboxId: strin
   return presentMessage(taken)
 }
 
+/** A conversation without what only the server uses */
+const { subjectKey: _, ...SHOWN } = getTableColumns(threads)
+
 export async function listThreads(
   db: DB,
   organizationId: string,
@@ -355,7 +358,7 @@ export async function listThreads(
   if (opts.status) conditions.push(eq(threads.status, opts.status as 'open' | 'closed' | 'snoozed'))
 
   const data = await db
-    .select()
+    .select(SHOWN)
     .from(threads)
     .where(inOrganization(threads, organizationId, ...conditions))
     .orderBy(desc(threads.lastMessageAt))
@@ -375,7 +378,7 @@ export async function getThread(db: DB, organizationId: string, inboxId: string,
   await getInbox(db, organizationId, inboxId)
 
   const [thread] = await db
-    .select()
+    .select(SHOWN)
     .from(threads)
     .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
     .limit(1)
@@ -401,7 +404,7 @@ export async function updateThread(
   await getInbox(db, organizationId, inboxId)
 
   const [existing] = await db
-    .select()
+    .select(SHOWN)
     .from(threads)
     .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId)))
     .limit(1)
@@ -414,6 +417,6 @@ export async function updateThread(
 
   await db.update(threads).set(updates).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
 
-  const [updated] = await db.select().from(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId))).limit(1)
+  const [updated] = await db.select(SHOWN).from(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId))).limit(1)
   return updated!
 }

@@ -1,8 +1,9 @@
-import { desc, eq, gte, inArray, isNull, lt, or, sql, type Column, type InferSelectModel, type SQL } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql, type InferSelectModel, type SQL } from 'drizzle-orm'
 import {
   contactRules,
   domains,
   inboxMessages,
+  messagePeople,
   type AgentLimits,
   type agents,
   type MessageAuthentication,
@@ -120,64 +121,53 @@ export function verification(authentication: MessageAuthentication | null | unde
 const addressesOf = (row: { to: string[]; cc: string[] | null }) =>
   [...row.to, ...(row.cc ?? [])].map((address) => address.toLowerCase())
 
-/** Messages of a mailbox that name one of these addresses. Only those are read, however large the mailbox is. */
-function mentioning(addresses: string[]): SQL {
-  const listed = (column: Column) =>
-    sql`exists (select 1 from json_each(${column}) where ${inArray(sql`lower(value)`, addresses)})`
-  return or(
-    inArray(sql`lower(${inboxMessages.from})`, addresses),
-    listed(inboxMessages.to),
-    sql`(${inboxMessages.cc} is not null and ${listed(inboxMessages.cc)})`,
-  )!
+/** What `message_people` holds about one address: whether the mailbox wrote to it, or heard from it. */
+const about = (inboxId: string, address: string, kind: 'to' | 'from' | 'named', ...conditions: (SQL | undefined)[]) =>
+  and(eq(messagePeople.inboxId, inboxId), eq(messagePeople.address, address), eq(messagePeople.kind, kind), ...conditions)
+
+/** Those of the addresses that the agent has sent a message to, if asked before a certain time. */
+async function writtenToAmong(db: DB, organizationId: string, inboxId: string, addresses: string[], before?: string): Promise<Set<string>> {
+  const found = new Set<string>()
+  for (const address of addresses) {
+    const earlier = before ? lt(messagePeople.createdAt, before) : undefined
+    const [one] = await db.select({ id: messagePeople.messageId }).from(messagePeople).where(inOrganization(messagePeople, organizationId, about(inboxId, address, 'to', earlier))).limit(1)
+    if (one) found.add(address)
+  }
+  return found
+}
+
+const field = (name: 'dmarc' | 'spf' | 'spfAligned') => sql`json_extract(${inboxMessages.authentication}, ${sql.raw(`'$.${name}'`)})`
+const FAILED = sql`${field('dmarc')} = 'FAIL'`
+/** `verification` as SQLite says it. A test holds the two together. */
+export const VERIFIED = sql`case ${field('dmarc')} when 'PASS' then 1 when 'FAIL' then 0 else coalesce(${field('spfAligned')} = 1 and ${field('spf')} = 'PASS', 0) end = 1`
+
+/** Whether there is a received message that names the address in this way, and for which the rest is true as well. */
+async function heardFrom(db: DB, organizationId: string, inboxId: string, address: string, kind: 'from' | 'named', ...conditions: SQL[]): Promise<boolean> {
+  const [one] = await db
+    .select({ id: messagePeople.messageId })
+    .from(messagePeople)
+    // cross-organization: the row names the message, and has its organization and mailbox
+    .innerJoin(inboxMessages, eq(inboxMessages.id, messagePeople.messageId))
+    .where(inOrganization(messagePeople, organizationId, about(inboxId, address, kind), eq(inboxMessages.blocked, false), ...conditions))
+    .limit(1)
+  return one !== undefined
 }
 
 /**
- * Which of these addresses the agent already talks to: anyone it has sent a message to, and anyone who wrote to
- * it themselves. People a stranger only copied in do not count, or a stranger could use the agent to reach them.
- * Neither does a sender whose address was not confirmed: anyone can write an address in From, and the agent's
- * answer would then go to a person who never wrote.
+ * Those of the addresses that wrote to the agent themselves, or that someone it trusts put on a message. People a
+ * stranger only copied in do not count, or a stranger could use the agent to reach them. Neither does a sender whose
+ * address was not confirmed: anyone can write an address in From, and the agent's answer would then go to a person
+ * who never wrote.
  */
-export async function knownAmong(
-  db: DB,
-  organizationId: string,
-  inboxId: string,
-  addresses: string[],
-  before?: string,
-): Promise<{ writtenTo: Set<string>; wroteFirst: Set<string> }> {
-  const writtenTo = new Set<string>()
-  const wroteFirst = new Set<string>()
-  if (addresses.length === 0) return { writtenTo, wroteFirst }
-
-  const rows = await db
-    .select({
-      direction: inboxMessages.direction,
-      from: inboxMessages.from,
-      to: inboxMessages.to,
-      cc: inboxMessages.cc,
-      trust: inboxMessages.trust,
-      authentication: inboxMessages.authentication,
-    })
-    .from(inboxMessages)
-    .where(
-      inOrganization(
-        inboxMessages,
-        organizationId,
-        eq(inboxMessages.inboxId, inboxId),
-        eq(inboxMessages.blocked, false),
-        mentioning(addresses),
-        before ? lt(inboxMessages.createdAt, before) : undefined,
-      ),
-    )
-
-  for (const row of rows) {
-    if (row.direction === 'outbound') {
-      addressesOf(row).forEach((address) => writtenTo.add(address))
-    } else if (verification(row.authentication) === 'passed') {
-      wroteFirst.add(row.from.toLowerCase())
-      if (row.trust === 'allowed' || row.trust === 'known') addressesOf(row).forEach((address) => wroteFirst.add(address))
-    }
+async function wroteAmong(db: DB, organizationId: string, inboxId: string, addresses: string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  for (const address of addresses) {
+    const wrote =
+      (await heardFrom(db, organizationId, inboxId, address, 'from', VERIFIED)) ||
+      (await heardFrom(db, organizationId, inboxId, address, 'named', VERIFIED, inArray(inboxMessages.trust, ['allowed', 'known'])))
+    if (wrote) found.add(address)
   }
-  return { writtenTo, wroteFirst }
+  return found
 }
 
 /** What an inbound message is worth, and whether the agent gets to see it. */
@@ -195,8 +185,8 @@ export async function judgeInbound(
   if (verified && rule?.action === 'allow') {
     trust = 'allowed'
   } else if (verified) {
-    const { writtenTo } = await knownAmong(db, organizationId, inboxId, [message.from.toLowerCase()])
-    if (writtenTo.has(message.from.toLowerCase())) trust = 'known'
+    const written = await writtenToAmong(db, organizationId, inboxId, [message.from.toLowerCase()])
+    if (written.size > 0) trust = 'known'
   }
 
   if (rule?.action === 'block') return { trust, blocked: true }
@@ -228,7 +218,7 @@ export async function knownDomains(db: DB, agent: Agent, inboxId: string): Promi
   const written = await db
     .select({ to: inboxMessages.to })
     .from(inboxMessages)
-    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.direction, 'outbound')))
+    .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.direction, 'outbound'), isNull(inboxMessages.takenAt)))
     .orderBy(desc(inboxMessages.createdAt))
     .limit(200)
   return [...new Set([...own.map((row) => row.domain), ...allowed.map((row) => domainOf(row.match)), ...written.flatMap((row) => row.to.map(domainOf))])]
@@ -276,7 +266,7 @@ export async function judgeOutbound(
     }
   }
 
-  const { writtenTo, wroteFirst } = await knownAmong(db, organizationId, inboxId, recipients)
+  const writtenTo = await writtenToAmong(db, organizationId, inboxId, recipients)
   const limited = await overLimit(db, agent, inboxId, recipients, writtenTo, message)
   if (limited) return limited
 
@@ -285,7 +275,9 @@ export async function judgeOutbound(
   if (finding) return { kind: 'hold', why: finding, recipients }
 
   if (agent.outboundPolicy === 'approve_new') {
-    const unknown = unlisted.filter((address) => !writtenTo.has(address) && !wroteFirst.has(address))
+    const notWrittenTo = unlisted.filter((address) => !writtenTo.has(address))
+    const wrote = await wroteAmong(db, organizationId, inboxId, notWrittenTo)
+    const unknown = notWrittenTo.filter((address) => !wrote.has(address))
     if (unknown.length > 0) {
       const doubt = await doubtfulSenders(db, organizationId, inboxId, unknown)
       return { kind: 'hold', why: doubt ?? 'new_recipient', recipients: unknown }
@@ -296,21 +288,12 @@ export async function judgeOutbound(
 
 /** Whether any of these addresses wrote, but in mail whose sender check failed or could not be made. */
 async function doubtfulSenders(db: DB, organizationId: string, inboxId: string, addresses: string[]): Promise<'sender_check_failed' | 'sender_not_confirmed' | null> {
-  const rows = await db
-    .select({ authentication: inboxMessages.authentication })
-    .from(inboxMessages)
-    .where(
-      inOrganization(
-        inboxMessages,
-        organizationId,
-        eq(inboxMessages.inboxId, inboxId),
-        eq(inboxMessages.direction, 'inbound'),
-        eq(inboxMessages.blocked, false),
-        inArray(sql`lower(${inboxMessages.from})`, addresses),
-      ),
-    )
-  if (rows.some((row) => verification(row.authentication) === 'failed')) return 'sender_check_failed'
-  return rows.length > 0 ? 'sender_not_confirmed' : null
+  let any = false
+  for (const address of addresses) {
+    if (await heardFrom(db, organizationId, inboxId, address, 'from', FAILED)) return 'sender_check_failed'
+    any ||= await heardFrom(db, organizationId, inboxId, address, 'from')
+  }
+  return any ? 'sender_not_confirmed' : null
 }
 
 async function overLimit(
@@ -322,40 +305,42 @@ async function overLimit(
   message: { threadId?: string | null; subject?: string; text?: string; html?: string },
 ): Promise<OutboundVerdict | null> {
   const limits = { ...DEFAULT_LIMITS, ...agent.limits }
-  const sent = await db
-    .select()
+  const { organizationId } = agent
+  // Only received mail is ever taken. Saying so lets one index answer: mailbox, direction, taken, time
+  const lastDay = [eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.direction, 'outbound' as const), isNull(inboxMessages.takenAt), gte(inboxMessages.createdAt, ago(24 * HOUR))]
+  const inLastHour = sql<number>`coalesce(sum(${inboxMessages.createdAt} >= ${ago(HOUR)}), 0)`
+  // Counted by the database: what the messages say stays where it is
+  const [sent] = await db
+    .select({ day: count(), hour: inLastHour })
     .from(inboxMessages)
-    .where(
-      inOrganization(
-        inboxMessages,
-        agent.organizationId,
-        eq(inboxMessages.inboxId, inboxId),
-        eq(inboxMessages.direction, 'outbound'),
-        gte(inboxMessages.createdAt, ago(24 * HOUR)),
-      ),
-    )
+    .where(inOrganization(inboxMessages, organizationId, ...lastDay))
   const refuse = (status: 409 | 429, code: string, text: string): OutboundVerdict => ({ kind: 'refuse', status, code, message: text })
 
   // Everything together, whoever it goes to: an agent that was talked into writing to many people stops here
-  if (sent.length >= limits.messagesPerDay) {
-    return refuse(429, 'day_limit', `This agent has sent ${sent.length} messages in the last day, which is its limit`)
+  if (sent.day >= limits.messagesPerDay) {
+    return refuse(429, 'day_limit', `This agent has sent ${sent.day} messages in the last day, which is its limit`)
   }
-  const lastHour = sent.filter((row) => row.createdAt >= ago(HOUR)).length
-  if (lastHour >= limits.messagesPerHour) {
-    return refuse(429, 'hour_limit', `This agent has sent ${lastHour} messages in the last hour, which is its limit`)
+  if (sent.hour >= limits.messagesPerHour) {
+    return refuse(429, 'hour_limit', `This agent has sent ${sent.hour} messages in the last hour, which is its limit`)
   }
 
   for (const address of recipients) {
-    const theirs = sent.filter((row) => addressesOf(row).includes(address))
-    const repeated = theirs.some(
-      (row) =>
-        row.createdAt >= ago(HOUR / 6) &&
-        (row.subject ?? '') === (message.subject ?? '') &&
-        (row.text ?? '') === (message.text ?? '') &&
-        (row.html ?? '') === (message.html ?? ''),
-    )
+    const since = (ms: number) => about(inboxId, address, 'to', gte(messagePeople.createdAt, ago(ms)))
+    const [repeated] = await db
+      .select({ id: messagePeople.messageId })
+      .from(messagePeople)
+      // cross-organization: the row names the message, and has its organization and mailbox
+      .innerJoin(inboxMessages, eq(inboxMessages.id, messagePeople.messageId))
+      .where(
+        inOrganization(messagePeople, organizationId, since(HOUR / 6),
+          sql`coalesce(${inboxMessages.subject}, '') = ${message.subject ?? ''}`,
+          sql`coalesce(${inboxMessages.text}, '') = ${message.text ?? ''}`,
+          sql`coalesce(${inboxMessages.html}, '') = ${message.html ?? ''}`),
+      )
+      .limit(1)
     if (repeated) return refuse(409, 'duplicate_message', `The same message was sent to ${address} in the last ten minutes`)
-    if (theirs.filter((row) => row.createdAt >= ago(HOUR)).length >= limits.perRecipientPerHour) {
+    const [{ total }] = await db.select({ total: count() }).from(messagePeople).where(inOrganization(messagePeople, organizationId, since(HOUR)))
+    if (total >= limits.perRecipientPerHour) {
       return refuse(429, 'recipient_limit', `This agent has sent ${limits.perRecipientPerHour} messages to ${address} in the last hour`)
     }
   }
@@ -363,16 +348,17 @@ async function overLimit(
   const adding = recipients.filter((address) => !writtenTo.has(address)).length
   if (adding > 0) {
     // Everyone written to in the last day, less those the agent had already written to before that
-    const today = [...new Set(sent.flatMap(addressesOf))]
-    const earlier = await knownAmong(db, agent.organizationId, inboxId, today, ago(24 * HOUR))
-    const newToday = today.filter((address) => !earlier.writtenTo.has(address)).length
+    const written = await db.select({ to: inboxMessages.to, cc: inboxMessages.cc }).from(inboxMessages).where(inOrganization(inboxMessages, organizationId, ...lastDay))
+    const today = [...new Set(written.flatMap(addressesOf))]
+    const earlier = await writtenToAmong(db, organizationId, inboxId, today, ago(24 * HOUR))
+    const newToday = today.length - earlier.size
     if (newToday + adding > limits.newRecipientsPerDay) {
       return refuse(429, 'new_recipient_limit', `This agent may write to ${limits.newRecipientsPerDay} new people a day`)
     }
   }
 
   if (message.threadId) {
-    const turns = sent.filter((row) => row.threadId === message.threadId && row.createdAt >= ago(HOUR)).length
+    const [{ turns }] = await db.select({ turns: inLastHour }).from(inboxMessages).where(inOrganization(inboxMessages, organizationId, ...lastDay, eq(inboxMessages.threadId, message.threadId)))
     if (turns >= limits.turnsPerThreadPerHour) {
       return refuse(429, 'turn_limit', `This agent has sent ${turns} messages in this thread in the last hour`)
     }

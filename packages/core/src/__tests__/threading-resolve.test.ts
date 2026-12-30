@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import {
+  noteSubjects,
   resolveThread,
   incrementThreadCount,
   buildReferences,
@@ -43,6 +44,8 @@ async function insertThread(inboxId: string, opts: { id?: string; subject?: stri
     participants: [{ email: 'test@example.com' }],
     messageCount: 0,
   })
+  // As at the start of the server, for a conversation from before subjects were noted
+  await noteSubjects(db)
   return id
 }
 

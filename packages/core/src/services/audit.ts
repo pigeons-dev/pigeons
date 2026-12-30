@@ -1,5 +1,6 @@
 import { desc, eq, lt } from 'drizzle-orm'
-import { auditLog } from '../db/schema.js'
+import { deleteInParts } from '../db/batches.js'
+import { auditLog, organizations } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { afterCursor, encodeCursor, pageSize } from '../utils/cursor.js'
 import { generateId } from '../utils/id.js'
@@ -53,6 +54,9 @@ export async function listAudit(
 }
 
 export async function pruneAudit(db: DB, days: number): Promise<void> {
-  // cross-organization: the operator sets one retention time for the whole server
-  await db.delete(auditLog).where(lt(auditLog.createdAt, new Date(Date.now() - days * 86_400_000).toISOString()))
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString()
+  // The operator sets one retention time for the whole server. One organization after the other, as the log is indexed
+  for (const { id } of await db.select({ id: organizations.id }).from(organizations)) {
+    await deleteInParts(db, auditLog, inOrganization(auditLog, id, lt(auditLog.createdAt, cutoff)))
+  }
 }

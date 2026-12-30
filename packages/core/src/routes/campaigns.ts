@@ -9,7 +9,8 @@ import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { requireOwnDomain, resolveSender } from '../services/domain-policy.js'
 import { fireWebhooks } from '../services/webhook-service.js'
-import { audienceFilterSchema, matchAudienceFilter } from '../services/audience-filter.js'
+import { audienceOf } from '../services/audience.js'
+import { audienceFilterSchema } from '../services/audience-filter.js'
 import { renderTemplate } from '../services/template-renderer.js'
 import { findTemplate } from '../services/templates.js'
 import type { DB } from '../db/index.js'
@@ -173,11 +174,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       }
       await requireSendable(organizationOf(req), campaign)
 
-      const allContacts = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req)))
-      const audience = campaign.audienceFilter
-        ? allContacts.filter((c) => matchAudienceFilter(c, campaign.audienceFilter!))
-        : allContacts
-      const eligible = audience.filter((c) => !c.unsubscribed && !c.bounced && !c.complained)
+      const eligible = await audienceOf(db, organizationOf(req), campaign.audienceFilter)
 
       if (eligible.length === 0) {
         throw new ValidationError('No eligible contacts match the audience filter')
@@ -199,7 +196,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         type: 'send_campaign',
         payload: {
           campaignId: campaign.id,
-          contactIds: eligible.map((c) => c.id),
+          contactIds: eligible,
         },
         runAt: scheduledAt ?? new Date().toISOString(),
       })
@@ -276,9 +273,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         .from(emails)
         .where(inOrganization(emails, organizationOf(req), sql`json_extract(${emails.tags}, '$[0]') = 'campaign'`, sql`json_extract(${emails.tags}, '$[1]') = ${campaign.id}`))
       const done = new Set(written.flatMap(({ to }) => to as string[]))
-      const everyone = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req)))
-      const remaining = (campaign.audienceFilter ? everyone.filter((c) => matchAudienceFilter(c, campaign.audienceFilter!)) : everyone)
-        .filter((c) => !c.unsubscribed && !c.bounced && !c.complained && !done.has(c.email))
+      const remaining = await audienceOf(db, organizationOf(req), campaign.audienceFilter, done)
 
       await db.update(campaigns).set({ status: 'sending' }).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id)))
 
@@ -286,7 +281,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         organizationId: organizationOf(req),
         id: generateId('job'),
         type: 'send_campaign',
-        payload: { campaignId: campaign.id, contactIds: remaining.map((c) => c.id) },
+        payload: { campaignId: campaign.id, contactIds: remaining },
       })
 
       const [updated] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationOf(req), eq(campaigns.id, campaign.id))).limit(1)

@@ -63,11 +63,15 @@ type Job = typeof jobs.$inferSelect
  * moment nobody can say whether it went out. It is not sent again, and the operator is told.
  */
 export async function resumeJobs(db: DB): Promise<void> {
+  // cross-organization: startup over every organization. One that waits for another try has a job that says so
+  const retried = db.select({ id: sql`json_extract(${jobs.payload}, '$.emailId')` }).from(jobs).where(and(eq(jobs.type, 'send_email'), eq(jobs.status, 'pending')))
+  // cross-organization: the same. The state is written out, not passed along, or SQLite would not see that a small index has exactly these rows
+  const sending = db.select({ id: emails.id }).from(emails).where(sql`${emails.status} = 'sending'`)
   const cut = await db
     .update(emails)
     .set({ status: 'failed' })
-    // cross-organization: startup over every organization. One that waits for another try has a job that says so
-    .where(and(eq(emails.status, 'sending'), sql`not exists (select 1 from ${jobs} where ${jobs.type} = 'send_email' and ${jobs.status} = 'pending' and json_extract(${jobs.payload}, '$.emailId') = ${emails.id})`))
+    // cross-organization: the same
+    .where(and(inArray(emails.id, sending), notInArray(emails.id, retried)))
     .returning({ id: emails.id, organizationId: emails.organizationId })
   for (const email of cut) await fireWebhooks(db, email.organizationId, 'email.failed', { email_id: email.id, reason: 'interrupted' })
   // cross-organization: startup over every organization

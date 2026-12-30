@@ -1,7 +1,7 @@
 import { Router } from 'express'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, contacts, emails, inboxMessages, inboxes } from '../db/schema.js'
-import { inOrganization } from '../db/scope.js'
+import { inOrganization, oneOf } from '../db/scope.js'
 import { recordFeedback } from '../services/sending.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import { isMultiTenant } from '../services/domain-policy.js'
@@ -123,7 +123,11 @@ async function setStatus(db: DB, sent: Sent, status: SentStatus, detail: Record<
 }
 
 /** A contact is stored the way it was typed, and SES reports the address the way it was sent to */
-const sameAddress = (address: string) => sql`lower(${contacts.email}) = ${address.toLowerCase()}`
+async function withAddress(db: DB, organizationId: string, address: string): Promise<SQL> {
+  // Looked up first: SQLite does not use the index on lower(email) for an update
+  const found = await db.select({ id: contacts.id }).from(contacts).where(inOrganization(contacts, organizationId, sql`lower(${contacts.email}) = ${address.toLowerCase()}`))
+  return oneOf(contacts.id, found.map(({ id }) => id))
+}
 
 /** With one organization, a report about a message nobody here sent still arrives: another program uses the same AWS account */
 const isOurs = (sent: Sent) => sent.emailId !== null || sent.message !== null
@@ -149,7 +153,7 @@ async function handleBounce(db: DB, config: Config, payload: any) {
     await db
       .update(contacts)
       .set({ bounced: true, bouncedAt: new Date().toISOString() })
-      .where(inOrganization(contacts, sent.organizationId, sameAddress(address)))
+      .where(inOrganization(contacts, sent.organizationId, await withAddress(db, sent.organizationId, address)))
   }
   await recordFeedback(db, config, sent.organizationId, 'bounce', recipients, typeof bounce?.bounceSubType === 'string' ? bounce.bounceSubType : null, isOurs(sent))
 }
@@ -165,7 +169,7 @@ async function handleComplaint(db: DB, config: Config, payload: any) {
     await db
       .update(contacts)
       .set({ unsubscribed: true, unsubscribedAt: now, complained: true, complainedAt: now })
-      .where(inOrganization(contacts, sent.organizationId, sameAddress(address)))
+      .where(inOrganization(contacts, sent.organizationId, await withAddress(db, sent.organizationId, address)))
   }
   await recordFeedback(db, config, sent.organizationId, 'complaint', recipients, typeof payload.complaint?.complaintFeedbackType === 'string' ? payload.complaint.complaintFeedbackType : null, isOurs(sent))
 }

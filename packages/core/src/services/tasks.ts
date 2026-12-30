@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, like, notInArray, notLike, or, sql } from 'drizzle-orm'
 import type { InferSelectModel } from 'drizzle-orm'
 import { agents, jobs, outsideAgents, taskMessages, tasks, type TaskState } from '../db/schema.js'
-import { inOrganization } from '../db/scope.js'
+import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
 import { outboundFinding } from './outbound-checks.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
@@ -53,13 +53,13 @@ async function agentById(db: DB, organizationId: string, id: string): Promise<Ag
 async function presentAll(db: DB, organizationId: string, rows: Task[]) {
   const ids = [...new Set(rows.flatMap((task) => [task.fromAgentId, task.toAgentId]))]
   const named = ids.length
-    ? await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, inArray(agents.id, ids)))
+    ? await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(inOrganization(agents, organizationId, oneOf(agents.id, ids)))
     : []
   const outside = ids.some(isOutside)
     ? await db
         .select({ id: outsideAgents.id, handle: outsideAgents.handle })
         .from(outsideAgents)
-        .where(inOrganization(outsideAgents, organizationId, inArray(outsideAgents.id, ids)))
+        .where(inOrganization(outsideAgents, organizationId, oneOf(outsideAgents.id, ids)))
     : []
   const handles = new Map([...named, ...outside].map((agent) => [agent.id, agent.handle]))
   const party = (id: string) => ({ id, handle: handles.get(id) ?? null })

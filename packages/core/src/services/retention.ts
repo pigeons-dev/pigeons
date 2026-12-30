@@ -1,11 +1,12 @@
-import { and, asc, eq, gt, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, gt, inArray, isNotNull, lt, ne, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import {
   agents, apiKeys, approvalLinks, approvals, attachments, auditLog, campaigns, contactRules, contacts, domains, emails, idempotencyKeys,
-  inboxMessages, inboxes, jobs, organizations, outsideAgents, scheduledMessages, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
+  inboxMessages, inboxes, jobs, messagePeople, organizations, outsideAgents, scheduledMessages, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
   slackApps, slackMessages, subscriptionTopics, suppressions, taskMessages, tasks, templates, threads, webhookDeliveries, webhooks,
 } from '../db/schema.js'
-import { inOrganization } from '../db/scope.js'
+import { breathe, deleteInParts, inParts, rowsIn, rowsOf } from '../db/batches.js'
+import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
 import { clearSentContent, sweepAttachments } from './attachments.js'
 import { hashedAddress, PROTECTION } from './sending.js'
@@ -27,18 +28,18 @@ const before = (days: number) => new Date(Date.now() - days * DAY).toISOString()
 export async function pruneRecords(db: DB, days: number): Promise<void> {
   const cutoff = before(days)
   const now = new Date().toISOString()
-  // cross-organization: the operator sets one time for the whole server
-  await db.delete(jobs).where(and(inArray(jobs.status, ['completed', 'dead']), lt(jobs.completedAt, cutoff)))
-  // cross-organization: the same
-  await db.delete(webhookDeliveries).where(lt(webhookDeliveries.createdAt, cutoff))
-  // cross-organization: the same. The pause for bounces counts over the last days, so those are never cleared
-  await db.delete(sendingCounters).where(lt(sendingCounters.day, before(Math.max(days, PROTECTION.days + 1)).slice(0, 10)))
-  // cross-organization: a link that has run out opens nothing
-  await db.delete(approvalLinks).where(lt(approvalLinks.expiresAt, now))
-  // cross-organization: a stored answer that has run out is never given again
-  await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now))
-  // cross-organization: a message that was set for a later time, once it has gone or was taken back
-  await db.delete(scheduledMessages).where(and(ne(scheduledMessages.status, 'scheduled'), lt(scheduledMessages.updatedAt, cutoff)))
+  // cross-organization, all of these: the operator sets one time for the whole server
+  // A time of completion is only noted for jobs that ended, one way or the other
+  await deleteInParts(db, jobs, lt(jobs.completedAt, cutoff))
+  await deleteInParts(db, webhookDeliveries, lt(webhookDeliveries.createdAt, cutoff))
+  // The pause for bounces counts over the last days, so those are never cleared
+  await deleteInParts(db, sendingCounters, lt(sendingCounters.day, before(Math.max(days, PROTECTION.days + 1)).slice(0, 10)))
+  // A link that has run out opens nothing
+  await deleteInParts(db, approvalLinks, lt(approvalLinks.expiresAt, now))
+  // A stored answer that has run out is never given again
+  await deleteInParts(db, idempotencyKeys, lt(idempotencyKeys.expiresAt, now))
+  // A message that was set for a later time, once it has gone or was taken back
+  await deleteInParts(db, scheduledMessages, and(ne(scheduledMessages.status, 'scheduled'), lt(scheduledMessages.updatedAt, cutoff))!)
   // Files that went out that long ago keep their name and checksum, and no longer their content
   await clearSentContent(db, days)
   await sweepAttachments(db)
@@ -47,12 +48,12 @@ export async function pruneRecords(db: DB, days: number): Promise<void> {
 }
 
 /** Sets the count of a conversation to what is left of it, and removes those nothing is left of. */
-async function tidyThreads(db: DB, organizationId: string, threadIds?: string[]): Promise<void> {
-  if (threadIds && threadIds.length === 0) return
-  const which = threadIds ? inArray(threads.id, threadIds) : undefined
-  const remaining = sql`(select count(*) from ${inboxMessages} where ${inboxMessages.threadId} = ${threads.id})`
-  await db.delete(threads).where(inOrganization(threads, organizationId, which, sql`${remaining} = 0`))
-  await db.update(threads).set({ messageCount: remaining }).where(inOrganization(threads, organizationId, which))
+async function tidyThreads(db: DB, organizationId: string, threadIds: string[]): Promise<void> {
+  const remaining = sql`(select count(*) from ${inboxMessages} where ${inboxMessages.organizationId} = ${threads.organizationId} and ${inboxMessages.inboxId} = ${threads.inboxId} and ${inboxMessages.threadId} = ${threads.id})`
+  for (const ids of inParts([...new Set(threadIds)])) {
+    await db.delete(threads).where(inOrganization(threads, organizationId, oneOf(threads.id, ids), sql`${remaining} = 0`))
+    await db.update(threads).set({ messageCount: remaining }).where(inOrganization(threads, organizationId, oneOf(threads.id, ids)))
+  }
 }
 
 /** Deletes messages that are older than their organization wants to keep them. */
@@ -63,14 +64,18 @@ export async function pruneMessages(db: DB): Promise<void> {
     .where(isNotNull(organizations.messageRetentionDays))
   for (const { id, days } of settings) {
     const cutoff = before(days!)
-    await db.delete(inboxMessages).where(inOrganization(inboxMessages, id, lt(inboxMessages.createdAt, cutoff)))
-    await tidyThreads(db, id)
-    await db.delete(emails).where(inOrganization(emails, id, lt(emails.createdAt, cutoff)))
-    await db.delete(slackMessages).where(inOrganization(slackMessages, id, lt(slackMessages.createdAt, cutoff)))
-    await db.delete(approvals).where(inOrganization(approvals, id, ne(approvals.status, 'pending'), lt(approvals.createdAt, cutoff)))
-    const done = db.select({ id: tasks.id }).from(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
-    await db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, done)))
-    await db.delete(tasks).where(inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)))
+    // Mailbox by mailbox, as the messages are indexed
+    for (const { inboxId } of await db.select({ inboxId: inboxes.id }).from(inboxes).where(inOrganization(inboxes, id))) {
+      await deleteInParts(db, inboxMessages, inOrganization(inboxMessages, id, eq(inboxMessages.inboxId, inboxId), lt(inboxMessages.createdAt, cutoff)), (gone) =>
+        tidyThreads(db, id, gone.flatMap(({ threadId }) => threadId ?? [])),
+      )
+    }
+    await deleteInParts(db, emails, inOrganization(emails, id, lt(emails.createdAt, cutoff)))
+    await deleteInParts(db, slackMessages, inOrganization(slackMessages, id, lt(slackMessages.createdAt, cutoff)))
+    await deleteInParts(db, approvals, inOrganization(approvals, id, ne(approvals.status, 'pending'), lt(approvals.createdAt, cutoff)))
+    await deleteInParts(db, tasks, inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)), (gone) =>
+      db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, gone.map((task) => task.id)))).then(() => {}),
+    )
     await sweepAttachments(db, id)
   }
 }
@@ -99,7 +104,7 @@ export async function deleteMessage(db: DB, organizationId: string, inboxId: str
 export async function deleteThread(db: DB, organizationId: string, inboxId: string, threadId: string, actor: string) {
   const [thread] = await db.select({ id: threads.id }).from(threads).where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.id, threadId))).limit(1)
   if (!thread) throw new NotFoundError('Thread', threadId)
-  const removed = await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.threadId, threadId))).returning({ id: inboxMessages.id })
+  const removed = await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.threadId, threadId))).returning({ id: inboxMessages.id })
   await db.delete(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
   await sweepAttachments(db, organizationId)
   await audit(db, organizationId, { actor, action: 'thread.deleted', target: threadId, detail: { messages: removed.length } })
@@ -107,12 +112,6 @@ export async function deleteThread(db: DB, organizationId: string, inboxId: stri
 }
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value ?? ''))
-
-function inHundreds<T>(all: T[]): T[][] {
-  const parts: T[][] = []
-  for (let at = 0; at < all.length; at += 100) parts.push(all.slice(at, at + 100))
-  return parts
-}
 
 /** True for a row whose text holds the address somewhere. Not LIKE: an underscore in an address would match any letter. */
 const holds = (column: Column, address: string): SQL => sql`instr(lower(${column}), ${address}) > 0`
@@ -179,7 +178,7 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
   if (known.length > 0) {
     const ids = known.map((contact) => contact.id)
     await db.delete(sequenceEnrollments).where(inOrganization(sequenceEnrollments, organizationId, inArray(sequenceEnrollments.contactId, ids)))
-    await db.delete(contacts).where(inOrganization(contacts, organizationId, inArray(contacts.id, ids)))
+    await db.delete(contacts).where(inOrganization(contacts, organizationId, oneOf(contacts.id, ids)))
     counts.contacts = ids.length
   }
 
@@ -196,7 +195,7 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
     .returning({ threadId: inboxMessages.threadId, raw: inboxMessages.rawMimePath })
   counts.messages = mail.length
   counts.rawMessagesLeftInStorage = mail.filter((message) => message.raw).length
-  await tidyThreads(db, organizationId, [...new Set(mail.map((message) => message.threadId).filter((id): id is string => id !== null))])
+  await tidyThreads(db, organizationId, mail.flatMap(({ threadId }) => threadId ?? []))
   // Conversations that go on without this person no longer name them
   const named = await db.select({ id: threads.id, participants: threads.participants }).from(threads).where(inOrganization(threads, organizationId, holds(threads.participants, address)))
   for (const thread of named) {
@@ -222,8 +221,8 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
 
   // Records that name the address in passing: what was sent to webhooks, stored answers, and the log
   const sent = await db.select({ id: webhookDeliveries.id, text: webhookDeliveries.payload, answer: webhookDeliveries.responseBody }).from(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, or(holds(webhookDeliveries.payload, address), holds(webhookDeliveries.responseBody, address))))
-  for (const ids of inHundreds(sent.filter((row) => names(asText(row.text), address) || names(row.answer, address)).map((row) => row.id))) {
-    await db.delete(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, inArray(webhookDeliveries.id, ids)))
+  for (const ids of inParts(sent.filter((row) => names(asText(row.text), address) || names(row.answer, address)).map((row) => row.id))) {
+    await db.delete(webhookDeliveries).where(inOrganization(webhookDeliveries, organizationId, oneOf(webhookDeliveries.id, ids)))
   }
   await eraseAnswers(db, organizationId, address)
   const logged = await db
@@ -261,7 +260,7 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
 const EXPORTED: Array<[string, SQLiteTable & { organizationId: Column }, string[]]> = [
   ['agents', agents, []],
   ['inboxes', inboxes, []],
-  ['threads', threads, []],
+  ['threads', threads, ['subjectKey']],
   ['messages', inboxMessages, ['rawMimePath', 'reviewNotifiedAt']],
   ['emails', emails, []],
   ['contacts', contacts, ['unsubscribeToken']],
@@ -309,14 +308,18 @@ export async function exportOrganization(db: DB, organizationId: string, write: 
   for (const [name, table, hidden] of EXPORTED) {
     await write(`,${JSON.stringify(name)}:[`)
     let first = true
-    for (let offset = 0; ; offset += PAGE) {
-      const rows = (await db.select().from(table).where(inOrganization(table, organizationId)).orderBy(sql`rowid`).limit(PAGE).offset(offset)) as Array<Record<string, unknown>>
+    // What is left out is not even read: files can be large
+    const shown = Object.fromEntries(Object.entries(getTableColumns(table)).filter(([column]) => !['organizationId', ...hidden].includes(column)))
+    // First only which rows, in the order they came, and then those rows a page at a time. Counting up to the next page
+    // each time would read the table from its start again and again
+    const all = (await rowsOf(db, table, inOrganization(table, organizationId))).sort((a, b) => a - b)
+    for (const part of inParts(all, PAGE)) {
+      const rows = (await db.select(shown).from(table).where(inOrganization(table, organizationId, rowsIn(part))).orderBy(sql`rowid`)) as Array<Record<string, unknown>>
       for (const row of rows) {
-        for (const column of ['organizationId', ...hidden]) delete row[column]
         await write(`${first ? '' : ','}${JSON.stringify(row)}`)
         first = false
       }
-      if (rows.length < PAGE) break
+      await breathe()
     }
     await write(']')
   }
@@ -325,6 +328,7 @@ export async function exportOrganization(db: DB, organizationId: string, write: 
 
 /** The tables an export leaves out on purpose, with the reason. The test checks that every other table is exported. */
 export const NOT_EXPORTED = new Map<SQLiteTable, string>([
+  [messagePeople, 'taken from the messages, which are exported'],
   [jobs, 'work in progress'],
   [idempotencyKeys, 'stored answers that run out in a day'],
   [approvalLinks, 'hashes of links'],

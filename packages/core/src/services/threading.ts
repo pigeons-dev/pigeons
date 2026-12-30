@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { eq, or, inArray } from 'drizzle-orm'
+import { eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
@@ -85,18 +85,14 @@ export async function resolveThread(
   if (candidateIds.length > 0) {
     // An answer to a message of ours names the id that SES gave it
     const sesIds = [...candidateIds, ...candidateIds.map(sesIdOf).filter((id): id is string => id !== null)]
-    const matches = await db
-      .select({ threadId: inboxMessages.threadId })
-      .from(inboxMessages)
-      .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId),
-          or(
-            inArray(inboxMessages.messageId, candidateIds),
-            inArray(inboxMessages.sesMessageId, sesIds),
-          )))
-      .limit(1)
-
-    if (matches.length > 0 && matches[0].threadId) {
-      return { threadId: matches[0].threadId, isNew: false }
+    // Two questions, each of which an index answers. Asked as one, SQLite would read the whole mailbox
+    for (const known of [inArray(inboxMessages.messageId, candidateIds), inArray(inboxMessages.sesMessageId, sesIds)]) {
+      const [match] = await db
+        .select({ threadId: inboxMessages.threadId })
+        .from(inboxMessages)
+        .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), isNotNull(inboxMessages.threadId), known))
+        .limit(1)
+      if (match?.threadId) return { threadId: match.threadId, isNew: false }
     }
   }
 
@@ -109,18 +105,14 @@ export async function resolveThread(
       email.toLowerCase(),
     )
     if (normalized.length > 0 && outsideParties.length > 0) {
-      const allThreads = await db
-        .select()
+      const takesPart = sql`exists (select 1 from json_each(${threads.participants}) where ${inArray(sql`lower(json_extract(value, '$.email'))`, outsideParties)})`
+      const [same] = await db
+        .select({ id: threads.id })
         .from(threads)
-        .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId)))
-
-      for (const t of allThreads) {
-        if (!t.subject || stripSubjectPrefix(t.subject) !== normalized) continue
-        const participants = (t.participants ?? []).map((p) => p.email.toLowerCase())
-        if (outsideParties.some((email) => participants.includes(email))) {
-          return { threadId: t.id, isNew: false }
-        }
-      }
+        .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.subjectKey, normalized), takesPart))
+        .orderBy(sql`rowid`)
+        .limit(1)
+      if (same) return { threadId: same.id, isNew: false }
     }
   }
 
@@ -136,6 +128,7 @@ export async function resolveThread(
     id: threadId,
     inboxId,
     subject: opts.subject ?? null,
+    subjectKey: opts.subject ? stripSubjectPrefix(opts.subject) : null,
     participants,
     messageCount: 0,
   })
@@ -165,4 +158,24 @@ export async function incrementThreadCount(
       participants,
     })
     .where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
+}
+
+/**
+ * Notes the subject without its prefixes for conversations from before that was stored. Runs at every start, and finds
+ * nothing after the first one.
+ */
+export async function noteSubjects(db: DB): Promise<void> {
+  for (;;) {
+    const rows = await db
+      .select({ id: threads.id, organizationId: threads.organizationId, subject: threads.subject, updatedAt: threads.updatedAt })
+      .from(threads)
+      // cross-organization: startup upgrade over every organization
+      .where(sql`${threads.subjectKey} is null and ${threads.subject} is not null`)
+      .limit(500)
+    for (const row of rows) {
+      // the conversation itself did not change, so it keeps its time of last update
+      await db.update(threads).set({ subjectKey: stripSubjectPrefix(row.subject!), updatedAt: row.updatedAt }).where(inOrganization(threads, row.organizationId, eq(threads.id, row.id)))
+    }
+    if (rows.length < 500) return
+  }
 }

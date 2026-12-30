@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     // Only the sources: the build leaves compiled copies of the tests in dist, which must not run a second time
     include: ['src/**/*.test.ts'],
+    // Fails for a query that would read a whole table of messages
+    setupFiles: ['src/__tests__/helpers/plans.ts'],
     // The machines that check pull requests are up to ten times slower than a laptop
     testTimeout: 60_000,
     hookTimeout: 60_000,
