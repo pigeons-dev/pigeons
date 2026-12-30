@@ -155,6 +155,13 @@
       "when": 1798643246342,
       "tag": "0021_webhook_receivers_that_are_down",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1798650717231,
+      "tag": "0022_attachments_with_the_content_last",
+      "breakpoints": true
     }
   ]
 }

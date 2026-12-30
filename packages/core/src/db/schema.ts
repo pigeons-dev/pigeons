@@ -233,8 +233,9 @@ export const attachments = sqliteTable('attachments', {
   contentType: text('content_type').notNull(),
   size: integer('size').notNull(),
   sha256: text('sha256').notNull(),
-  content: blob('content', { mode: 'buffer' }),
   createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+  /** Last, and it has to stay last: SQLite steps through the whole file to reach a column that comes after it */
+  content: blob('content', { mode: 'buffer' }),
 }, (table) => [index('attachments_owner_idx').on(table.organizationId, table.ownerType, table.ownerId)])
 
 /** An agent on another server that one of ours works with. It may call ours, ours may call it, or both. */

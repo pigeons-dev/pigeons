@@ -1,12 +1,14 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createClient } from '@libsql/client'
 import { eq, sql } from 'drizzle-orm'
 import { createDatabase, type DB } from '../db/index.js'
 import { deleteInParts } from '../db/batches.js'
 import { migrate } from '../db/migrate.js'
 import { emails, inboxes, inboxMessages, jobs, messagePeople, organizations, threads, type MessageAuthentication } from '../db/schema.js'
+import { listMessages } from '../services/inbox-service.js'
 import { VERIFIED, verification } from '../services/policy.js'
 import { exportOrganization, pruneMessages, pruneRecords } from '../services/retention.js'
 import { noteSubjects, resolveThread } from '../services/threading.js'
@@ -96,6 +98,45 @@ describe('a server with a lot of mail', () => {
     expect(await count(threads)).toBe(MESSAGES / PER_THREAD / 2 + 1)
     expect(await db.select({ total: threads.messageCount }).from(threads).where(eq(threads.id, 'thr_0'))).toEqual([{ total: 1 }])
     expect(await count(messagePeople)).toBe((MESSAGES / 2 + 1) * 2)
+  })
+
+  it('can be backed up while it runs, and the copy finds the same mail', async () => {
+    // The way the documentation says. Rows were deleted by now, and a copy like this one numbers them anew
+    const [file, copy] = ['large.db', 'copy.db'].map((name) => join(folder, name))
+    const other = createClient({ url: `file:${file}` })
+    await other.execute(`vacuum into '${copy}'`)
+    other.close()
+    const copied = createDatabase({ databaseUrl: `file:${copy}` } as Config)
+    await migrate(copied, {} as Config)
+    const find = async (from: DB) => (await listMessages(from, 'org_default', 'inb_1', { q: 'p3999' })).data.map(({ id }) => id).sort()
+    expect(await find(copied)).toEqual(['inm_11997', 'inm_11998', 'inm_11999'])
+    expect(await find(db)).toEqual(await find(copied))
+    expect(await copied.$count(messagePeople)).toBe(await count(messagePeople))
+  })
+
+  it('does not read the files to say which there are', async () => {
+    // SQLite steps through a file to reach the column after it, so there must be none
+    const columns = await db.all<{ name: string }>(sql`select name from pragma_table_info('attachments') order by cid`)
+    expect(columns.at(-1)).toEqual({ name: 'content' })
+    expect(columns).toHaveLength(10)
+  })
+
+  it('keeps the files of before, in their order, when the table is written anew', async () => {
+    const old = createClient({ url: ':memory:' })
+    const run = async (migration: string) => {
+      for (const statement of readFileSync(join('drizzle', migration), 'utf8').split('--> statement-breakpoint')) await old.execute(statement)
+    }
+    await old.execute('create table emails (id text)')
+    await run('0016_attachments.sql')
+    await old.execute("create index attachments_content_idx on attachments (owner_type, created_at) where content is not null")
+    for (const id of ['z', 'a', 'm']) await old.execute({ sql: `insert into attachments values (?, 'org_1', 'email', 'msg_1', ?, 'text/plain', 3, 'sum', ?, ?)`, args: [id, `${id}.txt`, id === 'm' ? null : Buffer.from(id), OLD] })
+    const all = async () => (await old.execute('select id, organization_id, owner_type, owner_id, filename, content_type, size, sha256, hex(content) as content, created_at from attachments order by rowid')).rows.map((row) => ({ ...row }))
+    const before = await all()
+    await run('0022_attachments_with_the_content_last.sql')
+    expect(before.map(({ id }) => id)).toEqual(['z', 'a', 'm'])
+    expect(await all()).toEqual(before)
+    const indexes = "select sql from sqlite_master where type = 'index' and tbl_name = 'attachments' and sql is not null order by name"
+    expect((await old.execute(indexes)).rows.map((row) => row.sql)).toEqual((await db.all<{ sql: string }>(sql.raw(indexes))).map((row) => row.sql))
   })
 
   it('checks again before it deletes a row that changed in the meantime', async () => {
