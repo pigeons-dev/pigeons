@@ -91,7 +91,7 @@ afterEach(() => {
 
 describe('starting the server', () => {
   it.each([
-    ['no region', { PIGEONS_AWS_REGION: undefined }, 'PIGEONS_AWS_REGION'],
+    ['no region', { PIGEONS_AWS_REGION: undefined }, 'PIGEONS_AWS_REGION: is not set, and the server needs it'],
     ['one half of the AWS keys', { PIGEONS_AWS_SECRET_ACCESS_KEY: undefined }, 'PIGEONS_AWS_ACCESS_KEY_ID'],
     ['a sender that is no address', { PIGEONS_FROM_EMAIL: 'nobody' }, 'PIGEONS_FROM_EMAIL'],
     ['an API key that is too short to be safe', { PIGEONS_API_KEY: 'pgn_short' }, 'PIGEONS_API_KEY'],

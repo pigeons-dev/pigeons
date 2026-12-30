@@ -118,7 +118,8 @@ export function loadConfig(): Config {
     // Named the way it is set: PIGEONS_AWS_REGION, not aws.region
     const variable = (path: PropertyKey[]) =>
       `PIGEONS_${path.filter((part) => typeof part === 'string').join('_').replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase()}`
-    const errors = result.error.issues.map((i) => `  - ${variable(i.path)}: ${i.message}`)
+    const missing = (i: { code?: string; input?: unknown; message: string }) => i.code === 'invalid_type' && i.message.endsWith('received undefined')
+    const errors = result.error.issues.map((i) => `  - ${variable(i.path)}: ${missing(i) ? 'is not set, and the server needs it' : i.message}`)
     console.error('Configuration errors:\n' + errors.join('\n'))
     process.exit(1)
   }
