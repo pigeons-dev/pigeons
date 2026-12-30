@@ -70,7 +70,7 @@ jobs:
               -e PIGEONS_AWS_REGION=us-east-1 -e PIGEONS_FROM_EMAIL=noreply@example.com pigeons:ci
             for i in $(seq 30); do curl -sf http://localhost:3891/health && break; sleep 1; done
             curl -sf http://localhost:3891/health || { docker logs pigeons; exit 1; }
-            docker exec pigeons ps -o user,args | grep -E '^node +node dist/server.js'
+            [ "$(docker exec pigeons stat -c %U /proc/1)" = node ] || { echo 'The server runs as root'; exit 1; }
           }
           start -v pigeons-data:/data -e PIGEONS_DATABASE_URL=file:/data/pigeons.db
           docker logs pigeons 2>&1 | grep -q pgn_
