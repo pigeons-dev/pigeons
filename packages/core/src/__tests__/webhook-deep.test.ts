@@ -25,6 +25,7 @@ import {
   deliverWebhook,
 } from '../services/webhook-service.js'
 import { configureEncryption } from '../utils/secret-box.js'
+import { until } from './helpers/until.js'
 import type { DB } from '../db/index.js'
 
 let db: DB
@@ -478,65 +479,120 @@ describe('deliverWebhook edge cases', () => {
     expect(matchingJob!.runAt > new Date().toISOString() || matchingJob!.status === 'pending').toBe(true)
   })
 
-  it('auto-disables webhook after 10 consecutive failures', async () => {
-    const wh = await createWebhook(db, 'org_default', {
-      url: 'https://ten-failures.invalid/hook',
-      events: ['email.sent'],
+  // A receiver that restarts at a busy time fails ten deliveries within seconds. A run over several days lost every
+  // webhook after such a minute, because the webhook was switched off then
+  describe('to a receiver that is down', () => {
+    const HOUR = 3_600_000
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+    const stateOf = async (id: string) => (await db.select().from(schema.webhooks).where(eq(schema.webhooks.id, id)))[0]
+    const deliveryOf = async (id: string) => (await db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.id, id)))[0]
+    async function failing(state: Partial<typeof schema.webhooks.$inferInsert>) {
+      const { id } = await createWebhook(db, 'org_default', { url: 'http://127.0.0.1:1/hook', events: ['email.sent'] })
+      await db.update(schema.webhooks).set({ failureCount: 0, ...state }).where(eq(schema.webhooks.id, id))
+      return id
+    }
+    async function delivery(webhookId: string, attempts = 0) {
+      const id = generateId('webhookDelivery')
+      await db.insert(schema.webhookDeliveries).values({ organizationId: 'org_default', id, webhookId, eventType: 'email.sent', payload: { event: 'email.sent', data: {} }, attempts })
+      return id
+    }
+    const minutes = (until: string | null) => Math.round((new Date(until!).getTime() - Date.now()) / 60_000)
+
+    it.each([[1, 1], [2, 5], [3, 15], [4, 60], [5, 180], [6, 360], [7, 720]])('is tried again after attempt %i, in %i minutes', async (attempt, wait) => {
+      const id = await delivery(await failing({}), attempt - 1)
+      await deliverWebhook(db, id)
+      expect(minutes((await deliveryOf(id)).nextRetryAt)).toBe(wait)
+      const planned = (await db.select().from(schema.jobs)).filter((job) => job.payload.deliveryId === id)
+      expect(planned.map((job) => minutes(job.runAt))).toEqual([wait])
     })
 
-    // Manually set failure count to 9
-    await db
-      .update(schema.webhooks)
-      .set({ failureCount: 9 })
-      .where(eq(schema.webhooks.id, wh.id))
-
-    const deliveryId = generateId('webhookDelivery')
-    await db.insert(schema.webhookDeliveries).values({
-      organizationId: 'org_default',
-      id: deliveryId,
-      webhookId: wh.id,
-      eventType: 'email.sent',
-      payload: { event: 'email.sent', data: {} },
+    it('is given up after the eighth', async () => {
+      const id = await delivery(await failing({}), 7)
+      await deliverWebhook(db, id)
+      expect(await deliveryOf(id)).toMatchObject({ attempts: 8, nextRetryAt: null })
+      expect((await db.select().from(schema.jobs)).filter((job) => job.payload.deliveryId === id)).toEqual([])
     })
 
-    await deliverWebhook(db, deliveryId)
-
-    const [webhook] = await db
-      .select()
-      .from(schema.webhooks)
-      .where(eq(schema.webhooks.id, wh.id))
-    expect(webhook.failureCount).toBe(10)
-    expect(webhook.status).toBe('disabled')
-  })
-
-  it('does not disable webhook before reaching 10 failures', async () => {
-    const wh = await createWebhook(db, 'org_default', {
-      url: 'https://eight-failures.invalid/hook',
-      events: ['email.sent'],
+    it('counts every failure, also of deliveries that fail in the same moment', async () => {
+      const webhook = await failing({})
+      const ids = await Promise.all(Array.from({ length: 8 }, () => delivery(webhook)))
+      await Promise.all(ids.map((id) => deliverWebhook(db, id)))
+      const state = await stateOf(webhook)
+      expect(state).toMatchObject({ failureCount: 8, status: 'active', nextTryAt: null })
+      expect(state.failingSince).toBeTruthy()
     })
 
-    await db
-      .update(schema.webhooks)
-      .set({ failureCount: 8 })
-      .where(eq(schema.webhooks.id, wh.id))
+    it.each([
+      ['a moment', 1000, 1],
+      ['forty minutes', (HOUR * 2) / 3, 10],
+      ['two days', 48 * HOUR, 15],
+    ])('lets the rest wait after ten failures in %s, for longer the longer it lasts, and stays on', async (_since, since, wait) => {
+      const webhook = await failing({ failureCount: 9, failingSince: ago(since) })
+      await deliverWebhook(db, await delivery(webhook))
+      const state = await stateOf(webhook)
+      expect(state).toMatchObject({ failureCount: 10, status: 'active', failingSince: expect.any(String) })
+      expect(minutes(state.nextTryAt)).toBe(wait)
 
-    const deliveryId = generateId('webhookDelivery')
-    await db.insert(schema.webhookDeliveries).values({
-      organizationId: 'org_default',
-      id: deliveryId,
-      webhookId: wh.id,
-      eventType: 'email.sent',
-      payload: { event: 'email.sent', data: {} },
+      const next = await delivery(webhook)
+      const { until } = await deliverWebhook(db, next).then(() => ({ until: '' }), (err: { until: string }) => err)
+      expect(until >= state.nextTryAt!).toBe(true)
+      expect(minutes(until)).toBeLessThanOrEqual(wait + 1)
+      // No attempt of its own was used up
+      expect((await deliveryOf(next)).attempts).toBe(0)
     })
 
-    await deliverWebhook(db, deliveryId)
+    it('is switched off after three days in which nothing arrived, and the log says so', async () => {
+      const webhook = await failing({ failureCount: 40, failingSince: ago(73 * HOUR) })
+      await deliverWebhook(db, await delivery(webhook))
+      expect(await stateOf(webhook)).toMatchObject({ status: 'disabled', failureCount: 41, nextTryAt: null })
+      const [entry] = (await db.select().from(schema.auditLog)).filter(({ target }) => target === webhook)
+      expect(entry).toMatchObject({ actor: 'system', action: 'webhook.disabled', detail: { failures: 41 } })
+    })
 
-    const [webhook] = await db
-      .select()
-      .from(schema.webhooks)
-      .where(eq(schema.webhooks.id, wh.id))
-    expect(webhook.failureCount).toBe(9)
-    expect(webhook.status).toBe('active')
+    it('is not switched off when it hears little, however long ago the first failure was', async () => {
+      const webhook = await failing({ failureCount: 3, failingSince: ago(200 * HOUR) })
+      await deliverWebhook(db, await delivery(webhook))
+      expect((await stateOf(webhook)).status).toBe('active')
+    })
+
+    it('hears everything it missed once it is back, through the queue', async () => {
+      const got: string[] = []
+      const receiver = http.createServer((req, res) => {
+        got.push(String(req.headers['webhook-id']))
+        res.end('ok')
+      })
+      await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve))
+      const own = drizzle(createClient({ url: ':memory:' }), { schema }) as DB
+      await migrate(own, { migrationsFolder: 'drizzle' })
+      const { id } = await createWebhook(own, 'org_default', { url: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`, events: ['email.sent'] })
+      const later = new Date(Date.now() + HOUR).toISOString()
+      await own.update(schema.webhooks).set({ failureCount: 12, failingSince: ago(HOUR), nextTryAt: later }).where(eq(schema.webhooks.id, id))
+      for (let i = 0; i < 3; i++) await fireWebhooks(own, 'org_default', 'email.sent', { email_id: `msg_${i}` })
+
+      const { createWorker } = await import('../workers/queue.js')
+      const worker = createWorker(own, { workerPollInterval: 10 } as never)
+      worker.start()
+      // Put off, each to a time of its own within a minute, and not one attempt counted
+      await until(async () => {
+        const waiting = await own.select().from(schema.jobs)
+        expect(waiting.map((job) => [job.status, job.attempts, job.runAt >= later])).toEqual(Array(3).fill(['pending', 0, true]))
+      })
+      // An hour later
+      await own.update(schema.webhooks).set({ nextTryAt: ago(1) })
+      await own.update(schema.jobs).set({ runAt: ago(1) })
+      await until(() => expect(got).toHaveLength(3))
+      await until(async () => expect((await own.select().from(schema.webhooks))[0]).toMatchObject({ failureCount: 0, failingSince: null, nextTryAt: null, status: 'active' }))
+      await worker.stop()
+      receiver.close()
+      expect(new Set(got).size).toBe(3)
+    })
+
+    it('is tried at once when someone asks for a delivery again', async () => {
+      const { replayDelivery } = await import('../services/webhook-service.js')
+      const webhook = await failing({ failureCount: 20, failingSince: ago(HOUR), nextTryAt: new Date(Date.now() + HOUR).toISOString() })
+      await replayDelivery(db, 'org_default', webhook, await delivery(webhook))
+      expect((await stateOf(webhook)).nextTryAt).toBeNull()
+    })
   })
 })
 

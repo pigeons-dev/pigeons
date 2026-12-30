@@ -71,7 +71,7 @@ webhooksCommand
       console.log(`URL:      ${wh.url}`)
       console.log(`Status:   ${wh.status}`)
       console.log(`Events:   ${wh.events.join(', ')}`)
-      console.log(`Failures: ${wh.failureCount ?? 0}`)
+      console.log(`Failures: ${wh.failureCount ?? 0}${wh.failingSince ? ` since ${wh.failingSince}` : ''}`)
       if (wh.lastTriggeredAt) {
         console.log(`Last triggered: ${wh.lastTriggeredAt}`)
       }

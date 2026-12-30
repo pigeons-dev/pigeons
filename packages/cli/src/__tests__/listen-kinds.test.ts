@@ -17,10 +17,10 @@ const KEY = `pgn_agt_${'c3'.repeat(20)}`
 const TASKS = '/v1/agents/me/tasks'
 const SLACK = '/v1/agents/me/slack/messages'
 
-const asked: Array<{ line: string; body: any }> = []
+const asked: Array<{ line: string; body: any; key?: string }> = []
 let state: string
 let external: boolean
-/** Answers instead of the stand-in when it returns something */
+/** Answers instead of the stand-in when it returns something. Status 0 breaks the connection off */
 let instead: (line: string, body: any) => { status: number; body: unknown } | undefined
 let api: Server
 let url: string
@@ -41,9 +41,10 @@ beforeAll(async () => {
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : undefined
       const line = `${req.method} ${req.url}`
-      asked.push({ line, body })
+      asked.push({ line, body, key: req.headers['idempotency-key'] as string | undefined })
       const send = (answer: unknown, status = 200, after = 0) => void setTimeout(() => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answer)), after)
       const other = instead(line, body)
+      if (other?.status === 0) return void req.socket.destroy()
       if (other) return send(other.body, other.status)
       if (line === 'GET /v1/agents/me') return send({ id: 'agt_1', handle: 'atlas' })
       if (line.startsWith(`GET ${TASKS}?`)) return send({ data: state === 'submitted' ? [task()] : [] }, 200, state === 'submitted' ? 0 : 200)
@@ -166,6 +167,25 @@ describe('pigeons listen for tasks', () => {
     await until(() => refusals === 1 && asked.at(-1)!.line.startsWith(`GET ${TASKS}?`), 'it goes on listening')
     expect(await program.stop()).toBe(0)
     expect(existsSync(join(home, 'started.txt'))).toBe(false)
+  })
+
+  it.each([
+    ['a task', 'tasks', `POST ${TASKS}/tsk_1/messages`],
+    ['a Slack message', 'slack', `POST ${SLACK}/smg_1/take`],
+  ])('works on %s when the answer to taking it was lost, by asking again with the same key', async (_what, kind, taking) => {
+    let lost = 0
+    instead = (line) => {
+      if (line !== taking || lost++ > 0) return
+      // The server did it, and the answer never came
+      state = 'working'
+      return { status: 0, body: null }
+    }
+    const program = listen(['--run', 'touch started.txt', '--on', kind])
+    await until(() => existsSync(join(home, 'started.txt')), 'the program ran')
+    await program.stop()
+    const [first, second] = asked.filter(({ line }) => line === taking)
+    expect(first.key).toMatch(/^listen-/)
+    expect(second.key).toBe(first.key)
   })
 
   it('closes what a crash cut off, and does not run it a second time', async () => {

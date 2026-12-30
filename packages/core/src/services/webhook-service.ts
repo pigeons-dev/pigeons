@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import { eq, desc, lt } from 'drizzle-orm'
+import { eq, desc, lt, sql } from 'drizzle-orm'
 import { webhooks, webhookDeliveries, jobs } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
@@ -8,6 +8,8 @@ import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { decryptSecret, encryptSecret } from '../utils/secret-box.js'
 import { readStart } from '../utils/read-limited.js'
 import { validateWebhookUrl, fetchWebhook } from '../utils/url-validation.js'
+import { PostponedError } from '../workers/stopped.js'
+import { audit } from './audit.js'
 import type { DB } from '../db/index.js'
 
 export const WEBHOOK_EVENTS = [
@@ -82,8 +84,23 @@ const OVERLAP_HOURS = 24
 
 type Webhook = typeof webhooks.$inferSelect
 
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+/** How long after each failed attempt a delivery is tried again. With the first, that is eight attempts in 22 hours */
+const RETRIES = [MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR]
+
+/** After so many failures in a row it is not the delivery but the receiver, and most deliveries wait for it */
+const DOWN_AFTER = 10
+const PAUSE = { least: MINUTE, most: 15 * MINUTE }
+
+/** A receiver that took nothing for so long is given up. One that is down for a night, or for a weekend, is not */
+const GIVEN_UP_AFTER = 72 * HOUR
+
+const WORKING = { failureCount: 0, failingSince: null, nextTryAt: null }
+
 /** A webhook as it is shown. Its secrets are only ever given once, when they are made. */
-function present({ secret: _secret, previousSecret, previousSecretExpiresAt, ...rest }: Webhook) {
+function present({ secret: _secret, previousSecret, previousSecretExpiresAt, nextTryAt: _next, ...rest }: Webhook) {
   const overlapping = previousSecret !== null && previousSecretExpiresAt !== null && previousSecretExpiresAt > new Date().toISOString()
   return { ...rest, previousSecretExpiresAt: overlapping ? previousSecretExpiresAt : null }
 }
@@ -203,7 +220,7 @@ export async function updateWebhook(db: DB, organizationId: string, id: string, 
   if (input.events !== undefined) updates.events = input.events
   if (input.status !== undefined) updates.status = input.status
   // Turning it back on gives it a fresh start, or the next failure would disable it again
-  if (input.status === 'active') updates.failureCount = 0
+  if (input.status === 'active') Object.assign(updates, WORKING)
 
   await db.update(webhooks).set(updates).where(inOrganization(webhooks, organizationId, eq(webhooks.id, id)))
 
@@ -297,6 +314,10 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
     .limit(1)
 
   if (!webhook || webhook.status !== 'active') return
+  // The receiver is down. Spread a little, or all that waited would come at it in the same moment
+  if (webhook.nextTryAt && webhook.nextTryAt > new Date().toISOString()) {
+    throw new PostponedError(new Date(new Date(webhook.nextTryAt).getTime() + Math.random() * PAUSE.least).toISOString())
+  }
 
   // Check the URL before each delivery, so a blocked target is recorded with a clear reason
   try {
@@ -364,7 +385,7 @@ export async function deliverWebhook(db: DB, deliveryId: string) {
     if (response.ok) {
       await db
         .update(webhooks)
-        .set({ lastTriggeredAt: new Date().toISOString(), failureCount: 0 })
+        .set({ lastTriggeredAt: new Date().toISOString(), ...WORKING })
         .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhook.id)))
     } else {
       await handleDeliveryFailure(db, organizationId, webhook.id, deliveryId, delivery.attempts + 1)
@@ -389,26 +410,23 @@ async function handleDeliveryFailure(
   deliveryId: string,
   attempts: number,
 ) {
-  const [webhook] = await db.select().from(webhooks).where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId))).limit(1)
+  const now = Date.now()
+  const at = new Date(now).toISOString()
+  // Counted by the database: several deliveries fail at the same time
+  const [webhook] = await db
+    .update(webhooks)
+    .set({ failureCount: sql`${webhooks.failureCount} + 1`, failingSince: sql`coalesce(${webhooks.failingSince}, ${at})` })
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
+    .returning()
   if (!webhook) return
 
-  const newFailureCount = webhook.failureCount + 1
+  const delay = RETRIES[attempts - 1]
+  const nextRetryAt = delay === undefined ? null : new Date(now + delay).toISOString()
   await db
-    .update(webhooks)
-    .set({ failureCount: newFailureCount })
-    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
-
-  // Retry with exponential backoff: 1m, 5m, 15m (max 3 attempts)
-  if (attempts < 3) {
-    const delays = [60, 300, 900]
-    const delay = delays[attempts - 1] ?? 900
-    const nextRetryAt = new Date(Date.now() + delay * 1000).toISOString()
-
-    await db
-      .update(webhookDeliveries)
-      .set({ nextRetryAt })
-      .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
-
+    .update(webhookDeliveries)
+    .set({ nextRetryAt })
+    .where(inOrganization(webhookDeliveries, organizationId, eq(webhookDeliveries.id, deliveryId)))
+  if (nextRetryAt) {
     await db.insert(jobs).values({
       organizationId: organizationId,
       id: generateId('job'),
@@ -419,13 +437,21 @@ async function handleDeliveryFailure(
     })
   }
 
-  // Auto-disable after 10 consecutive failures
-  if (newFailureCount >= 10) {
-    await db
-      .update(webhooks)
-      .set({ status: 'disabled' as const })
-      .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
+  if (webhook.failureCount < DOWN_AFTER || webhook.status !== 'active') return
+  const failingFor = now - new Date(webhook.failingSince!).getTime()
+  if (failingFor < GIVEN_UP_AFTER) {
+    const pause = Math.min(Math.max(failingFor / 4, PAUSE.least), PAUSE.most)
+    await db.update(webhooks).set({ nextTryAt: new Date(now + pause).toISOString() }).where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
+    return
   }
+  const [disabled] = await db
+    .update(webhooks)
+    .set({ status: 'disabled' as const, nextTryAt: null })
+    .where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId), eq(webhooks.status, 'active')))
+    .returning()
+  if (!disabled) return
+  console.warn(`Webhook ${webhookId} was disabled: nothing arrived there since ${webhook.failingSince}`)
+  await audit(db, organizationId, { actor: 'system', action: 'webhook.disabled', agentId: webhook.agentId, target: webhookId, detail: { failingSince: webhook.failingSince, failures: webhook.failureCount } })
 }
 
 export async function listDeliveries(
@@ -474,6 +500,8 @@ export async function replayDelivery(db: DB, organizationId: string, webhookId: 
     )
     .limit(1)
   if (!delivery) throw new NotFoundError('Delivery', deliveryId)
+  // Someone asks for it now, so it does not wait for a receiver that was down
+  await db.update(webhooks).set({ nextTryAt: null }).where(inOrganization(webhooks, organizationId, eq(webhooks.id, webhookId)))
   await db.insert(jobs).values({
     id: generateId('job'), organizationId, type: 'webhook.deliver', payload: { deliveryId, webhookId }, status: 'pending',
   })

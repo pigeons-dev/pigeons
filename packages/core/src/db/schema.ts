@@ -731,7 +731,11 @@ export const webhooks = sqliteTable('webhooks', {
   })
     .notNull()
     .default('active'),
+  /** Failures since the last delivery that arrived, and when the first of them was */
   failureCount: integer('failure_count').notNull().default(0),
+  failingSince: text('failing_since'),
+  /** While the receiver is down, only now and then a delivery is tried. The others wait until then */
+  nextTryAt: text('next_try_at'),
   lastTriggeredAt: text('last_triggered_at'),
   ...timestamps(),
 }, (table) => [

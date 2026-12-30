@@ -11,7 +11,7 @@ import { postNotice } from '../services/slack/notices.js'
 import { handleSendCampaign, pauseCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
 import { fireWebhooks } from '../services/webhook-service.js'
-import { StoppedError } from './stopped.js'
+import { PostponedError, StoppedError } from './stopped.js'
 import type { DB } from '../db/index.js'
 import { logError } from '../utils/log.js'
 import { configureEncryption } from '../utils/secret-box.js'
@@ -128,6 +128,10 @@ export function createWorker(db: DB, config: Config) {
       if (err instanceof StoppedError) {
         // The next start goes on with it. It did not fail, so this was no attempt
         await mark(job, { status: 'pending', attempts: job.attempts })
+        return
+      }
+      if (err instanceof PostponedError) {
+        await mark(job, { status: 'pending', attempts: job.attempts, runAt: err.until })
         return
       }
       const error = err instanceof Error ? err.message : String(err)

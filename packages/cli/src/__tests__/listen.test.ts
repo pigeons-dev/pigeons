@@ -58,7 +58,7 @@ describe('pigeons listen --on email', () => {
       req.on('data', (chunk) => (raw += chunk))
       req.on('end', () => {
         const path = req.url ?? ''
-        asked.push(`${req.method} ${path}${raw && raw !== '{}' ? ` ${raw}` : ''}${req.headers['idempotency-key'] ? ` [${req.headers['idempotency-key']}]` : ''}`)
+        asked.push(`${req.method} ${path}${raw && raw !== '{}' ? ` ${raw}` : ''}${req.headers['idempotency-key'] ? ` [${req.headers['idempotency-key'].toString().replace(/^listen-[0-9a-f-]{36}$/, 'listen-(random)')}]` : ''}`)
         const send = (body: unknown, after = 0) => setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body)), after)
         if (req.headers['x-api-key'] !== KEY) return void res.writeHead(401).end('{}')
         if (path === '/v1/agents/me') return void send({ id: 'agt_1', handle: 'atlas' })
@@ -94,7 +94,7 @@ describe('pigeons listen --on email', () => {
 
     // Only mail from people it knows, never what a program sent, and waiting on the server instead of asking again and again
     expect(asked).toContain('GET /v1/agents/me/messages?new=true&trust=allowed,known&automatic=false&limit=100&wait=25')
-    const order = ['POST /v1/agents/me/messages/imsg_1/take', 'GET /v1/agents/me/messages/imsg_1', 'POST /v1/agents/me/messages {"to":"ana@partner.example","inReplyTo":"imsg_1","text":"It is due on Friday."} [listen-imsg_1]']
+    const order = ['POST /v1/agents/me/messages/imsg_1/take [listen-(random)]', 'GET /v1/agents/me/messages/imsg_1', 'POST /v1/agents/me/messages {"to":"ana@partner.example","inReplyTo":"imsg_1","text":"It is due on Friday."} [listen-imsg_1]']
     expect(order.map((request) => asked.indexOf(request))).toEqual([...order.map((request) => asked.indexOf(request))].sort((a, b) => a - b))
     for (const request of order) expect(asked).toContain(request)
     // Sent once, however often the loop went round

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -124,13 +125,14 @@ function execute(command: string, input: string, env: NodeJS.ProcessEnv, timeout
 
 type Status = { status?: number; code?: string }
 /** The server answered, so asking again would give the same answer */
-const answered = (err: unknown) => (err as Status).status !== undefined
+const answered = (err: unknown) => (err as Status).status !== undefined && (err as Status).code !== 'request_in_progress'
 
 /** A kind of work: where it comes from, how one copy of the agent takes it, and what happens to the result. */
 interface Source {
   /** The oldest item that waits, held back by the server until there is one */
   next(): Promise<string | null>
-  take(id: string): Promise<unknown>
+  /** With a key of this attempt: when the answer is lost, asking again gives the same answer, and not "already taken" */
+  take(id: string, once: Record<string, string>): Promise<unknown>
   work(id: string, start: Start): Promise<string>
   /** Closes an item that a crash cut off. It is not run again: nobody knows how far the program got */
   close(id: string): Promise<unknown>
@@ -152,11 +154,11 @@ async function deliver<T>(send: () => Promise<T>): Promise<T> {
 
 function taskSource(api: Api, trust: Task['trust']): Source {
   const base = '/v1/agents/me/tasks'
-  const reply = (id: string, body: unknown) => api.post(`${base}/${id}/messages`, body)
+  const reply = (id: string, body: unknown, headers?: Record<string, string>) => api.post(`${base}/${id}/messages`, body, headers)
   const get = (id: string) => api.get<Task>(`${base}/${id}`)
   return {
     next: async () => (await api.get(`${base}?role=received&state=submitted&trust=${trust}&limit=100&wait=25`)).data.at(-1)?.id ?? null,
-    take: (id) => reply(id, { state: 'working' }),
+    take: (id, once) => reply(id, { state: 'working' }, once),
     async work(id, start) {
       const canceled = new AbortController()
       const check = setInterval(() => {
@@ -214,7 +216,7 @@ function slackSource(api: Api, handle: string): Source {
   const answer = (id: string, text: string) => api.post(base, { to: id, text, messageId: `listen-${id}` })
   return {
     next: async () => (await api.get(`${base}?direction=inbound&status=new&limit=100&wait=25`)).data.at(-1)?.id ?? null,
-    take: (id) => api.post(`${base}/${id}/take`, {}),
+    take: (id, once) => api.post(`${base}/${id}/take`, {}, once),
     async work(id, start) {
       const message = await api.get<SlackMessage>(`${base}/${id}`)
       log(`Started ${id} from ${message.from?.name ?? message.from?.id}`)
@@ -286,7 +288,7 @@ function emailSource(api: Api, handle: string, trust: string): Source {
     // Never mail whose sender nobody could confirm, and never what a program sent: an answer to those goes to
     // someone who did not write, or starts two programs writing to each other
     next: async () => (await api.get(`${base}?new=true&trust=${trust}&automatic=false&limit=100&wait=25`)).data.at(-1)?.id ?? null,
-    take: (id) => api.post(`${base}/${id}/take`, {}),
+    take: (id, once) => api.post(`${base}/${id}/take`, {}, once),
     async work(id, start) {
       const message = await api.get<Mail>(`${base}/${id}`)
       log(`Started ${id} from ${message.from}`)
@@ -374,7 +376,8 @@ async function listen(config: ResolvedConfig, opts: { run: string; on: string[];
       // Noted before it is taken: if the connection drops here, the next start still finds it
       running.add(id)
       try {
-        await source.take(id)
+        const once = { 'Idempotency-Key': `listen-${randomUUID()}` }
+        await deliver(() => source.take(id, once))
       } catch (err) {
         if (answered(err)) running.remove(id)
         else await sleep(RETRY_MS)
