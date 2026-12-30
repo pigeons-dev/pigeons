@@ -13,6 +13,7 @@ import { ses } from './helpers/ses.js'
 import * as schema from '../db/schema.js'
 import { handleSendEmail } from '../workers/handlers/send-email.js'
 import { handleSendCampaign } from '../workers/handlers/send-campaign.js'
+import { addTemplate } from './helpers/template.js'
 
 // Every organization on a server sends through one SES account, and AWS pauses that account for everyone when too
 // much of its mail bounces or is reported as spam. These are the things that keep one sender from causing that.
@@ -59,6 +60,7 @@ const record = (base: Server, organizationId: string, counts: { recipients: numb
 
 beforeAll(async () => {
   server = await startServer(singleConfig)
+  await addTemplate(server.db)
 })
 afterAll(() => server.close())
 beforeEach(async () => {
@@ -98,7 +100,7 @@ describe('an address that bounced for good', () => {
     // a campaign and a sequence leave the address out
     const contact = (await admin('POST', '/contacts', { email: gone, tags: ['gone'] })).data
     await admin('POST', '/contacts', { email: 'reader@elsewhere.example', tags: ['gone'] })
-    const campaign = (await admin('POST', '/campaigns', { name: 'C', subject: 'News', audienceFilter: { tags: { contains: 'gone' } } })).data
+    const campaign = (await admin('POST', '/campaigns', { name: 'C', templateId: 'basic', subject: 'News', audienceFilter: { tags: { contains: 'gone' } } })).data
     await admin('POST', `/campaigns/${campaign.id}/send`)
     const [job] = await server.db.select().from(schema.jobs).where(eq(schema.jobs.type, 'send_campaign'))
     await handleSendCampaign(server.db, singleConfig, job.payload as Record<string, unknown>)
@@ -368,8 +370,9 @@ describe('on a server with several organizations', () => {
 
   it('a campaign that fills the day stops there, and goes on with the rest when it is resumed', async () => {
     const org = await organization('Lister', 'lister.example', { dailyRecipientLimit: 2 })
+    await addTemplate(shared.db, org.id)
     await org.call('POST', '/contacts/batch', Array.from({ length: 5 }, (_, i) => ({ email: `reader${i}@elsewhere.example` })))
-    const campaign = (await org.call('POST', '/campaigns', { name: 'C', subject: 'News', fromEmail: 'app@lister.example' })).data
+    const campaign = (await org.call('POST', '/campaigns', { name: 'C', templateId: 'basic', subject: 'News', fromEmail: 'app@lister.example' })).data
     await org.call('POST', `/campaigns/${campaign.id}/send`)
     const run = async () => {
       const jobs = await shared.db.select().from(schema.jobs).where(and(eq(schema.jobs.organizationId, org.id), eq(schema.jobs.type, 'send_campaign')))

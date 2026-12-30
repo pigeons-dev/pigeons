@@ -1,13 +1,15 @@
 import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, lt } from 'drizzle-orm'
+import { and, eq, desc, isNotNull, lt, sql } from 'drizzle-orm'
 import { sequences, sequenceSteps, sequenceEnrollments, contacts, jobs } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { resolveSender } from '../services/domain-policy.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
+import { renderTemplate } from '../services/template-renderer.js'
+import { findTemplate } from '../services/templates.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -42,12 +44,78 @@ const updateSequenceSchema = z.object({
   steps: z.array(stepSchema).optional(),
 })
 
+type NewStep = Omit<typeof sequenceSteps.$inferInsert, 'sequenceId'>
+
+/** Puts new steps in the place of the old ones. Whoever is on the way goes on at the same place in the new ones. */
+async function replaceSteps(db: DB, organizationId: string, sequenceId: string, steps: NewStep[]): Promise<void> {
+  const old = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.sequenceId, sequenceId)))
+  await db.delete(sequenceSteps).where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.sequenceId, sequenceId)))
+  if (steps.length > 0) await db.insert(sequenceSteps).values(steps.map((step) => ({ ...step, sequenceId })))
+  for (const { id, position } of old) {
+    const next = steps[position]?.id
+    const here = and(eq(sequenceEnrollments.currentStepId, id), eq(sequenceEnrollments.status, 'active'))
+    if (next) {
+      await db.update(sequenceEnrollments).set({ currentStepId: next }).where(inOrganization(sequenceEnrollments, organizationId, here))
+      await db
+        .update(jobs)
+        .set({ payload: sql`json_set(${jobs.payload}, '$.stepId', ${next})` })
+        .where(inOrganization(jobs, organizationId, eq(jobs.type, 'process_sequence_step'), eq(jobs.status, 'pending'), sql`json_extract(${jobs.payload}, '$.stepId') = ${id}`))
+      continue
+    }
+    // The sequence is shorter now, so they are through
+    const through = await db.update(sequenceEnrollments).set({ status: 'completed', completedAt: new Date().toISOString() }).where(inOrganization(sequenceEnrollments, organizationId, here)).returning({ id: sequenceEnrollments.id })
+    if (through.length === 0) continue
+    const [{ stats }] = await db.select({ stats: sequences.stats }).from(sequences).where(inOrganization(sequences, organizationId, eq(sequences.id, sequenceId)))
+    await db
+      .update(sequences)
+      .set({ stats: { ...stats, active: stats.active - through.length, completed: stats.completed + through.length } })
+      .where(inOrganization(sequences, organizationId, eq(sequences.id, sequenceId)))
+  }
+}
+
+/** A step that came due while the sequence was paused was not carried out. It is now, and nobody stays behind. */
+async function continueEnrollments(db: DB, organizationId: string, sequenceId: string): Promise<void> {
+  const waiting = await db
+    .select({ id: sequenceEnrollments.id, stepId: sequenceEnrollments.currentStepId })
+    .from(sequenceEnrollments)
+    .where(
+      inOrganization(
+        sequenceEnrollments, organizationId, eq(sequenceEnrollments.sequenceId, sequenceId), eq(sequenceEnrollments.status, 'active'), isNotNull(sequenceEnrollments.currentStepId),
+        // cross-organization: ids of enrollments, which are unique on the server
+        sql`${sequenceEnrollments.id} not in (select json_extract(${jobs.payload}, '$.enrollmentId') from ${jobs} where ${jobs.type} = 'process_sequence_step' and ${jobs.status} in ('pending', 'running'))`,
+      ),
+    )
+  for (let at = 0; at < waiting.length; at += 100) {
+    await db.insert(jobs).values(
+      waiting.slice(at, at + 100).map(({ id, stepId }) => ({ organizationId, id: generateId('job'), type: 'process_sequence_step', payload: { enrollmentId: id, stepId } })),
+    )
+  }
+}
+
 export function createSequenceRoutes(db: DB, config: Config): Router {
   const router = Router()
+
+  /** The steps as they are stored, each template found by its id or slug */
+  const prepared = (organizationId: string, steps: Array<z.infer<typeof stepSchema>>): Promise<NewStep[]> =>
+    Promise.all(
+      steps.map(async (step, position) => ({
+        organizationId,
+        id: generateId('sequenceStep'),
+        position,
+        type: step.type,
+        topicId: step.topicId ?? null,
+        templateId: step.templateId ? (await findTemplate(db, organizationId, step.templateId)).id : null,
+        templateData: step.templateData ?? null,
+        subject: step.subject ?? null,
+        delayDuration: step.delayDuration ?? null,
+        condition: step.condition ?? null,
+      })),
+    )
 
   router.post('/', async (req, res, next) => {
     try {
       const body = createSequenceSchema.parse(req.body)
+      const steps = await prepared(organizationOf(req), body.steps ?? [])
       const id = generateId('sequence')
 
       await db.insert(sequences).values({
@@ -57,28 +125,11 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         trigger: body.trigger ?? null,
       })
 
-      if (body.steps?.length) {
-        for (let i = 0; i < body.steps.length; i++) {
-          const step = body.steps[i]
-          await db.insert(sequenceSteps).values({
-            organizationId: organizationOf(req),
-            id: generateId('sequenceStep'),
-            sequenceId: id,
-            position: i,
-            type: step.type,
-            topicId: step.topicId ?? null,
-            templateId: step.templateId ?? null,
-            templateData: step.templateData ?? null,
-            subject: step.subject ?? null,
-            delayDuration: step.delayDuration ?? null,
-            condition: step.condition ?? null,
-          })
-        }
-      }
+      if (steps.length > 0) await db.insert(sequenceSteps).values(steps.map((step) => ({ ...step, sequenceId: id })))
 
       const [created] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, id))).limit(1)
-      const steps = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, id))).orderBy(sequenceSteps.position)
-      res.status(201).json({ ...created, steps })
+      const stored = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, id))).orderBy(sequenceSteps.position)
+      res.status(201).json({ ...created, steps: stored })
     } catch (err) {
       next(err)
     }
@@ -151,6 +202,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         throw new ValidationError('Pause the sequence before updating')
       }
 
+      const changed = body.steps && (await prepared(organizationOf(req), body.steps))
       const updates: Record<string, unknown> = {}
       if (body.name !== undefined) updates.name = body.name
       if (body.trigger !== undefined) updates.trigger = body.trigger
@@ -159,25 +211,7 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         await db.update(sequences).set(updates).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, existing.id)))
       }
 
-      if (body.steps) {
-        await db.delete(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, existing.id)))
-        for (let i = 0; i < body.steps.length; i++) {
-          const step = body.steps[i]
-          await db.insert(sequenceSteps).values({
-            organizationId: organizationOf(req),
-            id: generateId('sequenceStep'),
-            sequenceId: existing.id,
-            position: i,
-            type: step.type,
-            topicId: step.topicId ?? null,
-            templateId: step.templateId ?? null,
-            templateData: step.templateData ?? null,
-            subject: step.subject ?? null,
-            delayDuration: step.delayDuration ?? null,
-            condition: step.condition ?? null,
-          })
-        }
-      }
+      if (changed) await replaceSteps(db, organizationOf(req), existing.id, changed)
 
       const [updated] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, existing.id))).limit(1)
       const steps = await db.select().from(sequenceSteps).where(inOrganization(sequenceSteps, organizationOf(req), eq(sequenceSteps.sequenceId, existing.id))).orderBy(sequenceSteps.position)
@@ -210,8 +244,16 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
       }
       // Its emails come from the organization's default sender, so there has to be one
       if (steps.some((step) => step.type === 'email')) await resolveSender(db, config, organizationOf(req))
+      for (const step of steps) {
+        if (step.type !== 'email') continue
+        if (!step.templateId) throw new ValidationError(`Give step ${step.position + 1} a templateId first. Without a template its emails would be empty`)
+        const template = await findTemplate(db, organizationOf(req), step.templateId)
+        await renderTemplate(template.body, step.templateData ?? {}, organizationOf(req))
+      }
 
       await db.update(sequences).set({ status: 'active' }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
+
+      await continueEnrollments(db, organizationOf(req), sequence.id)
 
       const [updated] = await db.select().from(sequences).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id))).limit(1)
       res.json({ ...updated, steps })

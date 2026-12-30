@@ -9,6 +9,7 @@ import { ses } from './helpers/ses.js'
 import { until } from './helpers/until.js'
 import * as schema from '../db/schema.js'
 import { createWorker, resumeJobs } from '../workers/queue.js'
+import { addTemplate } from './helpers/template.js'
 
 // The server stops in the middle of its work: by a crash, or because it is updated. Nobody may get a message twice,
 // nobody may be left out without a word, and work goes on where it stopped.
@@ -41,6 +42,7 @@ async function crash(when: () => boolean) {
 
 beforeAll(async () => {
   server = await startServer(config)
+  await addTemplate(server.db)
 })
 afterAll(() => server.close())
 beforeEach(async () => {
@@ -98,7 +100,7 @@ describe('after a crash', () => {
 
   it('a person in a sequence is not written to twice, and still gets the next step', async () => {
     const { data: person } = await admin('POST', '/contacts', { email: `seq-${++count}@people.example` })
-    const { data: sequence } = await admin('POST', '/sequences', { name: 'S', steps: [{ type: 'email', subject: 'First' }, { type: 'email', subject: 'Second' }] })
+    const { data: sequence } = await admin('POST', '/sequences', { name: 'S', steps: [{ type: 'email', templateId: 'basic', subject: 'First' }, { type: 'email', templateId: 'basic', subject: 'Second' }] })
     await admin('POST', `/sequences/${sequence.id}/activate`, {})
     await admin('POST', `/sequences/${sequence.id}/enroll`, { contactId: person.id })
     const [first] = await jobs()

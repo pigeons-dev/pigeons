@@ -9,6 +9,7 @@ import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
+import { addTemplate } from './helpers/template.js'
 import type { Server } from 'node:http'
 
 let server: Server
@@ -33,6 +34,7 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = rawDrizzle(client, { schema }) as DB
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
@@ -126,15 +128,15 @@ describe('sequence creation edge cases', () => {
     const { status, data } = await post('/v1/sequences', {
       name: 'All Types',
       steps: [
-        { type: 'email', subject: 'Welcome', templateId: 'tpl_fake', templateData: { name: 'User' } },
+        { type: 'email', templateId: 'basic', subject: 'Welcome', templateData: { name: 'User' } },
         { type: 'delay', delayDuration: '3d' },
         { type: 'condition', condition: { tags: 'vip' } },
-        { type: 'email', subject: 'Follow up' },
+        { type: 'email', templateId: 'basic', subject: 'Follow up' },
       ],
     })
     expect(status).toBe(201)
     expect(data.steps).toHaveLength(4)
-    expect(data.steps[0].templateId).toBe('tpl_fake')
+    expect(data.steps[0].templateId).toMatch(/^tpl_/)
     expect(data.steps[0].templateData).toEqual({ name: 'User' })
     expect(data.steps[1].delayDuration).toBe('3d')
     expect(data.steps[2].condition).toEqual({ tags: 'vip' })
@@ -149,7 +151,7 @@ describe('sequence creation edge cases', () => {
   it('initializes step stats to zeroes', async () => {
     const { data } = await post('/v1/sequences', {
       name: 'Step Stats',
-      steps: [{ type: 'email', subject: 'Test' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Test' }],
     })
     expect(data.steps[0].stats).toEqual({ sent: 0, delivered: 0, opened: 0, bounced: 0, complained: 0 })
   })
@@ -164,7 +166,7 @@ describe('sequence creation edge cases', () => {
   it('generates stp_ IDs for steps', async () => {
     const { data } = await post('/v1/sequences', {
       name: 'Step IDs',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     expect(data.steps[0].id).toMatch(/^stp_/)
   })
@@ -182,7 +184,7 @@ describe('sequence update edge cases', () => {
   it('updates a paused sequence', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Pause Update',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/pause`, {})
@@ -199,7 +201,7 @@ describe('sequence update edge cases', () => {
   it('updates trigger without touching steps', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Trigger Update',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     const { status, data } = await patch(`/v1/sequences/${seq.id}`, {
       trigger: { event: 'contact.created' },
@@ -213,9 +215,9 @@ describe('sequence update edge cases', () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Re-index Steps',
       steps: [
-        { type: 'email', subject: 'A' },
-        { type: 'email', subject: 'B' },
-        { type: 'email', subject: 'C' },
+        { type: 'email', templateId: 'basic', subject: 'A' },
+        { type: 'email', templateId: 'basic', subject: 'B' },
+        { type: 'email', templateId: 'basic', subject: 'C' },
       ],
     })
     const { data } = await patch(`/v1/sequences/${seq.id}`, {
@@ -229,7 +231,7 @@ describe('sequence update edge cases', () => {
   it('empty steps array clears all steps', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Clear Steps',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     const { data } = await patch(`/v1/sequences/${seq.id}`, { steps: [] })
     expect(data.steps).toHaveLength(0)
@@ -240,7 +242,7 @@ describe('sequence activate edge cases', () => {
   it('re-activates a paused sequence', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Reactivate',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/pause`, {})
@@ -253,7 +255,7 @@ describe('sequence activate edge cases', () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Activate Steps',
       steps: [
-        { type: 'email', subject: 'Step 1' },
+        { type: 'email', templateId: 'basic', subject: 'Step 1' },
         { type: 'delay', delayDuration: '1d' },
       ],
     })
@@ -269,7 +271,7 @@ describe('sequence activate edge cases', () => {
   it('rejects activating with cleared steps', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'No Steps Activate',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await patch(`/v1/sequences/${seq.id}`, { steps: [] })
     const { status } = await post(`/v1/sequences/${seq.id}/activate`, {})
@@ -281,7 +283,7 @@ describe('sequence pause edge cases', () => {
   it('rejects pausing an already paused sequence', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'Double Pause',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/pause`, {})
@@ -300,7 +302,7 @@ describe('sequence enroll edge cases', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Enroll Job',
-      steps: [{ type: 'email', subject: 'Step 1' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Step 1' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/enroll`, { contactId })
@@ -317,7 +319,7 @@ describe('sequence enroll edge cases', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Enroll Stats',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/enroll`, { contactId })
@@ -331,7 +333,7 @@ describe('sequence enroll edge cases', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'First Step',
-      steps: [{ type: 'email', subject: 'Hi' }, { type: 'delay', delayDuration: '1d' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }, { type: 'delay', delayDuration: '1d' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     const { data: enrollment } = await post(`/v1/sequences/${seq.id}/enroll`, { contactId })
@@ -341,7 +343,7 @@ describe('sequence enroll edge cases', () => {
   it('rejects enrolling without contactId', async () => {
     const { data: seq } = await post('/v1/sequences', {
       name: 'No ContactId',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     const { status } = await post(`/v1/sequences/${seq.id}/enroll`, {})
@@ -357,7 +359,7 @@ describe('sequence enroll edge cases', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Paused Enroll',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/pause`, {})
@@ -370,7 +372,7 @@ describe('sequence enroll edge cases', () => {
     const c2 = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Multi Enroll',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
 
@@ -389,7 +391,7 @@ describe('sequence enrollments listing', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Enrollment Status Filter',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/enroll`, { contactId })
@@ -404,7 +406,7 @@ describe('sequence enrollments listing', () => {
     const c3 = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Enrollment Limit',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/enroll`, { contactId: c1 })
@@ -420,7 +422,7 @@ describe('sequence enrollments listing', () => {
     const contactId = await seedContact()
     const { data: seq } = await post('/v1/sequences', {
       name: 'Enrollment Empty Filter',
-      steps: [{ type: 'email', subject: 'Hi' }],
+      steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
     })
     await post(`/v1/sequences/${seq.id}/activate`, {})
     await post(`/v1/sequences/${seq.id}/enroll`, { contactId })

@@ -8,6 +8,7 @@ import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
+import { addTemplate } from './helpers/template.js'
 import type { Server } from 'node:http'
 
 let server: Server
@@ -28,6 +29,7 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = rawDrizzle(client, { schema }) as DB
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
@@ -85,7 +87,7 @@ describe('campaigns', () => {
     it('creates a draft campaign', async () => {
       const { status, data } = await post('/v1/campaigns', {
         name: 'October Newsletter',
-        subject: 'October Updates',
+        templateId: 'basic', subject: 'October Updates',
         fromEmail: 'news@example.com',
       })
       expect(status).toBe(201)
@@ -98,7 +100,7 @@ describe('campaigns', () => {
     it('creates a campaign with audience filter', async () => {
       const { status, data } = await post('/v1/campaigns', {
         name: 'Developer Campaign',
-        subject: 'For developers',
+        templateId: 'basic', subject: 'For developers',
         audienceFilter: { tags: { contains: 'developer' } },
       })
       expect(status).toBe(201)
@@ -151,7 +153,7 @@ describe('campaigns', () => {
     it('rejects updating a non-draft campaign', async () => {
       const { data: created } = await post('/v1/campaigns', {
         name: 'Will Send',
-        subject: 'Test',
+        templateId: 'basic', subject: 'Test',
       })
 
       await db.insert(schema.contacts).values({
@@ -177,7 +179,7 @@ describe('campaigns', () => {
 
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'Send Test',
-        subject: 'Hello',
+        templateId: 'basic', subject: 'Hello',
         audienceFilter: { tags: { contains: 'newsletter' } },
       })
 
@@ -202,7 +204,7 @@ describe('campaigns', () => {
     it('rejects sending with no eligible contacts', async () => {
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'Empty Audience',
-        subject: 'Hi',
+        templateId: 'basic', subject: 'Hi',
         audienceFilter: { tags: { contains: 'nonexistent-tag-xyz' } },
       })
       const { status } = await post(`/v1/campaigns/${campaign.id}/send`, {})
@@ -212,7 +214,7 @@ describe('campaigns', () => {
     it('supports scheduled sends', async () => {
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'Scheduled',
-        subject: 'Later',
+        templateId: 'basic', subject: 'Later',
       })
       const scheduledAt = new Date(Date.now() + 86400000).toISOString()
       const { status, data } = await post(`/v1/campaigns/${campaign.id}/send`, { scheduledAt })
@@ -225,7 +227,7 @@ describe('campaigns', () => {
     it('cancels a scheduled campaign', async () => {
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'To Cancel',
-        subject: 'Cancel Me',
+        templateId: 'basic', subject: 'Cancel Me',
       })
       const scheduledAt = new Date(Date.now() + 86400000).toISOString()
       await post(`/v1/campaigns/${campaign.id}/send`, { scheduledAt })
@@ -246,7 +248,7 @@ describe('campaigns', () => {
     it('pauses a sending campaign', async () => {
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'To Pause',
-        subject: 'Pause me',
+        templateId: 'basic', subject: 'Pause me',
       })
       await post(`/v1/campaigns/${campaign.id}/send`, {})
       const { status, data } = await post(`/v1/campaigns/${campaign.id}/pause`, {})
@@ -265,7 +267,7 @@ describe('campaigns', () => {
     it('resumes a paused campaign', async () => {
       const { data: campaign } = await post('/v1/campaigns', {
         name: 'To Resume',
-        subject: 'Resume me',
+        templateId: 'basic', subject: 'Resume me',
       })
       await post(`/v1/campaigns/${campaign.id}/send`, {})
       await post(`/v1/campaigns/${campaign.id}/pause`, {})
@@ -288,7 +290,7 @@ describe('audience filter', () => {
 
     const { data: campaign } = await post('/v1/campaigns', {
       name: 'Tag Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { data } = await post(`/v1/campaigns/${campaign.id}/send`, {})
@@ -307,7 +309,7 @@ describe('audience filter', () => {
 
     const { data: campaign } = await post('/v1/campaigns', {
       name: 'Unsub Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { status } = await post(`/v1/campaigns/${campaign.id}/send`, {})

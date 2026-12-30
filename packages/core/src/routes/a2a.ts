@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import express, { Router, type Request, type Response } from 'express'
+import { isStopping } from '../middleware/context.js'
 import { rateLimit } from '../middleware/rate-limit.js'
 import { authenticate, publicAgent, publicBase } from '../services/a2a/contacts.js'
 import { A2A_VERSION, A2aError, cardFor, errors } from '../services/a2a/protocol.js'
@@ -96,7 +97,7 @@ export function createA2aRoutes(db: DB, config: Config): Router {
     countCall(contact.id)
     const asked = String(req.get('a2a-version') ?? req.query['A2A-Version'] ?? '').trim()
     if (asked !== A2A_VERSION) throw errors.version(asked)
-    return { contact, closed: () => closed }
+    return { contact, closed: () => closed || isStopping() }
   }
 
   // The body is read as text, so that one that is not JSON gets the answer the protocol asks for

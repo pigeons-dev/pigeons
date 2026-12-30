@@ -8,7 +8,7 @@ import { sendScheduled } from '../services/scheduling.js'
 import { syncTask } from '../services/a2a/outgoing.js'
 import { checkReceived } from '../services/slack/messages.js'
 import { postNotice } from '../services/slack/notices.js'
-import { handleSendCampaign } from './handlers/send-campaign.js'
+import { handleSendCampaign, pauseCampaign } from './handlers/send-campaign.js'
 import { handleProcessSequenceStep } from './handlers/process-sequence-step.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import { StoppedError } from './stopped.js'
@@ -130,6 +130,8 @@ export function createWorker(db: DB, config: Config) {
       const attempts = job.attempts + 1
       if (attempts >= job.maxAttempts) {
         await mark(job, { status: 'dead', lastError: error, completedAt: new Date().toISOString() })
+        // Nobody works on it any more, so it must not go on saying that it is being sent
+        if (job.type === 'send_campaign') await pauseCampaign(db, job.organizationId, job.payload.campaignId as string, error)
       } else {
         const backoffMs = Math.min(60_000 * Math.pow(2, attempts - 1), 900_000)
         await mark(job, { status: 'pending', lastError: error, runAt: new Date(Date.now() + backoffMs).toISOString() })

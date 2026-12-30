@@ -10,6 +10,8 @@ import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { requireOwnDomain, resolveSender } from '../services/domain-policy.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import { audienceFilterSchema, matchAudienceFilter } from '../services/audience-filter.js'
+import { renderTemplate } from '../services/template-renderer.js'
+import { findTemplate } from '../services/templates.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -40,10 +42,19 @@ const updateCampaignSchema = z.object({
 export function createCampaignRoutes(db: DB, config: Config): Router {
   const router = Router()
 
+  /** Finds what would stop a campaign now, while somebody is there to read it, and not later in the background */
+  async function requireSendable(organizationId: string, campaign: typeof campaigns.$inferSelect): Promise<void> {
+    if (!campaign.templateId) throw new ValidationError('Give the campaign a templateId first. Without a template its emails would be empty')
+    const template = await findTemplate(db, organizationId, campaign.templateId)
+    await renderTemplate(template.body, campaign.templateData ?? {}, organizationId)
+    await resolveSender(db, config, organizationId, campaign.fromEmail)
+  }
+
   router.post('/', async (req, res, next) => {
     try {
       const body = createCampaignSchema.parse(req.body)
       if (body.fromEmail) await requireOwnDomain(db, config, organizationOf(req), body.fromEmail)
+      const template = body.templateId ? await findTemplate(db, organizationOf(req), body.templateId) : null
       const id = generateId('campaign')
 
       await db.insert(campaigns).values({
@@ -52,7 +63,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
         name: body.name,
         subject: body.subject ?? null,
         topicId: body.topicId ?? null,
-        templateId: body.templateId ?? null,
+        templateId: template?.id ?? null,
         templateData: body.templateData ?? null,
         fromName: body.fromName ?? null,
         fromEmail: body.fromEmail ?? null,
@@ -132,7 +143,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (body.name !== undefined) updates.name = body.name
       if (body.subject !== undefined) updates.subject = body.subject
       if (body.topicId !== undefined) updates.topicId = body.topicId
-      if (body.templateId !== undefined) updates.templateId = body.templateId
+      if (body.templateId !== undefined) updates.templateId = (await findTemplate(db, organizationOf(req), body.templateId)).id
       if (body.templateData !== undefined) updates.templateData = body.templateData
       if (body.fromName !== undefined) updates.fromName = body.fromName
       if (body.fromEmail !== undefined) updates.fromEmail = body.fromEmail
@@ -160,10 +171,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
         throw new ValidationError(`Cannot send campaign with status '${campaign.status}'`)
       }
-      if (!campaign.templateId && !campaign.subject) {
-        throw new ValidationError('Campaign must have a templateId or subject')
-      }
-      await resolveSender(db, config, organizationOf(req), campaign.fromEmail)
+      await requireSendable(organizationOf(req), campaign)
 
       const allContacts = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req)))
       const audience = campaign.audienceFilter
@@ -260,6 +268,7 @@ export function createCampaignRoutes(db: DB, config: Config): Router {
       if (campaign.status !== 'paused') {
         throw new ValidationError('Only paused campaigns can be resumed')
       }
+      await requireSendable(organizationOf(req), campaign)
 
       // Everyone the campaign is for, less those it already wrote to
       const written = await db

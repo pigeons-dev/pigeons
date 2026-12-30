@@ -19,6 +19,7 @@ import * as schema from '../db/schema.js'
 import { processInboundEmail } from '../services/inbound.js'
 import { createWebhook, fireWebhooks } from '../services/webhook-service.js'
 import { createWorker } from '../workers/queue.js'
+import { addTemplate } from './helpers/template.js'
 
 type Server = Awaited<ReturnType<typeof startServer>>
 let server: Server
@@ -33,6 +34,7 @@ async function organization(name: string, domain?: string) {
 
 beforeAll(async () => {
   server = await startServer(multiConfig)
+  await addTemplate(server.db)
 })
 afterAll(() => server.close())
 beforeEach(() => {
@@ -140,7 +142,7 @@ describe('domains', () => {
       ['/inboxes', { name: 'Spoof', emailAddress: 'ceo@victim.example' }],
       ['/emails', { from: 'ceo@victim.example', to: 'x@example.com', subject: 'S', text: 'T' }],
       ['/emails/batch', [{ from: 'ceo@sub.victim.example', to: 'x@example.com', subject: 'S', text: 'T' }]],
-      ['/campaigns', { name: 'C', subject: 'S', fromEmail: 'ceo@victim.example' }],
+      ['/campaigns', { name: 'C', templateId: 'basic', subject: 'S', fromEmail: 'ceo@victim.example' }],
       ['/emails', { from: 'x@unregistered.example', to: 'x@example.com', subject: 'S', text: 'T' }],
     ]
     for (const [path, body] of attempts) {
@@ -183,7 +185,8 @@ describe('domains', () => {
 
   it('must give a sequence a sender before it starts', async () => {
     const org = await organization('Dripper', 'dripper.example')
-    const { data } = await org.call('POST', '/sequences', { name: 'S', steps: [{ type: 'email', subject: 'Hi' }] })
+    await addTemplate(server.db, org.id)
+    const { data } = await org.call('POST', '/sequences', { name: 'S', steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }] })
     const refused = await org.call('POST', `/sequences/${data.id}/activate`)
     expect([refused.status, refused.data.error.code]).toEqual([422, 'sender_required'])
     await org.call('PATCH', '/organization', { fromEmail: 'drip@dripper.example' })

@@ -28,6 +28,7 @@ import { sendEmail } from '../services/email-sender.js'
 import { pruneRecords } from '../services/retention.js'
 import { ORGANIZATION_TABLES } from '../services/organization-service.js'
 import { generateId } from '../utils/id.js'
+import { addTemplate } from './helpers/template.js'
 
 // What someone who means harm would try. Each of these worked once, or was close to it.
 
@@ -60,6 +61,7 @@ async function receive(to: string, headers: string[], dmarc = 'PASS', more: { bo
 
 beforeAll(async () => {
   server = await startServer(config)
+  await addTemplate(server.db)
 })
 afterAll(() => server.close())
 beforeEach(() => {
@@ -491,7 +493,7 @@ describe('one organization with a lot to send', () => {
   it('or a long campaign, does not keep single emails waiting', async () => {
     await server.db.delete(schema.jobs)
     await admin('POST', '/contacts/batch', Array.from({ length: 40 }, (_, i) => ({ email: `campaign${i}@list.example`, tags: ['long'] })))
-    const { data: campaign } = await admin('POST', '/campaigns', { name: 'Long', subject: 'News', audienceFilter: { tags: { contains: 'long' } } })
+    const { data: campaign } = await admin('POST', '/campaigns', { name: 'Long', templateId: 'basic', subject: 'News', audienceFilter: { tags: { contains: 'long' } } })
     expect((await admin('POST', `/campaigns/${campaign.id}/send`)).status).toBe(200)
     // The campaign is held at its first person until the single email is out
     let goOn = () => {}

@@ -33,6 +33,7 @@ import { startSlack } from './helpers/slack.js'
 import { until } from './helpers/until.js'
 import { createWorker } from '../workers/queue.js'
 import { generateId } from '../utils/id.js'
+import { addTemplate } from './helpers/template.js'
 
 type Server = Awaited<ReturnType<typeof startServer>>
 let server: Server
@@ -47,6 +48,7 @@ beforeAll(async () => {
   slack = await startSlack()
   const config = { ...singleConfig, encryptionKey: randomBytes(32).toString('base64'), slackApiUrl: slack.url }
   server = await startServer(config)
+  await addTemplate(server.db)
   worker = createWorker(server.db, config)
   worker.start()
 })
@@ -95,11 +97,11 @@ describe('webhook events', () => {
     expect(await arrives('contact.created')).toEqual({ contact_id: contact.id, email: 'c@x.example' })
     await admin('PATCH', `/contacts/${contact.id}`, { firstName: 'C' })
     expect(await arrives('contact.updated')).toEqual({ contact_id: contact.id, changed: ['firstName'] })
-    const campaign = (await admin('POST', '/campaigns', { name: 'C', subject: 'S' })).data
+    const campaign = (await admin('POST', '/campaigns', { name: 'C', templateId: 'basic', subject: 'S' })).data
     await admin('POST', `/campaigns/${campaign.id}/send`)
     expect(await arrives('campaign.sent')).toEqual({ campaign_id: campaign.id, total: 1 })
     expect(await arrives('campaign.completed')).toMatchObject({ campaign_id: campaign.id, stats: { sent: 1 } })
-    const sequence = (await admin('POST', '/sequences', { name: 'S', steps: [{ type: 'email', subject: 'S' }] })).data
+    const sequence = (await admin('POST', '/sequences', { name: 'S', steps: [{ type: 'email', templateId: 'basic', subject: 'S' }] })).data
     await admin('POST', `/sequences/${sequence.id}/activate`)
     await admin('POST', `/sequences/${sequence.id}/enroll`, { contactId: contact.id })
     expect(await arrives('sequence.step.sent')).toMatchObject({ sequence_id: sequence.id, contact_id: contact.id })
@@ -189,7 +191,7 @@ describe('webhook events', () => {
     // a day that is full stops a campaign where it is
     await server.db.update(schema.organizations).set({ dailyRecipientLimit: 1000 })
     await admin('POST', '/contacts', { email: 'd@x.example' })
-    const second = (await admin('POST', '/campaigns', { name: 'D', subject: 'S' })).data
+    const second = (await admin('POST', '/campaigns', { name: 'D', templateId: 'basic', subject: 'S' })).data
     await admin('POST', `/campaigns/${second.id}/send`)
     expect(await arrives('campaign.paused')).toMatchObject({ campaign_id: second.id, reason: 'daily_limit' })
     await server.db.update(schema.organizations).set({ dailyRecipientLimit: null })

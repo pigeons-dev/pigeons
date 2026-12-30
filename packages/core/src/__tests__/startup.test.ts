@@ -137,6 +137,21 @@ describe('starting the server', () => {
     expect((await fetch(`${second.url}/v1/agents`, { headers: { 'x-api-key': key } })).status).toBe(200)
   }, 150_000)
 
+  it('answers those who wait when it is stopped, instead of keeping them and itself', async () => {
+    const key = `pgn_${letters(40)}`
+    const server = await start({ PIGEONS_API_KEY: key })
+    await listening(server)
+    const call = (path: string, body?: unknown) =>
+      fetch(`${server.url}/v1${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+    expect((await call('/agents', { handle: 'waiter', email: 'waiter@example.com' })).status).toBe(201)
+    const waiting = call('/agents/waiter/messages?new=true&wait=30').then(async (res) => [res.status, ((await res.json()) as { data: unknown }).data])
+    // Asked after the first one, so that the first one is being held by then
+    await call('/agents/waiter/messages?new=true')
+    expect(await server.stop()).toBe(0)
+    // Cut off, it would be an error here
+    expect(await waiting).toEqual([200, []])
+  }, 90_000)
+
   it('uses the key it is given without printing it, and retires it when another takes its place', async () => {
     const [old, next, platform] = [`pgn_${letters(40)}`, `pgn_${letters(40)}`, `pgn_plat_${letters(40)}`]
     const first = await start({ PIGEONS_API_KEY: old, PIGEONS_PLATFORM_KEY: platform })

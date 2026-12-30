@@ -9,6 +9,7 @@ import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
+import { addTemplate } from './helpers/template.js'
 import type { Server } from 'node:http'
 
 let server: Server
@@ -33,6 +34,7 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = rawDrizzle(client, { schema }) as DB
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
@@ -114,7 +116,7 @@ describe('campaign creation edge cases', () => {
     const { status, data } = await post('/v1/campaigns', {
       name: 'Full Campaign',
       subject: 'Test Subject',
-      templateId: 'tpl_fake',
+      templateId: 'basic',
       templateData: { greeting: 'Hello' },
       fromName: 'Sender',
       fromEmail: 'sender@example.com',
@@ -122,7 +124,7 @@ describe('campaign creation edge cases', () => {
       scheduledAt: '2030-01-01T00:00:00Z',
     })
     expect(status).toBe(201)
-    expect(data.templateId).toBe('tpl_fake')
+    expect(data.templateId).toMatch(/^tpl_/)
     expect(data.templateData).toEqual({ greeting: 'Hello' })
     expect(data.fromName).toBe('Sender')
     expect(data.fromEmail).toBe('sender@example.com')
@@ -194,7 +196,7 @@ describe('campaign update edge cases', () => {
 
   it('rejects update of cancelled campaign', async () => {
     const contactId = await seedContact()
-    const { data: c } = await post('/v1/campaigns', { name: 'Cancel Then Update', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Cancel Then Update', templateId: 'basic', subject: 'Hi' })
     const scheduledAt = new Date(Date.now() + 86400000).toISOString()
     await post(`/v1/campaigns/${c.id}/send`, { scheduledAt })
     await post(`/v1/campaigns/${c.id}/cancel`, {})
@@ -206,7 +208,7 @@ describe('campaign update edge cases', () => {
     const contactId = await seedContact({ tags: ['sent-update-test'] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'Sent Update',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: 'sent-update-test' } },
     })
     await post(`/v1/campaigns/${c.id}/send`, {})
@@ -219,21 +221,21 @@ describe('campaign update edge cases', () => {
 
 describe('campaign send edge cases', () => {
   it('rejects sending an already-sent campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Already Sent', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Already Sent', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'sent' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/send`, {})
     expect(status).toBe(400)
   })
 
   it('rejects sending a cancelled campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Already Cancelled', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Already Cancelled', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'cancelled' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/send`, {})
     expect(status).toBe(400)
   })
 
   it('rejects sending a paused campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Already Paused', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Already Paused', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'paused' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/send`, {})
     expect(status).toBe(400)
@@ -250,7 +252,7 @@ describe('campaign send edge cases', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'Bounced Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { status, data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -264,7 +266,7 @@ describe('campaign send edge cases', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'Complained Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { status } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -275,7 +277,7 @@ describe('campaign send edge cases', () => {
     // With no filter, all non-suppressed contacts are eligible
     const { data: c } = await post('/v1/campaigns', {
       name: 'No Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
     })
     const { status, data } = await post(`/v1/campaigns/${c.id}/send`, {})
     expect(status).toBe(200)
@@ -287,7 +289,7 @@ describe('campaign send edge cases', () => {
     await seedContact({ tags: [tag] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'Job Check',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     await post(`/v1/campaigns/${c.id}/send`, {})
@@ -310,7 +312,7 @@ describe('campaign send edge cases', () => {
     await seedContact({ tags: [tag] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'StartedAt Check',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -322,7 +324,7 @@ describe('campaign send edge cases', () => {
     await seedContact({ tags: [tag] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'Sched StartedAt',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const scheduledAt = new Date(Date.now() + 86400000).toISOString()
@@ -338,7 +340,7 @@ describe('campaign cancel edge cases', () => {
     await seedContact({ tags: [tag] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'Cancel Sending',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     await post(`/v1/campaigns/${c.id}/send`, {})
@@ -348,14 +350,14 @@ describe('campaign cancel edge cases', () => {
   })
 
   it('rejects cancelling an already-cancelled campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Double Cancel', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Double Cancel', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'cancelled' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/cancel`, {})
     expect(status).toBe(400)
   })
 
   it('rejects cancelling a sent campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Sent Cancel', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Sent Cancel', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'sent' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/cancel`, {})
     expect(status).toBe(400)
@@ -369,21 +371,21 @@ describe('campaign cancel edge cases', () => {
 
 describe('campaign pause edge cases', () => {
   it('rejects pausing a scheduled campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Pause Scheduled', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Pause Scheduled', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'scheduled' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/pause`, {})
     expect(status).toBe(400)
   })
 
   it('rejects pausing a cancelled campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Pause Cancelled', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Pause Cancelled', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'cancelled' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/pause`, {})
     expect(status).toBe(400)
   })
 
   it('rejects pausing a sent campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Pause Sent', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Pause Sent', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'sent' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/pause`, {})
     expect(status).toBe(400)
@@ -403,7 +405,7 @@ describe('campaign resume edge cases', () => {
   })
 
   it('rejects resuming a sending campaign', async () => {
-    const { data: c } = await post('/v1/campaigns', { name: 'Resume Sending', subject: 'Hi' })
+    const { data: c } = await post('/v1/campaigns', { name: 'Resume Sending', templateId: 'basic', subject: 'Hi' })
     await db.update(schema.campaigns).set({ status: 'sending' }).where(eq(schema.campaigns.id, c.id))
     const { status } = await post(`/v1/campaigns/${c.id}/resume`, {})
     expect(status).toBe(400)
@@ -421,7 +423,7 @@ describe('campaign resume edge cases', () => {
     await seedContact({ tags: [tag] })
     const { data: c } = await post('/v1/campaigns', {
       name: 'Resume Job Check',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     await post(`/v1/campaigns/${c.id}/send`, {})
@@ -487,7 +489,7 @@ describe('audience filter integration with campaigns', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'ContainsAny Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { containsAny: [tag1, tag2] } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -502,7 +504,7 @@ describe('audience filter integration with campaigns', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'ContainsAll Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { containsAll: [tagA, tagB] } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -516,7 +518,7 @@ describe('audience filter integration with campaigns', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'Property Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { properties: { plan: marker } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -532,7 +534,7 @@ describe('audience filter integration with campaigns', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'Combo Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag }, properties: { plan } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})
@@ -549,7 +551,7 @@ describe('audience filter integration with campaigns', () => {
 
     const { data: c } = await post('/v1/campaigns', {
       name: 'Mixed Filter',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       audienceFilter: { tags: { contains: tag } },
     })
     const { data } = await post(`/v1/campaigns/${c.id}/send`, {})

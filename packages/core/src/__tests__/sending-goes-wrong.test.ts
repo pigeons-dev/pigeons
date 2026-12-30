@@ -11,6 +11,7 @@ import * as schema from '../db/schema.js'
 import { handleSendCampaign } from '../workers/handlers/send-campaign.js'
 import { handleProcessSequenceStep } from '../workers/handlers/process-sequence-step.js'
 import { handleSendEmail } from '../workers/handlers/send-email.js'
+import { addTemplate } from './helpers/template.js'
 
 // What a caller hears and what is written down when mail cannot go out, or not all of it.
 
@@ -27,6 +28,7 @@ const row = async (id: string) => (await server.db.select().from(schema.emails).
 
 beforeAll(async () => {
   server = await startServer(config)
+  await addTemplate(server.db)
   await admin('POST', '/agents', { handle: 'atlas', email: 'atlas@example.com', policy: { outbound: 'allow' } })
 })
 afterAll(() => server.close())
@@ -158,11 +160,11 @@ describe('a sequence', () => {
   const jobsFor = async (enrollmentId: string) => (await server.db.select().from(schema.jobs)).filter((job) => (job.payload as any).enrollmentId === enrollmentId)
 
   it.each(['1 day', '2w', '1.5h', 'soon', '-1d', '', '1D'])('refuses the delay "%s", which would otherwise be no delay at all', async (delayDuration) => {
-    expect((await sequence([{ type: 'delay', delayDuration }, { type: 'email', subject: 'S' }])).status).toBe(400)
+    expect((await sequence([{ type: 'delay', delayDuration }, { type: 'email', templateId: 'basic', subject: 'S' }])).status).toBe(400)
   })
 
   it.each([['30s', 30], ['5m', 300], ['2h', 7200], ['1d', 86_400]])('waits %s before the step after it', async (delayDuration, seconds) => {
-    const { enrollment, run } = await sequence([{ type: 'delay', delayDuration }, { type: 'email', subject: 'S' }])
+    const { enrollment, run } = await sequence([{ type: 'delay', delayDuration }, { type: 'email', templateId: 'basic', subject: 'S' }])
     const known = (await jobsFor(enrollment!.id)).map((job) => job.id)
     await run!()
     const [next] = (await jobsFor(enrollment!.id)).filter((job) => !known.includes(job.id))
@@ -170,7 +172,7 @@ describe('a sequence', () => {
   })
 
   it('tries a step again in an hour when sending is paused, and does not lose the person', async () => {
-    const { enrollment, run } = await sequence([{ type: 'email', subject: 'S' }])
+    const { enrollment, run } = await sequence([{ type: 'email', templateId: 'basic', subject: 'S' }])
     const known = (await jobsFor(enrollment!.id)).map((job) => job.id)
     await admin('POST', '/organization/sending/pause', {})
     await run!()

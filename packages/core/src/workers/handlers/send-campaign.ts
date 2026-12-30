@@ -1,5 +1,5 @@
 import { eq, inArray, notInArray, sql } from 'drizzle-orm'
-import { campaigns, contacts, emails, templates } from '../../db/schema.js'
+import { campaigns, contacts, emails } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
 import { admit, isSendingStop } from '../../services/sending.js'
@@ -12,10 +12,21 @@ import { fireWebhooks } from '../../services/webhook-service.js'
 import { StoppedError } from '../stopped.js'
 import type { DB } from '../../db/index.js'
 import { renderForContact, renderTemplate } from '../../services/template-renderer.js'
+import { findTemplate } from '../../services/templates.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
 const BATCH_SIZE = 10
+
+/** Stops a campaign that cannot go on. Resuming it says what is wrong, or continues with whoever has not got it yet. */
+export async function pauseCampaign(db: DB, organizationId: string, campaignId: string, reason: string): Promise<void> {
+  const stopped = await db
+    .update(campaigns)
+    .set({ status: 'paused' })
+    .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId), inArray(campaigns.status, ['sending', 'scheduled'])))
+    .returning({ stats: campaigns.stats })
+  if (stopped.length > 0) await fireWebhooks(db, organizationId, 'campaign.paused', { campaign_id: campaignId, reason, stats: stopped[0].stats })
+}
 
 export async function handleSendCampaign(
   db: DB,
@@ -37,16 +48,20 @@ export async function handleSendCampaign(
     await fireWebhooks(db, organizationId, 'campaign.sent', { campaign_id: campaignId, total: contactIds.length })
   }
 
-  let template: { subject: string; body: string } | null = null
-  if (campaign.templateId) {
-    const [tpl] = await db.select().from(templates).where(inOrganization(templates, organizationId, eq(templates.id, campaign.templateId))).limit(1)
-    if (!tpl) throw new Error(`Template ${campaign.templateId} not found`)
-    template = tpl
-  }
-
   // Render once before sending anything, so a broken template stops the campaign instead of failing per contact
   const data = (campaign.templateData as Record<string, unknown> | null) ?? {}
-  if (template) await renderTemplate(template.body, data, organizationId)
+  let template: { subject: string; body: string } | null = null
+  try {
+    if (campaign.templateId) {
+      template = await findTemplate(db, organizationId, campaign.templateId)
+      await renderTemplate(template.body, data, organizationId)
+    }
+  } catch (err) {
+    if (!(err instanceof AppError) || err.statusCode === 429) throw err
+    // Changed or deleted since it was checked. Trying again would not help, and a campaign that says it is sending has to be
+    await pauseCampaign(db, organizationId, campaignId, err.message)
+    return
+  }
 
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
   const fromEmail = await resolveSender(db, config, organizationId, campaign.fromEmail)

@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { handleProcessSequenceStep } from '../workers/handlers/process-sequence-step.js'
+import { addTemplate } from './helpers/template.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -24,6 +25,7 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = drizzle(client, { schema })
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 })
 
 vi.mock('../services/email-sender.js', async (original) => ({
@@ -45,6 +47,7 @@ async function createStep(sequenceId: string, position: number, overrides: Parti
     sequenceId,
     position,
     type: 'email',
+    ...(overrides.type && overrides.type !== 'email' ? {} : { templateId: 'basic' }),
     subject: `Step ${position}`,
     ...overrides,
   })

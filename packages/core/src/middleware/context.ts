@@ -42,6 +42,13 @@ const MAX_WAITING = 20
 const MAX_WAITING_ORGANIZATION = 100
 const waiting = new Map<string, number>()
 
+let stopping = false
+/** Answers every waiting request with what there is, which is nothing yet. For a server that is about to stop: whoever waits asks again. */
+export function endWaits(): void {
+  stopping = true
+}
+export const isStopping = (): boolean => stopping
+
 /**
  * How long a request may wait for news, from its `wait` parameter, and whether the caller hung up. A key with too many
  * waiting requests gets its next answers at once.
@@ -54,7 +61,7 @@ export function waitFor(req: Request, res: Response): { waitSeconds: number; clo
   // A request that waits asks the database twice a second. More keys must not mean more of that without end
   const counted = [id, `all:${organizationId}`]
   const [open, openForAll] = counted.map((key) => waiting.get(key) ?? 0)
-  if (asked <= 0 || open >= MAX_WAITING || openForAll >= MAX_WAITING_ORGANIZATION) return { waitSeconds: 0, closed: () => closed }
+  if (stopping || asked <= 0 || open >= MAX_WAITING || openForAll >= MAX_WAITING_ORGANIZATION) return { waitSeconds: 0, closed: () => closed }
 
   for (const key of counted) waiting.set(key, (waiting.get(key) ?? 0) + 1)
   res.on('close', () => {
@@ -64,5 +71,5 @@ export function waitFor(req: Request, res: Response): { waitSeconds: number; clo
       else waiting.delete(key)
     }
   })
-  return { waitSeconds: asked, closed: () => closed }
+  return { waitSeconds: asked, closed: () => closed || stopping }
 }

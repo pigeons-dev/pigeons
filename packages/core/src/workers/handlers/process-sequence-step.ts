@@ -5,7 +5,6 @@ import {
   sequences,
   contacts,
   emails,
-  templates,
   jobs,
 } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
@@ -17,6 +16,9 @@ import { generateId } from '../../utils/id.js'
 import { fireWebhooks } from '../../services/webhook-service.js'
 import type { DB } from '../../db/index.js'
 import { renderForContact } from '../../services/template-renderer.js'
+import { findTemplate } from '../../services/templates.js'
+import { AppError, ValidationError } from '../../utils/errors.js'
+import { logError } from '../../utils/log.js'
 import { unsubscribeHeaders, unsubscribeUrl } from '../../services/unsubscribe.js'
 import type { Config } from '../../config.js'
 
@@ -115,15 +117,22 @@ export async function handleProcessSequenceStep(
   if (step.type === 'email' && !before) {
     const data = (step.templateData as Record<string, unknown> | null) ?? {}
 
-    let template: { subject: string; body: string } | undefined
-    if (step.templateId) {
-      ;[template] = await db.select().from(templates).where(inOrganization(templates, organizationId, eq(templates.id, step.templateId))).limit(1)
+    let template: { subject: string; body: string }
+    try {
+      if (!step.templateId) throw new ValidationError('This step has no template, so its email would be empty')
+      template = await findTemplate(db, organizationId, step.templateId)
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err
+      // Deleted since the sequence was started. Everyone keeps their place, and starting it again says what is wrong
+      await db.update(sequences).set({ status: 'paused' }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
+      logError(`Sequence ${sequence.id} was paused`, err)
+      return
     }
 
     // The contact's own unsubscribe link and fields (firstName and so on) are available in the template
     const unsubscribeLink = await unsubscribeUrl(db, config, contact, step.topicId)
     const { subject, html } = await renderForContact(
-      { subject: step.subject ?? template?.subject ?? '', body: template?.body ?? null },
+      { subject: step.subject ?? template.subject, body: template.body },
       data,
       contact,
       unsubscribeLink,

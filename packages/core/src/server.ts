@@ -5,6 +5,7 @@ import { createApp } from './app.js'
 import { loadConfig } from './config.js'
 import { createDatabase } from './db/index.js'
 import { migrate } from './db/migrate.js'
+import { endWaits } from './middleware/context.js'
 import { pruneAudit } from './services/audit.js'
 import { pruneMessages, pruneRecords } from './services/retention.js'
 import { logError } from './utils/log.js'
@@ -89,11 +90,12 @@ async function main() {
     closing = true
     console.log('Shutting down...')
     void slack.stop()
+    endWaits()
     const answered = new Promise<void>((resolve) => server.close(() => resolve()))
     // What is on its way to SES or to someone's server is waited for, but not for ever
     const patience = new Promise<void>((resolve) => setTimeout(resolve, 8000))
     void Promise.all([answered, Promise.race([worker.stop(), patience])]).then(() => process.exit(0))
-    // Agents that wait for a task or a decision hold their request open, and ask again when it is cut
+    // What is left after that is cut, such as a caller that does not read its answer
     setTimeout(() => server.closeAllConnections(), 5000).unref()
   }
   process.on('SIGINT', shutdown)

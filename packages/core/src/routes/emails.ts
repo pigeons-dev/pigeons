@@ -9,6 +9,7 @@ import { generateId } from '../utils/id.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { addresses, attachmentInputs, oneOrMoreAddresses, subjectLine } from '../utils/validation.js'
 import { renderTemplate, interpolateSubject } from '../services/template-renderer.js'
+import { findTemplate } from '../services/templates.js'
 import { resolveSender } from '../services/domain-policy.js'
 import { admit } from '../services/sending.js'
 import { shouldTrackOpens } from '../services/open-tracking.js'
@@ -54,14 +55,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
       let templateData = body.data ?? null
 
       if (body.templateId) {
-        const isId = body.templateId.startsWith('tpl_')
-        const [template] = await db
-          .select()
-          .from(templates)
-          .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, body.templateId) : eq(templates.slug, body.templateId)))
-          .limit(1)
-
-        if (!template) throw new NotFoundError('Template', body.templateId)
+        const template = await findTemplate(db, organizationOf(req), body.templateId)
 
         const data = body.data ?? {}
         const rendered = await renderTemplate(template.body, data, organizationOf(req))
@@ -156,14 +150,7 @@ export function createEmailRoutes(db: DB, config: Config): Router {
         let templateData = item.data ?? null
 
         if (item.templateId) {
-          const isId = item.templateId.startsWith('tpl_')
-          const [template] = await db
-            .select()
-            .from(templates)
-            .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, item.templateId) : eq(templates.slug, item.templateId)))
-            .limit(1)
-
-          if (!template) throw new NotFoundError('Template', item.templateId)
+          const template = await findTemplate(db, organizationOf(req), item.templateId)
 
           const data = item.data ?? {}
           const rendered = await renderTemplate(template.body, data, organizationOf(req))

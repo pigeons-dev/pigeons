@@ -216,13 +216,13 @@ describe('handleSendCampaign', () => {
     expect(sent[0].subject).toBe('Template Subject')
   })
 
-  it('throws when template does not exist', async () => {
+  it('is paused when its template is gone, instead of saying for ever that it is being sent', async () => {
     const contactId = await createContact()
     const campaignId = await createCampaign({ templateId: 'tpl_nonexistent' })
-
-    await expect(
-      handleSendCampaign(db, config, { campaignId, contactIds: [contactId] }),
-    ).rejects.toThrow('Template')
+    await handleSendCampaign(db, config, { campaignId, contactIds: [contactId] })
+    const [campaign] = await db.select().from(schema.campaigns).where(eq(schema.campaigns.id, campaignId))
+    expect(campaign.status).toBe('paused')
+    expect((await db.select().from(schema.emails)).filter((e) => (e.tags as string[])?.includes(campaignId))).toEqual([])
   })
 
   it('uses campaign fromEmail over config default', async () => {
