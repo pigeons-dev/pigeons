@@ -79,10 +79,10 @@ export function createSlackEventRoutes(db: DB, config: Config): Router {
     try {
       const done = typeof state === 'string' && typeof code === 'string' ? await finishInstall(db, config, state, code) : null
       if (done) res.type('html').send(page('Connected to Slack', 'The agent can now be used in Slack. You can close this page.'))
-      else res.status(400).type('html').send(page('Not connected', 'This link was used already, is too old, or the installation was canceled. Get a new one with: pigeons slack status'))
+      else res.status(400).type('html').send(page('This link cannot be used', 'It was used already, it is too old, or the installation was canceled. See whether the agent is connected with <code>pigeons slack status</code>, and get a new link with <code>pigeons slack install</code>, followed by the name of the agent.'))
     } catch (err) {
       if (!(err instanceof AppError) && !slackError(err)) logError('A Slack installation failed', err)
-      res.status(502).type('html').send(page('Not connected', 'Slack did not confirm the installation. Get a new link with: pigeons slack status'))
+      res.status(502).type('html').send(page('Not connected', 'Slack did not confirm the installation. Get a new link with <code>pigeons slack install</code>, followed by the name of the agent.'))
     }
   })
 
