@@ -4,6 +4,7 @@ import type { InferSelectModel } from 'drizzle-orm'
 import { agents, contactRules, jobs, slackMessages, type HeldMessage } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
 import { audit } from '../audit.js'
+import { noteClaim, type Claim } from '../claims.js'
 import { DEFAULT_LIMITS } from '../policy.js'
 import { fireWebhooks } from '../webhook-service.js'
 import type { Hold } from '../inbox-sender.js'
@@ -236,13 +237,15 @@ export async function listSlackMessages(
 }
 
 /** Takes a new message, so that only one copy of the agent answers it. */
-export async function takeSlackMessage(db: DB, organizationId: string, agentId: string, id: string) {
-  await find(db, organizationId, agentId, id)
-  const [taken] = await db
+export async function takeSlackMessage(db: DB, organizationId: string, agentId: string, id: string, claim?: Claim) {
+  const message = await find(db, organizationId, agentId, id)
+  if (claim?.held) return present(message)
+  const take = db
     .update(slackMessages)
     .set({ status: 'taken' })
     .where(inOrganization(slackMessages, organizationId, eq(slackMessages.id, id), eq(slackMessages.status, 'new')))
     .returning()
+  const [[taken]] = await db.batch(claim ? [take, noteClaim(db, organizationId, claim)] : [take])
   if (!taken) throw new ConflictError('This message was already taken', 'message_taken')
   return present(taken)
 }

@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express'
 import type { InferSelectModel } from 'drizzle-orm'
 import type { apiKeys } from '../db/schema.js'
+import type { Claim } from '../services/claims.js'
 import { ForbiddenError } from '../utils/errors.js'
 
 export type ApiKeyRow = InferSelectModel<typeof apiKeys>
@@ -20,6 +21,11 @@ export function organizationOf(req: Request): string {
 /** Who made a request, as the audit log names them. */
 export function actorOf(req: Request): string {
   return `key:${apiKeyOf(req).id}`
+}
+
+/** The request itself, when it carries an Idempotency-Key, for work that has to know its own request again */
+export function claimOf(req: Request): Claim | undefined {
+  return (req as any).claim as Claim | undefined
 }
 
 /** The agent behind an agent key, or null for an admin key. */

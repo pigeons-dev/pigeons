@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { actorOf, callingAgent, organizationOf, waitFor } from '../middleware/context.js'
+import { actorOf, callingAgent, claimOf, organizationOf, waitFor } from '../middleware/context.js'
 import { getAgent } from '../services/agent-service.js'
 import { WORKER_STATES, addTaskMessage, cancelTask, createTask, getTask, listDirectory, listTasks } from '../services/tasks.js'
 import { TASK_STATES } from '../db/schema.js'
@@ -68,7 +68,7 @@ export function addTaskRoutes(router: Router, db: DB, agentOf: (req: Request) =>
   router.post('/:agent/tasks/:taskId/messages', async (req, res, next) => {
     try {
       const id = await agentId(req)
-      res.status(201).json(await addTaskMessage(db, organizationOf(req), id, req.params.taskId, messageSchema.parse(req.body), by(req)))
+      res.status(201).json(await addTaskMessage(db, organizationOf(req), id, req.params.taskId, messageSchema.parse(req.body), by(req), claimOf(req)))
     } catch (err) {
       next(err)
     }

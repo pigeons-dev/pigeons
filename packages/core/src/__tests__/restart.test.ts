@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
 
 vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
 vi.mock('../utils/url-validation.js', () => ({ validateWebhookUrl: vi.fn(), fetchWebhook: vi.fn(async () => new Response('ok')) }))
@@ -145,6 +145,64 @@ describe('a message whose sender got no answer', () => {
     await until(async () => expect((await send('busy', 'k-2')).status).toBe(201))
     expect((await send('busy', 'k-2')).status).toBe(201)
     expect(ses.sent).toHaveLength(1)
+  })
+})
+
+describe('work that was taken, and the server is killed before it says so', () => {
+  // What a kill in that moment leaves behind: the work is stored, and the answer to the request is not
+  beforeEach(() => server.db.run(sql`create trigger killed before update on idempotency_keys begin select raise(abort, 'killed'); end`))
+  afterEach(() => server.db.run(sql`drop trigger if exists killed`))
+
+  const post = (key: string, path: string, body: unknown) =>
+    fetch(`${server.url}/v1${path}`, { method: 'POST', headers: { 'x-api-key': server.defaultKey, 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) })
+      .then(async (res) => ({ status: res.status, data: (await res.json()) as any }))
+
+  /** The one who took it asks again and is told so, before and after the answer could be stored. Nobody else has it */
+  async function takenOnce(path: string, body: unknown, status: number) {
+    const mine = `mine-${++count}`
+    const first = await post(mine, path, body)
+    expect(first.status).toBe(status)
+    expect((await server.db.select().from(schema.idempotencyKeys)).filter((row) => row.key.endsWith(mine)).map((row) => row.statusCode)).toEqual([1])
+    expect(await post(mine, path, body)).toEqual(first)
+    const other = await post(`other-${count}`, path, body)
+    expect([other.status, other.data.error.code]).toEqual([409, expect.stringMatching(/_taken$/)])
+    await server.db.run(sql`drop trigger killed`)
+    expect(await post(mine, path, body)).toEqual(first)
+    expect((await server.db.select().from(schema.idempotencyKeys)).filter((row) => row.key.endsWith(mine)).map((row) => row.statusCode)).toEqual([status])
+    expect(await post(mine, path, body)).toEqual(first)
+    expect((await post(mine, path, { ...(body as object), text: 'something else' })).status).toBe(422)
+    // Being refused is not having it
+    expect((await post(`other-${count}`, path, body)).status).toBe(409)
+  }
+
+  it('a message of a mailbox', async () => {
+    await admin('POST', '/agents', { handle: 'taker', email: 'taker@people.example' })
+    const [box] = await server.db.select().from(schema.inboxes).where(eq(schema.inboxes.emailAddress, 'taker@people.example'))
+    await server.db.insert(schema.inboxMessages).values({ id: 'inm_take', organizationId: 'org_default', inboxId: box.id, direction: 'inbound', from: 'ana@people.example', to: ['taker@people.example'], subject: 'S', text: 'T' })
+    await takenOnce('/agents/taker/messages/inm_take/take', {}, 200)
+  })
+
+  it('a message from Slack', async () => {
+    const { data: bot } = await admin('POST', '/agents', { handle: 'slacker' })
+    await server.db.insert(schema.slackMessages).values({ id: 'slm_take', organizationId: 'org_default', agentId: bot.id, direction: 'inbound', channel: 'D1', channelType: 'direct', ts: '1.1', text: 'T', status: 'new' })
+    await takenOnce('/agents/slacker/slack/messages/slm_take/take', {}, 200)
+  })
+
+  it('a task, and its result is never lost', async () => {
+    await admin('POST', '/agents', { handle: 'giver' })
+    await admin('POST', '/agents', { handle: 'worker' })
+    const { data: task } = await admin('POST', '/agents/giver/tasks', { to: 'worker', text: 'Do it' })
+    const path = `/agents/worker/tasks/${task.id}/messages`
+    await takenOnce(path, { state: 'working' }, 201)
+
+    // Killed between the state and the result: neither is stored, and the worker can say it again
+    await server.db.run(sql`create trigger cut before insert on task_messages begin select raise(abort, 'killed'); end`)
+    expect((await post('done-1', path, { state: 'completed', text: 'The result' })).status).toBe(500)
+    await server.db.run(sql`drop trigger cut`)
+    expect((await admin('GET', `/agents/giver/tasks/${task.id}`)).data.state).toBe('working')
+    expect((await post('done-1', path, { state: 'completed', text: 'The result' })).data.state).toBe('completed')
+    const { data } = await admin('GET', `/agents/giver/tasks/${task.id}`)
+    expect(data.messages.map(({ state, text }: any) => [state, text])).toEqual([['submitted', 'Do it'], ['working', null], ['completed', 'The result']])
   })
 })
 

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import type { Request, Response, NextFunction } from 'express'
-import { eq, lt } from 'drizzle-orm'
+import { eq, inArray, lt } from 'drizzle-orm'
 import { idempotencyKeys } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { isPlatformRequest, apiKeyOf } from './context.js'
+import { DONE, type Claim } from '../services/claims.js'
 import { decryptSecret, encryptSecret, encryptionEnabled, isEncrypted } from '../utils/secret-box.js'
 import { AppError, ValidationError } from '../utils/errors.js'
 import type { DB } from '../db/index.js'
@@ -102,11 +103,15 @@ export function createIdempotencyMiddleware(db: DB) {
           ),
         )
       }
-      res.status(existing.statusCode).json(unseal(existing.response, scopedKey))
-      return
+      if (existing.statusCode !== DONE) {
+        res.status(existing.statusCode).json(unseal(existing.response, scopedKey))
+        return
+      }
     }
 
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    // It did its work and the server stopped before the answer was stored: it goes on, and is answered as the first time
+    ;(req as any).claim = { key: scopedKey, requestHash, expiresAt, held: existing?.statusCode === DONE } satisfies Claim
     const sends = SENDS.test(req.path)
     if (sends) await db.insert(idempotencyKeys).values({ organizationId, key: scopedKey, requestHash, response: {}, statusCode: BEGUN, expiresAt }).onConflictDoNothing()
 
@@ -117,7 +122,7 @@ export function createIdempotencyMiddleware(db: DB) {
         stored = db
           .insert(idempotencyKeys)
           .values({ organizationId, key: scopedKey, requestHash, expiresAt, ...answer })
-          .onConflictDoUpdate({ target: idempotencyKeys.key, set: answer, setWhere: eq(idempotencyKeys.statusCode, BEGUN) })
+          .onConflictDoUpdate({ target: idempotencyKeys.key, set: answer, setWhere: inArray(idempotencyKeys.statusCode, [BEGUN, DONE]) })
           .run()
           .catch(() => {})
       } else if (sends) {

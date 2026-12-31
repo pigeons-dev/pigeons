@@ -3,6 +3,7 @@ import type { InferSelectModel } from 'drizzle-orm'
 import { agents, jobs, outsideAgents, taskMessages, tasks, type TaskState } from '../db/schema.js'
 import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
+import { noteClaim, type Claim } from './claims.js'
 import { outboundFinding } from './outbound-checks.js'
 import { DEFAULT_LIMITS, agentsMayTalk } from './policy.js'
 import { planNotice } from './slack/notices.js'
@@ -304,22 +305,25 @@ const oursIn = (task: Task) => (isOutside(task.toAgentId) ? task.fromAgentId : i
  * Moves a task on, but only from the state it was read in. When two copies of an agent take the same task, one of
  * them finds it changed.
  */
-async function move(db: DB, task: Task, state: TaskState): Promise<void> {
-  const moved = await db
+const moving = (db: DB, task: Task, state: TaskState) =>
+  db
     .update(tasks)
     .set({ state })
     .where(inOrganization(tasks, task.organizationId, eq(tasks.id, task.id), eq(tasks.state, task.state)))
     .returning({ id: tasks.id })
+
+function requireMoved(moved: unknown[]): void {
   if (moved.length === 0) throw new ConflictError('This task changed at the same moment. Read it again', 'task_changed')
 }
 
 type TaskReply = Content & { state?: WorkerState }
 
-export const addTaskMessage = (db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, by: TaskActor) =>
-  oneAtATime(`task:${taskId}`, () => reply(db, organizationId, agentId, taskId, input, by))
+export const addTaskMessage = (db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, by: TaskActor, claim?: Claim) =>
+  oneAtATime(`task:${taskId}`, () => reply(db, organizationId, agentId, taskId, input, by, claim))
 
-async function reply(db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, { actor, asAgent }: TaskActor) {
+async function reply(db: DB, organizationId: string, agentId: string, taskId: string, input: TaskReply, { actor, asAgent }: TaskActor, claim?: Claim) {
   const task = await findTask(db, organizationId, agentId, taskId)
+  if (claim?.held) return present(db, organizationId, task)
   const isWorker = task.toAgentId === agentId
   const hasContent = Boolean(input.text || input.data)
   if (input.state && !isWorker) throw new ForbiddenError('Only the agent doing the task can set its state', 'not_the_receiver')
@@ -357,14 +361,29 @@ async function reply(db: DB, organizationId: string, agentId: string, taskId: st
     }
   }
 
-  await move(db, task, state)
   const messageRow = generateId('taskMessage')
+  // The message and the state are stored together: a task that is completed always has the result that came with it
+  const message = db.insert(taskMessages).select(
+    db
+      .select({
+        id: sql<string>`${messageRow}`.as('id'),
+        organizationId: tasks.organizationId,
+        taskId: sql<string>`${task.id}`.as('task_id'),
+        agentId: sql<string>`${agentId}`.as('agent_id'),
+        messageId: sql<string | null>`${input.messageId ?? null}`.as('message_id'),
+        text: sql<string | null>`${input.text ?? null}`.as('text'),
+        data: sql<Record<string, unknown> | null>`${input.data ? JSON.stringify(input.data) : null}`.as('data'),
+        state: sql<TaskState | null>`${input.state ?? (state !== task.state ? state : null)}`.as('state'),
+        delivery: sql<'pending' | null>`${!isWorker && isOutside(task.toAgentId) ? 'pending' : null}`.as('delivery'),
+        createdAt: sql<string>`${new Date().toISOString()}`.as('created_at'),
+      })
+      .from(tasks)
+      .where(inOrganization(tasks, organizationId, eq(tasks.id, task.id), eq(tasks.state, task.state))),
+  )
   try {
-    await db.insert(taskMessages).values({
-      id: messageRow, organizationId, taskId: task.id, agentId, messageId: input.messageId ?? null,
-      text: input.text ?? null, data: input.data ?? null, state: input.state ?? (state !== task.state ? state : null),
-      delivery: !isWorker && isOutside(task.toAgentId) ? 'pending' : null,
-    })
+    const move = moving(db, task, state)
+    const [, moved] = await db.batch(claim ? [message, move, noteClaim(db, organizationId, claim)] : [message, move])
+    requireMoved(moved)
   } catch (err) {
     if (!isUniqueViolation(err, 'task_messages')) throw err
     return present(db, organizationId, await findTask(db, organizationId, agentId, taskId))
@@ -386,7 +405,7 @@ export async function cancelTask(db: DB, organizationId: string, agentId: string
   }
   if (task.state === 'canceled') return present(db, organizationId, task)
   if (FINISHED.includes(task.state)) throw new ConflictError(`This task is ${task.state}`, 'task_closed')
-  await move(db, task, 'canceled')
+  requireMoved(await moving(db, task, 'canceled'))
   await audit(db, organizationId, { actor, action: 'task.canceled', agentId: oursIn(task) ?? agentId, target: task.id })
   await tell(db, task, task.toAgentId, 'task.canceled', 'canceled')
   return present(db, organizationId, { ...task, state: 'canceled' })

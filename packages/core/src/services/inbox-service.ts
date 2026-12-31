@@ -3,6 +3,7 @@ import { eq, desc, getTableColumns, gt, lt, inArray, isNull, sql } from 'drizzle
 import { agents, inboxes, inboxMessages, threads } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
 import { handleForAddress } from './agent-service.js'
+import { noteClaim, type Claim } from './claims.js'
 import { requireOwnDomain } from './domain-policy.js'
 import { syncInboxWebhook } from './webhook-service.js'
 import { isUniqueViolation } from '../utils/db-errors.js'
@@ -328,14 +329,16 @@ export async function getMessage(db: DB, organizationId: string, inboxId: string
  * Takes a received message, so that of several copies of an agent only one deals with it. A message that was
  * answered is taken as well. Mail that is kept from the agent cannot be taken by it.
  */
-export async function takeMessage(db: DB, organizationId: string, inboxId: string, messageId: string, opts: { includeBlocked?: boolean } = {}) {
+export async function takeMessage(db: DB, organizationId: string, inboxId: string, messageId: string, opts: { includeBlocked?: boolean; claim?: Claim } = {}) {
   const message = await getMessage(db, organizationId, inboxId, messageId, opts)
+  if (opts.claim?.held) return message
   if (message.direction !== 'inbound') throw new ValidationError('Only a received message can be taken')
-  const [taken] = await db
+  const take = db
     .update(inboxMessages)
     .set({ takenAt: new Date().toISOString(), updatedAt: sql`${inboxMessages.updatedAt}` })
     .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, messageId), isNull(inboxMessages.takenAt)))
     .returning()
+  const [[taken]] = await db.batch(opts.claim ? [take, noteClaim(db, organizationId, opts.claim)] : [take])
   if (!taken) throw new ConflictError('This message was already taken', 'message_taken')
   return presentMessage(taken)
 }

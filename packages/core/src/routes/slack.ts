@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Request, Router } from 'express'
-import { actorOf, callingAgent, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
+import { actorOf, callingAgent, claimOf, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
 import { getAgent } from '../services/agent-service.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
 import { connectSlack, disconnectSlack, newInstallLink, presentApp, getApp, setNotify, setTokens } from '../services/slack/apps.js'
@@ -128,7 +128,7 @@ export function addSlackRoutes(router: Router, db: DB, config: Config, agentOf: 
   }))
 
   router.post('/:agent/slack/messages/:slackMessageId/take', route(async (req) =>
-    takeSlackMessage(db, organizationOf(req), (await find(req)).id, req.params.slackMessageId as string),
+    takeSlackMessage(db, organizationOf(req), (await find(req)).id, req.params.slackMessageId as string, claimOf(req)),
   ))
 
   router.post('/:agent/slack/messages/:slackMessageId/working', route(async (req) => {

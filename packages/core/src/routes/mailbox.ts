@@ -4,7 +4,7 @@ import type { Request, Response, Router } from 'express'
 import { eq } from 'drizzle-orm'
 import { inboxes } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
-import { actorOf, callingAgent, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
+import { actorOf, callingAgent, claimOf, organizationOf, requireAdmin, waitFor } from '../middleware/context.js'
 import { deleteMessage, deleteThread } from '../services/retention.js'
 import { dropMessage, releaseMessage } from '../services/screening.js'
 import { MAX_WAIT_HOURS, holdMessage } from '../services/approvals.js'
@@ -123,7 +123,7 @@ export function addMailboxRoutes(
   // Of several copies of an agent that wait for mail, the one that takes a message deals with it
   router.post(`${base}/messages/:messageId/take`, async (req, res, next) => {
     try {
-      res.json(await takeMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string, { includeBlocked: !callingAgent(req) }))
+      res.json(await takeMessage(db, organizationOf(req), await mailbox(req), req.params.messageId as string, { includeBlocked: !callingAgent(req), claim: claimOf(req) }))
     } catch (err) {
       next(err)
     }
