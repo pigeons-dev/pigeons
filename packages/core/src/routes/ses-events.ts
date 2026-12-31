@@ -1,7 +1,8 @@
 import { Router } from 'express'
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, eq, notInArray, sql, type SQL } from 'drizzle-orm'
 import { DEFAULT_ORGANIZATION_ID, contacts, emails, inboxMessages, inboxes } from '../db/schema.js'
 import { inOrganization, oneOf } from '../db/scope.js'
+import { countEmail } from '../services/counters.js'
 import { recordFeedback } from '../services/sending.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import { isMultiTenant } from '../services/domain-policy.js'
@@ -65,12 +66,12 @@ export function createSesEventRoutes(db: DB, config: Config): Router {
 async function findSent(db: DB, config: Config, sesMessageId: string | undefined): Promise<Sent | null> {
   if (sesMessageId) {
     const [email] = await db
-      .select({ id: emails.id, organizationId: emails.organizationId })
+      .select({ id: emails.id, organizationId: emails.organizationId, tags: emails.tags })
       .from(emails)
       // cross-organization: SES reports only its own message id, which is unique
       .where(eq(emails.sesMessageId, sesMessageId))
       .limit(1)
-    if (email) return { organizationId: email.organizationId, emailId: email.id, message: null }
+    if (email) return { organizationId: email.organizationId, emailId: email.id, tags: email.tags, message: null }
 
     const [message] = await db
       .select({ id: inboxMessages.id, organizationId: inboxMessages.organizationId, inboxId: inboxMessages.inboxId, threadId: inboxMessages.threadId, deliveryStatus: inboxMessages.deliveryStatus, failedRecipients: inboxMessages.failedRecipients })
@@ -78,16 +79,19 @@ async function findSent(db: DB, config: Config, sesMessageId: string | undefined
       // cross-organization: the same lookup for messages sent from a mailbox
       .where(and(eq(inboxMessages.sesMessageId, sesMessageId), eq(inboxMessages.direction, 'outbound')))
       .limit(1)
-    if (message) return { organizationId: message.organizationId, emailId: null, message }
+    if (message) return { organizationId: message.organizationId, emailId: null, tags: null, message }
   }
-  return isMultiTenant(config) ? null : { organizationId: DEFAULT_ORGANIZATION_ID, emailId: null, message: null }
+  return isMultiTenant(config) ? null : { organizationId: DEFAULT_ORGANIZATION_ID, emailId: null, tags: null, message: null }
 }
 
-type SentStatus = 'delivered' | 'bounced' | 'complained'
+const SENT_STATUSES = ['delivered', 'bounced', 'complained'] as const
+type SentStatus = (typeof SENT_STATUSES)[number]
 
 interface Sent {
   organizationId: string
   emailId: string | null
+  /** Says which campaign or sequence an email is part of */
+  tags: string[] | null
   /** Set for a message that an agent or an operator sent from a mailbox */
   message: { id: string; inboxId: string; threadId: string | null; deliveryStatus: SentStatus | null; failedRecipients: string[] | null } | null
 }
@@ -97,10 +101,13 @@ const WORSE: Record<SentStatus, number> = { delivered: 0, bounced: 1, complained
 
 async function setStatus(db: DB, sent: Sent, status: SentStatus, detail: Record<string, unknown>, failed: string[] = []) {
   if (sent.emailId) {
-    await db
+    // The same report can arrive twice, and an older one late. It is counted when it says something new
+    const known = SENT_STATUSES.filter((other) => WORSE[other] >= WORSE[status])
+    const update = db
       .update(emails)
       .set({ status })
-      .where(inOrganization(emails, sent.organizationId, eq(emails.id, sent.emailId)))
+      .where(inOrganization(emails, sent.organizationId, eq(emails.id, sent.emailId), notInArray(emails.status, known)))
+    await db.batch([update, ...countEmail(db, sent.organizationId, sent.tags, status, { ifChanged: true })])
     await fireWebhooks(db, sent.organizationId, `email.${status}`, { email_id: sent.emailId, ...detail })
   }
   const { message } = sent

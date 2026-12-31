@@ -1,7 +1,8 @@
 import { Router } from 'express'
-import { eq } from 'drizzle-orm'
-import { emails, campaigns, sequenceSteps } from '../db/schema.js'
+import { eq, sql } from 'drizzle-orm'
+import { emails } from '../db/schema.js'
 import { inOrganization } from '../db/scope.js'
+import { countEmail } from '../services/counters.js'
 import { fireWebhooks } from '../services/webhook-service.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
@@ -56,19 +57,15 @@ export function createTrackingRoutes(db: DB, config: Config): Router {
       if (!email || !email.trackOpens) return
 
       const now = new Date().toISOString()
-      const isFirstOpen = email.openCount === 0
-
-      await db
+      // Added to in the database: a mail program can fetch the pixel twice in the same moment, and only one is the first
+      const [{ openCount }] = await db
         .update(emails)
-        .set({
-          openCount: email.openCount + 1,
-          lastOpenedAt: now,
-          ...(isFirstOpen ? { firstOpenedAt: now } : {}),
-        })
+        .set({ openCount: sql`${emails.openCount} + 1`, lastOpenedAt: now, firstOpenedAt: sql`coalesce(${emails.firstOpenedAt}, ${now})` })
         .where(inOrganization(emails, email.organizationId, eq(emails.id, email.id)))
+        .returning({ openCount: emails.openCount })
 
-      if (isFirstOpen) {
-        await updateCampaignOpenStats(db, email.organizationId, email.tags as string[] | null)
+      if (openCount === 1) {
+        for (const count of countEmail(db, email.organizationId, email.tags, 'opened')) await count
         await fireWebhooks(db, email.organizationId, 'email.opened', {
           email_id: email.id,
           opened_at: now,
@@ -80,44 +77,4 @@ export function createTrackingRoutes(db: DB, config: Config): Router {
   })
 
   return router
-}
-
-async function updateCampaignOpenStats(db: DB, organizationId: string, tags: string[] | null) {
-  if (!tags || tags.length < 2) return
-
-  if (tags[0] === 'campaign') {
-    const campaignId = tags[1]
-    const [campaign] = await db
-      .select()
-      .from(campaigns)
-      .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
-      .limit(1)
-
-    if (campaign) {
-      const stats = { ...campaign.stats }
-      stats.opened = (stats.opened ?? 0) + 1
-      await db
-        .update(campaigns)
-        .set({ stats })
-        .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
-    }
-  }
-
-  if (tags[0] === 'sequence' && tags[2]) {
-    const stepId = tags[2]
-    const [step] = await db
-      .select()
-      .from(sequenceSteps)
-      .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, stepId)))
-      .limit(1)
-
-    if (step) {
-      const stats = { ...step.stats }
-      stats.opened = (stats.opened ?? 0) + 1
-      await db
-        .update(sequenceSteps)
-        .set({ stats })
-        .where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, stepId)))
-    }
-  }
 }

@@ -4,6 +4,7 @@ import { inOrganization } from '../../db/scope.js'
 import { resolveSender } from '../../services/domain-policy.js'
 import { admit, isSendingStop } from '../../services/sending.js'
 import { AppError } from '../../utils/errors.js'
+import { countEmail, plus } from '../../services/counters.js'
 import { sendEmail } from '../../services/email-sender.js'
 import { formatSender } from '../../utils/address.js'
 import { injectTrackingPixel } from '../../services/open-tracking.js'
@@ -66,7 +67,10 @@ export async function handleSendCampaign(
   const subject = campaign.subject ?? template?.subject ?? 'No subject'
   const fromEmail = await resolveSender(db, config, organizationId, campaign.fromEmail)
   const from = formatSender(campaign.fromName, fromEmail)
-  const stats = { ...campaign.stats }
+  const tags = ['campaign', campaignId]
+  // Who is passed over is counted together with the next person written to. A restart goes on after the last person
+  // written to, so whoever was passed over since then is looked at again
+  let skipped = 0
 
   // A restart may have cut this short. Everyone up to the last person written to has had their turn
   const addresses = db
@@ -82,7 +86,10 @@ export async function handleSendCampaign(
 
   for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {
     const [fresh] = await db.select().from(campaigns).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId))).limit(1)
-    if (fresh?.status === 'cancelled' || fresh?.status === 'paused') return
+    if (fresh?.status === 'cancelled' || fresh?.status === 'paused') {
+      for (const count of countEmail(db, organizationId, tags, 'failed', { n: skipped })) await count
+      return
+    }
 
     const batch = contactIds.slice(i, i + BATCH_SIZE)
     const batchContacts = await Promise.all(
@@ -95,14 +102,14 @@ export async function handleSendCampaign(
     for (const contact of batchContacts) {
       if (stopped()) throw new StoppedError()
       if (!contact || contact.unsubscribed || contact.bounced || contact.complained) {
-        stats.failed++
+        skipped++
         continue
       }
 
       if (campaign.topicId) {
         const unsubs = (contact.unsubscribedTopics ?? []) as string[]
         if (unsubs.includes(campaign.topicId)) {
-          stats.failed++
+          skipped++
           continue
         }
       }
@@ -113,15 +120,20 @@ export async function handleSendCampaign(
         if (!(err instanceof AppError)) throw err
         if (isSendingStop(err)) {
           // The rest waits. Resuming the campaign continues with whoever has not got it yet
-          await db.update(campaigns).set({ status: 'paused', stats }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
+          const [{ stats }] = await db
+            .update(campaigns)
+            .set({ status: 'paused', stats: plus(campaigns.stats, { failed: skipped }) })
+            .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
+            .returning({ stats: campaigns.stats })
           await fireWebhooks(db, organizationId, 'campaign.paused', { campaign_id: campaignId, reason: err.code, stats })
           return
         }
-        stats.failed++
+        skipped++
         continue
       }
 
       const emailId = generateId('email')
+      let begun = false
 
       try {
         // Each contact gets their own unsubscribe link and their own fields (firstName and so on) in the template
@@ -140,7 +152,7 @@ export async function handleSendCampaign(
           htmlToSend = injectTrackingPixel(htmlToSend, emailId, config)
         }
 
-        await db.insert(emails).values({
+        const email = db.insert(emails).values({
           organizationId,
           id: emailId,
           from: fromEmail,
@@ -149,8 +161,11 @@ export async function handleSendCampaign(
           html,
           status: 'sending',
           trackOpens,
-          tags: ['campaign', campaignId],
+          tags,
         })
+        await db.batch([email, ...countEmail(db, organizationId, tags, 'failed', { n: skipped })])
+        begun = true
+        skipped = 0
 
         const result = await sendEmail(config, {
           from,
@@ -160,25 +175,24 @@ export async function handleSendCampaign(
           headers: unsubscribeHeaders(unsubscribeLink, fromEmail, campaign.topicId),
         })
 
-        await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
-        stats.sent++
+        const sent = db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+        await db.batch([sent, ...countEmail(db, organizationId, tags, 'sent')])
         await fireWebhooks(db, organizationId, 'email.sent', { email_id: emailId, campaign_id: campaignId })
       } catch {
-        await db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
-        stats.failed++
+        const failed = db.update(emails).set({ status: 'failed' }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+        if (begun) await db.batch([failed, ...countEmail(db, organizationId, tags, 'failed')])
+        else skipped++
         await fireWebhooks(db, organizationId, 'email.failed', { email_id: emailId, campaign_id: campaignId })
       }
-
-      await db.update(campaigns).set({ stats }).where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId)))
     }
   }
 
   // Unless it was canceled or paused while the last of them were written to
   const finished = await db
     .update(campaigns)
-    .set({ status: 'sent', completedAt: new Date().toISOString(), stats })
+    .set({ status: 'sent', completedAt: new Date().toISOString(), stats: plus(campaigns.stats, { failed: skipped }) })
     .where(inOrganization(campaigns, organizationId, eq(campaigns.id, campaignId), notInArray(campaigns.status, ['cancelled', 'paused'])))
-    .returning({ id: campaigns.id })
+    .returning({ stats: campaigns.stats })
   if (finished.length === 0) return
-  await fireWebhooks(db, organizationId, 'campaign.completed', { campaign_id: campaignId, stats })
+  await fireWebhooks(db, organizationId, 'campaign.completed', { campaign_id: campaignId, stats: finished[0].stats })
 }

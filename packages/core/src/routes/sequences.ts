@@ -6,6 +6,7 @@ import { sequences, sequenceSteps, sequenceEnrollments, contacts, jobs } from '.
 import { inOrganization } from '../db/scope.js'
 import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
+import { plus } from '../services/counters.js'
 import { resolveSender } from '../services/domain-policy.js'
 import { NotFoundError, ValidationError } from '../utils/errors.js'
 import { renderTemplate } from '../services/template-renderer.js'
@@ -65,10 +66,9 @@ async function replaceSteps(db: DB, organizationId: string, sequenceId: string, 
     // The sequence is shorter now, so they are through
     const through = await db.update(sequenceEnrollments).set({ status: 'completed', completedAt: new Date().toISOString() }).where(inOrganization(sequenceEnrollments, organizationId, here)).returning({ id: sequenceEnrollments.id })
     if (through.length === 0) continue
-    const [{ stats }] = await db.select({ stats: sequences.stats }).from(sequences).where(inOrganization(sequences, organizationId, eq(sequences.id, sequenceId)))
     await db
       .update(sequences)
-      .set({ stats: { ...stats, active: stats.active - through.length, completed: stats.completed + through.length } })
+      .set({ stats: plus(sequences.stats, { active: -through.length, completed: through.length }) })
       .where(inOrganization(sequences, organizationId, eq(sequences.id, sequenceId)))
   }
 }
@@ -323,9 +323,8 @@ export function createSequenceRoutes(db: DB, config: Config): Router {
         currentStepId: steps[0]?.id ?? null,
       })
 
-      const currentStats = sequence.stats
       await db.update(sequences).set({
-        stats: { ...currentStats, enrolled: currentStats.enrolled + 1, active: currentStats.active + 1 },
+        stats: plus(sequences.stats, { enrolled: 1, active: 1 }),
       }).where(inOrganization(sequences, organizationOf(req), eq(sequences.id, sequence.id)))
 
       if (steps[0]) {

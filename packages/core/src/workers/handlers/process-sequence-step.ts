@@ -8,6 +8,7 @@ import {
   jobs,
 } from '../../db/schema.js'
 import { inOrganization } from '../../db/scope.js'
+import { countEmail, plus } from '../../services/counters.js'
 import { resolveSender } from '../../services/domain-policy.js'
 import { admit, isSendingStop, suppressedAmong } from '../../services/sending.js'
 import { sendEmail } from '../../services/email-sender.js'
@@ -82,9 +83,8 @@ export async function handleProcessSequenceStep(
   const suppressed = contact ? (await suppressedAmong(db, organizationId, [contact.email])).length > 0 : false
   if (!contact || contact.unsubscribed || contact.bounced || contact.complained || suppressed) {
     await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
-    const seqStats = sequence.stats
     await db.update(sequences).set({
-      stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
+      stats: plus(sequences.stats, { active: -1, exited: 1 }),
     }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
     return
   }
@@ -93,9 +93,8 @@ export async function handleProcessSequenceStep(
     const unsubs = (contact.unsubscribedTopics ?? []) as string[]
     if (unsubs.includes(step.topicId)) {
       await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
-      const seqStats = sequence.stats
       await db.update(sequences).set({
-        stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
+        stats: plus(sequences.stats, { active: -1, exited: 1 }),
       }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
       return
     }
@@ -178,12 +177,8 @@ export async function handleProcessSequenceStep(
         html: htmlToSend,
         headers: unsubscribeHeaders(unsubscribeLink, from, step.topicId),
       })
-      await db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
-
-      const stepStats = step.stats
-      await db.update(sequenceSteps).set({
-        stats: { ...stepStats, sent: stepStats.sent + 1 },
-      }).where(inOrganization(sequenceSteps, organizationId, eq(sequenceSteps.id, step.id)))
+      const sent = db.update(emails).set({ status: 'sent', sesMessageId: result.messageId }).where(inOrganization(emails, organizationId, eq(emails.id, emailId)))
+      await db.batch([sent, ...countEmail(db, organizationId, ['sequence', sequence.id, step.id], 'sent')])
       const event = { email_id: emailId, sequence_id: sequence.id, step_id: step.id, contact_id: contact.id }
       await fireWebhooks(db, organizationId, 'email.sent', event)
       await fireWebhooks(db, organizationId, 'sequence.step.sent', event)
@@ -206,9 +201,8 @@ export async function handleProcessSequenceStep(
       })
       if (!match) {
         await db.update(sequenceEnrollments).set({ status: 'exited' }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
-        const seqStats = sequence.stats
         await db.update(sequences).set({
-          stats: { ...seqStats, active: seqStats.active - 1, exited: seqStats.exited + 1 },
+          stats: plus(sequences.stats, { active: -1, exited: 1 }),
         }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
         return
       }
@@ -230,9 +224,8 @@ export async function handleProcessSequenceStep(
       completedAt: new Date().toISOString(),
     }).where(inOrganization(sequenceEnrollments, organizationId, eq(sequenceEnrollments.id, enrollmentId)))
 
-    const seqStats = sequence.stats
     await db.update(sequences).set({
-      stats: { ...seqStats, active: seqStats.active - 1, completed: seqStats.completed + 1 },
+      stats: plus(sequences.stats, { active: -1, completed: 1 }),
     }).where(inOrganization(sequences, organizationId, eq(sequences.id, sequence.id)))
     return
   }

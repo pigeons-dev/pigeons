@@ -95,7 +95,7 @@ describe('after a crash', () => {
     expect([got.length, new Set(got).size]).toEqual([11, 11])
     // The one that was on its way in that moment: it may have gone out, so it does not go out again
     expect(news.emails.filter((email) => !got.includes(email))).toHaveLength(1)
-    expect(await news.read()).toMatchObject({ status: 'sent', stats: { sent: 11 } })
+    expect(await news.read()).toMatchObject({ status: 'sent', stats: { total: 12, sent: 11, failed: 1 } })
   })
 
   it('a person in a sequence is not written to twice, and still gets the next step', async () => {

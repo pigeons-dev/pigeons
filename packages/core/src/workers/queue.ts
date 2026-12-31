@@ -4,6 +4,7 @@ import { inOrganization } from '../db/scope.js'
 import { handleSendEmail } from './handlers/send-email.js'
 import { handleWebhookDeliver } from './handlers/webhook-deliver.js'
 import { expireApproval, notifyApprover } from '../services/approvals.js'
+import { countEmail } from '../services/counters.js'
 import { sendScheduled } from '../services/scheduling.js'
 import { syncTask } from '../services/a2a/outgoing.js'
 import { checkReceived } from '../services/slack/messages.js'
@@ -70,12 +71,11 @@ export async function resumeJobs(db: DB): Promise<void> {
   const retried = db.select({ id: sql`json_extract(${jobs.payload}, '$.emailId')` }).from(jobs).where(and(eq(jobs.type, 'send_email'), eq(jobs.status, 'pending')))
   // cross-organization: the same. The state is written out, not passed along, or SQLite would not see that a small index has exactly these rows
   const sending = db.select({ id: emails.id }).from(emails).where(sql`${emails.status} = 'sending'`)
-  const cut = await db
-    .update(emails)
-    .set({ status: 'failed' })
-    // cross-organization: the same
-    .where(and(inArray(emails.id, sending), notInArray(emails.id, retried)))
-    .returning({ id: emails.id, organizationId: emails.organizationId })
+  const wasCut = and(inArray(emails.id, sending), notInArray(emails.id, retried))
+  // cross-organization: the same
+  const cut = await db.select({ id: emails.id, organizationId: emails.organizationId, tags: emails.tags }).from(emails).where(wasCut)
+  // cross-organization: the same. A campaign counts them as failed, so that its numbers add up
+  await db.batch([db.update(emails).set({ status: 'failed' }).where(wasCut), ...cut.flatMap(({ organizationId, tags }) => countEmail(db, organizationId, tags, 'failed'))])
   for (const email of cut) await fireWebhooks(db, email.organizationId, 'email.failed', { email_id: email.id, reason: 'interrupted' })
   // cross-organization: startup over every organization
   await db.update(jobs).set({ status: 'pending' }).where(eq(jobs.status, 'running'))
