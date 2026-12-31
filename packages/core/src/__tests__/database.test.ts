@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { createClient } from '@libsql/client'
 import { count, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/libsql/migrator'
-import { createDatabase } from '../db/index.js'
+import { createDatabase, WAL_KEPT_BYTES } from '../db/index.js'
 import { organizations } from '../db/schema.js'
 import type { Config } from '../config.js'
 
@@ -59,5 +59,26 @@ describe('a database that another program uses too', () => {
     expect((await db.select({ n: count() }).from(organizations))[0].n).toBe(1)
     expect(await add('later')).toBe('stored')
     expect(await inFile()).toEqual(['later'])
+  })
+
+  it('gives the disk back after a backup held on to the file', async () => {
+    const { file, db, add } = await open()
+    // A backup reads for minutes, and nothing written meanwhile can go into the file until it is done
+    const backup = await createClient({ url: `file:${file}` }).transaction('read')
+    await backup.execute('select count(*) from organizations')
+    const mb = 'x'.repeat(1 << 20)
+    try {
+      for (let i = 0; i < 5; i++) {
+        await db.insert(organizations).values(Array.from({ length: WAL_KEPT_BYTES / 4 / (1 << 20) }, (_, j) => ({ id: `big_${i}_${j}`, name: mb })))
+      }
+      expect(statSync(`${file}-wal`).size).toBeGreaterThan(WAL_KEPT_BYTES * 1.25)
+      backup.close()
+      expect(await add('after')).toBe('stored')
+      expect(await add('and_after')).toBe('stored')
+      expect(statSync(`${file}-wal`).size).toBeLessThanOrEqual(WAL_KEPT_BYTES)
+    } finally {
+      backup.close()
+      rmSync(dirname(file), { recursive: true, force: true })
+    }
   })
 })

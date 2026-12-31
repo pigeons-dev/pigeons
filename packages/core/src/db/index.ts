@@ -42,6 +42,9 @@ export function createDatabase(config: Config): DB {
 /** How long a statement waits for another program that is using the file */
 const BUSY_MS = 5000
 
+/** How much of the room for writes that wait beside the file is kept once they are in it */
+export const WAL_KEPT_BYTES = 64 << 20
+
 /** How long statements may follow each other before everything else has its turn */
 const TURN_MS = 20
 
@@ -63,7 +66,8 @@ function steady(client: Client): Client {
   const [execute, batch] = [client.execute.bind(client), client.batch.bind(client)] as [(statement: InStatement) => Promise<ResultSet>, Client['batch']]
   // Statements of a file are carried out at once and in the order they are given, so these come before any other
   const settle = () => {
-    for (const setting of [`PRAGMA busy_timeout = ${BUSY_MS}`, 'PRAGMA journal_mode = WAL']) {
+    // While a backup reads, everything written waits beside the file. SQLite keeps that room for good unless told
+    for (const setting of [`PRAGMA busy_timeout = ${BUSY_MS}`, 'PRAGMA journal_mode = WAL', `PRAGMA journal_size_limit = ${WAL_KEPT_BYTES}`]) {
       execute(setting).catch((err) => logError('A setting of the database was refused', err))
     }
   }
