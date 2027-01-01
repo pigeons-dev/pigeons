@@ -5,7 +5,7 @@ import {
   inboxMessages, inboxes, jobs, messagePeople, organizations, outsideAgents, scheduledMessages, sendingCounters, sequenceEnrollments, sequenceSteps, sequences,
   slackApps, slackMessages, subscriptionTopics, suppressions, taskMessages, tasks, templates, threads, webhookDeliveries, webhooks,
 } from '../db/schema.js'
-import { breathe, deleteInParts, inParts, rowsIn, rowsOf } from '../db/batches.js'
+import { deleteInParts, inParts, inStretches } from '../db/batches.js'
 import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
 import { clearSentContent, dropAttachmentsOf, sweepAttachments } from './attachments.js'
@@ -305,8 +305,6 @@ const LEFT_OUT = [
   'work in progress: queued jobs, webhook deliveries, approval links and stored answers to repeated requests',
 ]
 
-const PAGE = 500
-
 /**
  * Writes an organization's data as one JSON document, a page of rows at a time, so that a large organization does
  * not have to fit in memory. `write` may wait for the reader to keep up.
@@ -320,17 +318,20 @@ export async function exportOrganization(db: DB, organizationId: string, write: 
     let first = true
     // What is left out is not even read: files can be large
     const shown = Object.fromEntries(Object.entries(getTableColumns(table)).filter(([column]) => !['organizationId', ...hidden].includes(column)))
-    // First only which rows, in the order they came, and then those rows a page at a time. Counting up to the next page
-    // each time would read the table from its start again and again
-    const all = (await rowsOf(db, table, inOrganization(table, organizationId))).sort((a, b) => a - b)
-    for (const part of inParts(all, PAGE)) {
-      const rows = (await db.select(shown).from(table).where(inOrganization(table, organizationId, rowsIn(part))).orderBy(sql`rowid`)) as Array<Record<string, unknown>>
-      for (const row of rows) {
-        await write(`${first ? '' : ','}${JSON.stringify(row)}`)
-        first = false
-      }
-      await breathe()
-    }
+    // A stretch of rows at a time, in the order they came. Counting up to the next page each time would read the table
+    // from its start again and again, and listing the organization's rows first is a long statement for a large one
+    await inStretches(
+      db,
+      table,
+      async (stretch) =>
+        (await db.select(shown).from(table).where(inOrganization(table, organizationId, stretch)).orderBy(sql`rowid`)) as Array<Record<string, unknown>>,
+      async (rows) => {
+        for (const row of rows) {
+          await write(`${first ? '' : ','}${JSON.stringify(row)}`)
+          first = false
+        }
+      },
+    )
     await write(']')
   }
   await write('}')

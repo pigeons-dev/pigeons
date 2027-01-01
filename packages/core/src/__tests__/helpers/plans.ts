@@ -17,7 +17,6 @@ const GROWING =
 /** Allowed to read everything, each for a reason */
 const ALLOWED: Array<[RegExp, string]> = [
   [/^delete from "\w+" where "\w+"\."organization_id" = \?$/, 'deleting an organization'],
-  [/^select rowid from "\w+" where "\w+"\."organization_id" = \?( limit \?)?$/, 'an export, which then reads part by part'],
   [/json_each|instr\(lower\("(audit_log|webhook_deliveries|threads)"/, 'erasing a person: it looks everywhere, and is rare'],
   [/^update "sequence_enrollments" .*"current_step_id" = \?/, 'changing the steps of a sequence, which is rare'],
   [/ and false\)/, 'an empty list of ids, for which SQLite reads nothing'],

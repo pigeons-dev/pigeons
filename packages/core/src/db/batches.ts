@@ -97,19 +97,32 @@ export async function inPartsOf(db: DB, table: SQLiteTable, where: SQL, act: (wh
       if (found.length < LISTED) return
     }
   }
+  await inStretches(
+    db,
+    table,
+    // cross-organization: `where` names the organization, or the caller says why there is none
+    async (stretch) => (await db.select({ row: sql<number>`rowid` }).from(sql`${table} not indexed`).where(sql`${stretch} and (${where})`)).map(({ row }) => row),
+    handle,
+  )
+}
+
+/**
+ * Goes through a table in the order its rows came, a stretch of rows at a time, whatever their organization: `find`
+ * is given the condition for one stretch and is timed, `use` is given what it found and is not. For a table an index
+ * does not help with, or for reading all of one kind of row without first listing them, which for a large
+ * organization is a long statement of its own. SQLite must find the stretch by the row numbers: with an index for the
+ * organization it would read all the organization's rows for each stretch.
+ */
+export async function inStretches<T>(db: DB, table: SQLiteTable, find: (stretch: SQL) => Promise<T>, use: (found: T) => Promise<unknown>): Promise<void> {
   // cross-organization: only how far the table goes
   const [{ last }] = await db.select({ last: sql<number | null>`max(rowid)` }).from(table)
   const stretch = pace(LISTED / 10, LISTED)
   for (let from = 0; last !== null && from < last; ) {
     const to = from + stretch.size
-    // Not by an index: SQLite would take one for the organization, and read all its rows to find the stretch
-    const stretchOf = sql.raw(`rowid > ${Math.trunc(from)} and rowid <= ${Math.trunc(to)}`)
-    const found = await stretch.timed(async () =>
-      // cross-organization: `where` names the organization, or the caller says why there is none
-      (await db.select({ row: sql<number>`rowid` }).from(sql`${table} not indexed`).where(sql`${stretchOf} and (${where})`)).map(({ row }) => row),
-    )
+    // Naming the rows keeps `inOrganization` from searching by the organization
+    const found = await stretch.timed(() => find(namingRows(sql.raw(`rowid > ${Math.trunc(from)} and rowid <= ${Math.trunc(to)}`))))
     from = to
-    await handle(found)
+    await use(found)
     await breathe()
   }
 }
