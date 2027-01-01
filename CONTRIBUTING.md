@@ -32,12 +32,28 @@ pnpm --filter @pigeons/core test -- --run src/__tests__/emails.test.ts
 
 Unit tests use in-memory SQLite and do not require AWS credentials.
 
+The machines that check pull requests can be ten times slower than yours. Never wait a fixed time in a test and expect work to be done: wait for the result with `until()` from `src/__tests__/helpers/until.ts`.
+
+Some tests list everything there is and fail when something new is missing from them. That is on purpose:
+
+- **A new API route** needs its router in `organization-isolation.test.ts`, which asks every route with every kind of key. Then run `UPDATE_ROUTES=1 pnpm --filter @pigeons/core test` to write it down in `api-routes.json`, and copy that file to `contract/` in the SDK repository.
+- **A new CLI command** needs a line in `packages/cli/src/__tests__/commands.test.ts` with what it asks the server.
+- **A new MCP tool** that changes something needs a line in `packages/mcp/src/__tests__/server.test.ts`.
+
+`pnpm --filter @pigeons/core test:coverage` shows what no test runs.
+
 ### E2E tests
 
 E2E tests run against real AWS SES and require credentials. See `e2e/README.md` for setup.
 
 ```bash
 cd e2e && pnpm e2e
+```
+
+A second suite needs no AWS. It runs two installed servers against each other and against the official A2A SDKs, over HTTPS. See `e2e/a2a/README.md`.
+
+```bash
+pnpm build && pnpm --filter @pigeons/e2e a2a
 ```
 
 ## Project Structure
@@ -57,7 +73,7 @@ This is a pnpm monorepo managed with Turborepo. Dependencies are pinned via pnpm
 
 1. Fork the repo and create a branch from `main`.
 2. Make your changes. Add tests if you're adding or changing behavior.
-3. Run `pnpm test` and `pnpm typecheck` to make sure everything passes.
+3. Run `pnpm check`. It is exactly what GitHub runs for a pull request: type check, build and all unit tests.
 4. Commit with a short, descriptive message (e.g., `feat: add webhook retry logic`).
 5. Open a pull request against `main`.
 

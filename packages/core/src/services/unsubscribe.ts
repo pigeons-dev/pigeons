@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { contacts, subscriptionTopics } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { fireWebhooks } from './webhook-service.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
 interface UnsubscribeTarget {
   id: string
+  organizationId: string
   unsubscribeToken: string | null
 }
 
@@ -25,7 +27,7 @@ export async function unsubscribeUrl(
   let token = contact.unsubscribeToken
   if (!token) {
     token = randomBytes(24).toString('base64url')
-    await db.update(contacts).set({ unsubscribeToken: token }).where(eq(contacts.id, contact.id))
+    await db.update(contacts).set({ unsubscribeToken: token }).where(inOrganization(contacts, contact.organizationId, eq(contacts.id, contact.id)))
     contact.unsubscribeToken = token
   }
 
@@ -51,6 +53,7 @@ export function unsubscribeHeaders(
 
 /** Unsubscribes the contact behind a token: from one topic when it exists, otherwise from everything. */
 export async function unsubscribeByToken(db: DB, token: string, topicId?: string): Promise<boolean> {
+  // cross-organization: the link carries only the token, which belongs to one contact
   const [contact] = await db.select().from(contacts).where(eq(contacts.unsubscribeToken, token)).limit(1)
   if (!contact) return false
 
@@ -59,28 +62,34 @@ export async function unsubscribeByToken(db: DB, token: string, topicId?: string
     ;[topic] = await db
       .select({ id: subscriptionTopics.id })
       .from(subscriptionTopics)
-      .where(eq(subscriptionTopics.id, topicId))
+      .where(inOrganization(subscriptionTopics, contact.organizationId, eq(subscriptionTopics.id, topicId)))
       .limit(1)
   }
 
+  let changed = false
   if (topic) {
     const current = (contact.unsubscribedTopics ?? []) as string[]
     if (!current.includes(topic.id)) {
+      changed = true
       await db
         .update(contacts)
         .set({ unsubscribedTopics: [...current, topic.id] })
-        .where(eq(contacts.id, contact.id))
+        .where(inOrganization(contacts, contact.organizationId, eq(contacts.id, contact.id)))
     }
   } else if (!contact.unsubscribed) {
+    changed = true
     await db
       .update(contacts)
       .set({ unsubscribed: true, unsubscribedAt: new Date().toISOString() })
-      .where(eq(contacts.id, contact.id))
+      .where(inOrganization(contacts, contact.organizationId, eq(contacts.id, contact.id)))
   }
 
-  await fireWebhooks(db, 'contact.unsubscribed', {
-    contact_id: contact.id,
-    ...(topic ? { topic_id: topic.id } : {}),
-  })
+  // The link can be opened any number of times, by anyone who has the email. Only the first time is news
+  if (changed) {
+    await fireWebhooks(db, contact.organizationId, 'contact.unsubscribed', {
+      contact_id: contact.id,
+      ...(topic ? { topic_id: topic.id } : {}),
+    })
+  }
   return true
 }

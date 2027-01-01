@@ -254,7 +254,7 @@ Set up alerts when rates exceed your thresholds. The `GET /events` endpoint or y
 
 ### Retry behavior
 
-Pigeons retries failed deliveries up to 3 times with exponential backoff (1m, 5m, 15m). After 10 consecutive failures across all deliveries, the webhook is automatically disabled. Monitor webhook status via `pigeons.webhooks.list()` and re-enable with `pigeons.webhooks.update(id, { status: 'active' })` after fixing the issue.
+Pigeons tries a failed delivery up to 8 times in about 22 hours (after 1m, 5m, 15m, 1h, 3h, 6h and 12h). A webhook that nothing arrived at for three days is disabled. Monitor webhook status via `pigeons.webhooks.list()` and re-enable with `pigeons.webhooks.update(id, { status: 'active' })` after fixing the issue.
 
 ## Next steps
 

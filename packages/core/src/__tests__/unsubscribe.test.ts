@@ -26,7 +26,7 @@ const config = {
 
 async function createContact(email: string) {
   const id = generateId('contact')
-  await db.insert(schema.contacts).values({ id, email })
+  await db.insert(schema.contacts).values({ organizationId: 'org_default', id, email })
   const [contact] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, id))
   return contact
 }
@@ -117,7 +117,7 @@ describe('public unsubscribe endpoint', () => {
 
   it('unsubscribes from one topic when the link names it', async () => {
     const topicId = generateId('subscriptionTopic')
-    await db.insert(schema.subscriptionTopics).values({ id: topicId, name: `Topic ${topicId}` })
+    await db.insert(schema.subscriptionTopics).values({ organizationId: 'org_default', id: topicId, name: `Topic ${topicId}` })
     const { contact, token } = await tokenFor('topic@example.com')
 
     const res = await fetch(`${baseUrl}/v1/u/${token}?topic=${topicId}`, { method: 'POST' })

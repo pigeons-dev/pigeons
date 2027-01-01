@@ -22,6 +22,10 @@ const BLOCKED_HEADERS = new Set([
   'return-path',
   'content-type',
   'mime-version',
+  // SES writes these itself and refuses a message that brings them
+  'message-id',
+  'date',
+  'content-disposition',
   'content-transfer-encoding',
   'dkim-signature',
   'received',
@@ -30,7 +34,22 @@ const BLOCKED_HEADERS = new Set([
   'x-ses-source-arn',
   'x-ses-from-arn',
   'feedback-id',
+  // SES sends these as they are. It checks Sender only against everything verified in the AWS account, which on a
+  // server with several organizations includes the domains of the others
+  'sender',
 ])
+
+/** Resent-From and its kin name a sender as well, and no API call has a reason to set them. */
+const blocked = (name: string) => BLOCKED_HEADERS.has(name.toLowerCase()) || name.toLowerCase().startsWith('resent-')
+
+/** What SES takes in one message, and in one header. It refuses the whole message over one that does not fit */
+export const MAX_HEADERS = 15
+export const fitsHeader = (name: string, value: string) => /^[!-9;-~]{1,126}$/.test(name) && /^[ -~]{1,995}$/.test(value) && name.length + value.length <= 996
+
+/**
+ * The Message-ID a message of ours has at its recipients. SES gives it one of its own, and answers name that one.
+ */
+export const wireMessageId = (sesMessageId: string, region: string) => `<${sesMessageId}@${region === 'us-east-1' ? 'email' : region}.amazonses.com>`
 
 interface SendParams {
   from: string
@@ -41,6 +60,8 @@ interface SendParams {
   html?: string
   text?: string
   headers?: Record<string, string>
+  /** Files to send along. SES builds the message, so the From line stays the one it checked */
+  attachments?: Array<{ filename: string; contentType: string; content: Buffer }>
 }
 
 export interface SendResult {
@@ -70,13 +91,19 @@ export async function sendEmail(
   if (params.text) {
     content.Simple.Body.Text = { Data: params.text, Charset: 'UTF-8' }
   }
+  if (params.attachments?.length) {
+    content.Simple.Attachments = params.attachments.map((file) => ({
+      FileName: file.filename,
+      ContentType: file.contentType,
+      ContentDisposition: 'ATTACHMENT',
+      ContentTransferEncoding: 'BASE64',
+      RawContent: file.content,
+    }))
+  }
 
-  const emailHeaders = params.headers
-    ? Object.entries(params.headers)
-        .filter(([name]) => !BLOCKED_HEADERS.has(name.toLowerCase()))
-        .filter(([name, value]) => !/[\r\n]/.test(name) && !/[\r\n]/.test(value))
-        .map(([Name, Value]) => ({ Name, Value }))
-    : undefined
+  // They belong to the message. SES says nothing about headers that stand beside it, and leaves them out
+  const headers = Object.entries(params.headers ?? {}).filter(([name, value]) => !blocked(name.trim()) && fitsHeader(name, value)).slice(0, MAX_HEADERS)
+  if (headers.length > 0) content.Simple.Headers = headers.map(([Name, Value]) => ({ Name, Value }))
 
   const configSet = params.configurationSet ?? config.configurationSet
 
@@ -85,7 +112,6 @@ export async function sendEmail(
     Destination: destination,
     Content: content,
     ...(configSet ? { ConfigurationSetName: configSet } : {}),
-    ...(emailHeaders ? { Headers: emailHeaders } : {}),
   })
 
   const response = await ses.send(command)

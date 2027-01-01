@@ -1,7 +1,10 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { eq, desc, lt } from 'drizzle-orm'
 import { templates } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError } from '../utils/errors.js'
 import { renderTemplate, interpolateSubject } from '../services/template-renderer.js'
@@ -32,13 +35,14 @@ export function createTemplateRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(templates)
-        .where(eq(templates.slug, body.slug))
+        .where(inOrganization(templates, organizationOf(req), eq(templates.slug, body.slug)))
         .limit(1)
 
       if (existing) throw new ConflictError(`Template with slug '${body.slug}' already exists`)
 
       const id = generateId('template')
       await db.insert(templates).values({
+        organizationId: organizationOf(req),
         id,
         slug: body.slug,
         name: body.name,
@@ -47,7 +51,7 @@ export function createTemplateRoutes(db: DB): Router {
         sampleData: body.sampleData ?? null,
       })
 
-      const [created] = await db.select().from(templates).where(eq(templates.id, id)).limit(1)
+      const [created] = await db.select().from(templates).where(inOrganization(templates, organizationOf(req), eq(templates.id, id))).limit(1)
       res.status(201).json(created)
     } catch (err) {
       next(err)
@@ -56,14 +60,13 @@ export function createTemplateRoutes(db: DB): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 25, 100)
+      const limit = pageSize(req.query.limit)
       const cursor = req.query.cursor as string | undefined
 
-      const where = cursor ? lt(templates.createdAt, cursor) : undefined
       const data = await db
         .select()
         .from(templates)
-        .where(where)
+        .where(inOrganization(templates, organizationOf(req), cursor ? lt(templates.createdAt, cursor) : undefined))
         .orderBy(desc(templates.createdAt))
         .limit(limit + 1)
 
@@ -88,7 +91,7 @@ export function createTemplateRoutes(db: DB): Router {
       const [template] = await db
         .select()
         .from(templates)
-        .where(isId ? eq(templates.id, param) : eq(templates.slug, param))
+        .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, param) : eq(templates.slug, param)))
         .limit(1)
 
       if (!template) throw new NotFoundError('Template', param)
@@ -107,7 +110,7 @@ export function createTemplateRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(templates)
-        .where(isId ? eq(templates.id, param) : eq(templates.slug, param))
+        .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, param) : eq(templates.slug, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Template', param)
@@ -121,9 +124,9 @@ export function createTemplateRoutes(db: DB): Router {
         updates.version = existing.version + 1
       }
 
-      await db.update(templates).set(updates).where(eq(templates.id, existing.id))
+      await db.update(templates).set(updates).where(inOrganization(templates, organizationOf(req), eq(templates.id, existing.id)))
 
-      const [updated] = await db.select().from(templates).where(eq(templates.id, existing.id)).limit(1)
+      const [updated] = await db.select().from(templates).where(inOrganization(templates, organizationOf(req), eq(templates.id, existing.id))).limit(1)
       res.json(updated)
     } catch (err) {
       next(err)
@@ -138,12 +141,12 @@ export function createTemplateRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(templates)
-        .where(isId ? eq(templates.id, param) : eq(templates.slug, param))
+        .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, param) : eq(templates.slug, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Template', param)
 
-      await db.delete(templates).where(eq(templates.id, existing.id))
+      await db.delete(templates).where(inOrganization(templates, organizationOf(req), eq(templates.id, existing.id)))
       res.json({ id: existing.id, deleted: true })
     } catch (err) {
       next(err)
@@ -158,13 +161,13 @@ export function createTemplateRoutes(db: DB): Router {
       const [template] = await db
         .select()
         .from(templates)
-        .where(isId ? eq(templates.id, param) : eq(templates.slug, param))
+        .where(inOrganization(templates, organizationOf(req), isId ? eq(templates.id, param) : eq(templates.slug, param)))
         .limit(1)
 
       if (!template) throw new NotFoundError('Template', param)
 
       const data = req.body?.data ?? template.sampleData ?? {}
-      const { html, text } = await renderTemplate(template.body, data)
+      const { html, text } = await renderTemplate(template.body, data, organizationOf(req))
       const subject = interpolateSubject(template.subject, data)
 
       res.json({ subject, html, text })

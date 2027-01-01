@@ -330,28 +330,14 @@ describe('batch send', () => {
 // =====================================================
 
 describe('idempotent sends', () => {
-  it('returns same response for duplicate idempotency key', async () => {
-    const key = `idem-${uid()}`
-
-    const first = await request('POST', '/v1/emails', {
-      from: FROM_EMAIL,
-      to: SES_SUCCESS,
-      subject: `Idempotent ${uid()}`,
-      html: '<p>First</p>',
-    }, { 'Idempotency-Key': key })
-
+  it('gives the first answer again for the same request, and refuses the key for another one', async () => {
+    const key = `e2e-idem-${uid()}`
+    const send = (html: string) => request('POST', '/v1/emails', { from: FROM_EMAIL, to: SES_SUCCESS, subject: 'Idempotent', html }, { 'Idempotency-Key': key })
+    const first = await send('<p>First</p>')
     expect(first.status).toBe(201)
-
-    const second = await request('POST', '/v1/emails', {
-      from: FROM_EMAIL,
-      to: SES_SUCCESS,
-      subject: 'Different subject',
-      html: '<p>Different body</p>',
-    }, { 'Idempotency-Key': key })
-
-    // Should return the cached first response
-    expect(second.status).toBe(201)
-    expect(second.data.id).toBe(first.data.id)
+    const again = await send('<p>First</p>')
+    expect([again.status, again.data.id]).toEqual([201, first.data.id])
+    expect((await send('<p>Another</p>')).status).toBe(422)
   })
 })
 

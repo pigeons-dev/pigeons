@@ -8,6 +8,7 @@ import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
+import { addTemplate } from './helpers/template.js'
 import type { Server } from 'node:http'
 
 let server: Server
@@ -28,10 +29,12 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = rawDrizzle(client, { schema }) as DB
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -96,9 +99,9 @@ describe('sequences', () => {
       const { status, data } = await post('/v1/sequences', {
         name: 'Onboarding',
         steps: [
-          { type: 'email', subject: 'Welcome!' },
+          { type: 'email', templateId: 'basic', subject: 'Welcome!' },
           { type: 'delay', delayDuration: '2d' },
-          { type: 'email', subject: 'Getting started' },
+          { type: 'email', templateId: 'basic', subject: 'Getting started' },
         ],
       })
       expect(status).toBe(201)
@@ -142,7 +145,7 @@ describe('sequences', () => {
     it('returns a sequence with steps', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Get Test',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       const { status, data } = await get(`/v1/sequences/${created.id}`)
       expect(status).toBe(200)
@@ -167,12 +170,12 @@ describe('sequences', () => {
     it('replaces steps on update', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Replace Steps',
-        steps: [{ type: 'email', subject: 'Old' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Old' }],
       })
       const { data } = await patch(`/v1/sequences/${created.id}`, {
         steps: [
           { type: 'delay', delayDuration: '1d' },
-          { type: 'email', subject: 'New' },
+          { type: 'email', templateId: 'basic', subject: 'New' },
         ],
       })
       expect(data.steps).toHaveLength(2)
@@ -183,7 +186,7 @@ describe('sequences', () => {
     it('rejects updating an active sequence', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Active Seq',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       await post(`/v1/sequences/${created.id}/activate`, {})
       const { status } = await patch(`/v1/sequences/${created.id}`, { name: 'Nope' })
@@ -195,7 +198,7 @@ describe('sequences', () => {
     it('activates a draft sequence with steps', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Activate Me',
-        steps: [{ type: 'email', subject: 'Welcome' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Welcome' }],
       })
       const { status, data } = await post(`/v1/sequences/${created.id}/activate`, {})
       expect(status).toBe(200)
@@ -211,7 +214,7 @@ describe('sequences', () => {
     it('rejects activating an already active sequence', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Already Active',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       await post(`/v1/sequences/${created.id}/activate`, {})
       const { status } = await post(`/v1/sequences/${created.id}/activate`, {})
@@ -223,7 +226,7 @@ describe('sequences', () => {
     it('pauses an active sequence', async () => {
       const { data: created } = await post('/v1/sequences', {
         name: 'Pause Me',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       await post(`/v1/sequences/${created.id}/activate`, {})
       const { status, data } = await post(`/v1/sequences/${created.id}/pause`, {})
@@ -242,13 +245,14 @@ describe('sequences', () => {
     it('enrolls a contact in an active sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `enroll-${Date.now()}@example.com`,
       })
 
       const { data: seq } = await post('/v1/sequences', {
         name: 'Enroll Test',
-        steps: [{ type: 'email', subject: 'Step 1' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Step 1' }],
       })
       await post(`/v1/sequences/${seq.id}/activate`, {})
 
@@ -263,6 +267,7 @@ describe('sequences', () => {
     it('rejects enrolling in a draft sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `draft-enroll-${Date.now()}@example.com`,
       })
@@ -275,7 +280,7 @@ describe('sequences', () => {
     it('rejects enrolling a nonexistent contact', async () => {
       const { data: seq } = await post('/v1/sequences', {
         name: 'No Contact',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       await post(`/v1/sequences/${seq.id}/activate`, {})
       const { status } = await post(`/v1/sequences/${seq.id}/enroll`, { contactId: 'ctc_nonexistent' })
@@ -287,13 +292,14 @@ describe('sequences', () => {
     it('lists enrollments for a sequence', async () => {
       const contactId = generateId('contact')
       await db.insert(schema.contacts).values({
+        organizationId: 'org_default',
         id: contactId,
         email: `list-enroll-${Date.now()}@example.com`,
       })
 
       const { data: seq } = await post('/v1/sequences', {
         name: 'List Enrollments',
-        steps: [{ type: 'email', subject: 'Hi' }],
+        steps: [{ type: 'email', templateId: 'basic', subject: 'Hi' }],
       })
       await post(`/v1/sequences/${seq.id}/activate`, {})
       await post(`/v1/sequences/${seq.id}/enroll`, { contactId })

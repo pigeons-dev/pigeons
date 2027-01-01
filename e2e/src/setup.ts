@@ -53,6 +53,14 @@ const e2eConfig: Config = {
 }
 
 export async function startAll() {
+  // A server that is installed somewhere already, with its own topics and bucket. Nothing is started then
+  if (process.env.E2E_SERVER_URL) {
+    ctx.baseUrl = ctx.publicUrl = process.env.E2E_SERVER_URL.replace(/\/+$/, '')
+    ctx.apiKey = process.env.E2E_SERVER_KEY!
+    const res = await fetch(`${ctx.baseUrl}/health`)
+    if (!res.ok) throw new Error(`${ctx.baseUrl} does not answer`)
+    return
+  }
   if (!process.env.PIGEONS_AWS_ACCESS_KEY_ID) {
     throw new Error('E2E requires AWS credentials. Copy .env.example to .env and fill in values.')
   }
@@ -124,6 +132,7 @@ export async function startAll() {
 }
 
 export async function stopAll() {
+  if (process.env.E2E_SERVER_URL) return
   const sns = makeSnsClient()
 
   if (inboundSubArn && inboundSubArn !== 'PendingConfirmation') {
@@ -148,9 +157,18 @@ function makeSnsClient() {
   })
 }
 
+class InUseError extends Error {}
+
 async function cleanStaleSubscriptions(sns: SNSClient, topicArn: string) {
   try {
     const list = await sns.send(new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }))
+    // A running server also gets its mail through a topic, and maybe through ngrok. Taking its subscription away
+    // would cut it off from its mail, so whoever still answers there is left alone, and nothing is run
+    for (const sub of list.Subscriptions ?? []) {
+      if (!sub.Endpoint?.startsWith('https://')) continue
+      const alive = await fetch(new URL('/health', sub.Endpoint), { signal: AbortSignal.timeout(5000) }).then((res) => res.ok, () => false)
+      if (alive) throw new InUseError(`A running server gets its mail through ${topicArn}. Give the tests topics of their own`)
+    }
     for (const sub of list.Subscriptions ?? []) {
       if (
         sub.Endpoint?.includes('ngrok') &&
@@ -160,8 +178,8 @@ async function cleanStaleSubscriptions(sns: SNSClient, topicArn: string) {
         await sns.send(new UnsubscribeCommand({ SubscriptionArn: sub.SubscriptionArn }))
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    if (err instanceof InUseError) throw err
   }
 }
 

@@ -39,6 +39,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,

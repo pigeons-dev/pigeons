@@ -42,8 +42,7 @@ contactsCommand
     const client = createClient(config)
 
     try {
-      const lookup = emailOrId.includes('@') ? encodeURIComponent(emailOrId) : emailOrId
-      const c = await client.get(`/v1/contacts/${lookup}`)
+      const c = await client.get(`/v1/contacts/${encodeURIComponent(emailOrId)}`)
       console.log(`Email:        ${c.email}`)
       console.log(`Name:         ${[c.firstName, c.lastName].filter(Boolean).join(' ') || ' -'}`)
       console.log(`Tags:         ${c.tags?.join(', ') || ' -'}`)
@@ -94,8 +93,7 @@ contactsCommand
     const client = createClient(config)
 
     try {
-      const lookup = emailOrId.includes('@') ? encodeURIComponent(emailOrId) : emailOrId
-      await client.delete(`/v1/contacts/${lookup}`)
+      await client.delete(`/v1/contacts/${encodeURIComponent(emailOrId)}`)
       console.log(`✓ Deleted contact: ${emailOrId}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -111,8 +109,7 @@ contactsCommand
     const client = createClient(config)
 
     try {
-      const lookup = emailOrId.includes('@') ? encodeURIComponent(emailOrId) : emailOrId
-      await client.post(`/v1/contacts/${lookup}/unsubscribe`, {})
+      await client.post(`/v1/contacts/${encodeURIComponent(emailOrId)}/unsubscribe`, {})
       console.log(`✓ Unsubscribed: ${emailOrId}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -130,7 +127,8 @@ contactsCommand
 
     try {
       const raw = readFileSync(csvPath, 'utf-8')
-      const lines = raw.trim().split('\n')
+      // A spreadsheet program puts a mark at the start and ends its lines with \r\n
+      const lines = raw.replace(/^\ufeff/, '').trim().split(/\r?\n/)
       if (lines.length < 2) {
         console.error('CSV must have a header row and at least one data row')
         process.exit(1)
@@ -172,7 +170,7 @@ contactsCommand
 
       for (let i = 0; i < contacts.length; i += batchSize) {
         const batch = contacts.slice(i, i + batchSize)
-        const result = await client.post('/v1/contacts/batch', { contacts: batch })
+        const result = await client.post('/v1/contacts/batch', batch)
         created += result.created
         skipped += result.skipped
       }
@@ -189,8 +187,13 @@ function parseCsvLine(line: string): string[] {
   let current = ''
   let inQuotes = false
 
-  for (const char of line) {
-    if (char === '"') {
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i]
+    if (char === '"' && inQuotes && line[i + 1] === '"') {
+      // Two quotes inside quotes stand for one
+      current += char
+      i++
+    } else if (char === '"') {
       inQuotes = !inQuotes
     } else if (char === ',' && !inQuotes) {
       result.push(current.trim())

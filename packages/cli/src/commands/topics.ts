@@ -36,7 +36,7 @@ topicsCommand
     const client = createClient(config)
 
     try {
-      const t = await client.get(`/v1/topics/${id}`)
+      const t = await client.get(`/v1/topics/${encodeURIComponent(id)}`)
       console.log(`ID:          ${t.id}`)
       console.log(`Name:        ${t.name}`)
       console.log(`Description: ${t.description ?? ' -'}`)
@@ -76,7 +76,7 @@ topicsCommand
     const client = createClient(config)
 
     try {
-      await client.delete(`/v1/topics/${id}`)
+      await client.delete(`/v1/topics/${encodeURIComponent(id)}`)
       console.log(`Deleted topic: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)

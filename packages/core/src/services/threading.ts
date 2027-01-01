@@ -1,42 +1,32 @@
 import { randomBytes } from 'node:crypto'
-import { eq, or, and, inArray } from 'drizzle-orm'
+import { eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { inboxMessages, threads } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 
 const MAX_REFERENCES = 20
 
-export function generateMessageId(domain: string, threadId?: string): string {
-  const random = randomBytes(8).toString('hex')
-  const ts = Date.now().toString(36)
-  if (threadId) {
-    const encoded = Buffer.from(threadId).toString('base64url')
-    return `<tid.${encoded}.${ts}.${random}@${domain}>`
-  }
-  return `<${ts}.${random}@${domain}>`
-}
+/** A message id as mail programs write it. Ids come from other people's mail and go into the headers of an answer */
+export const isMessageId = (value: unknown): value is string => typeof value === 'string' && /^<[^<>\s]{1,250}>$/.test(value)
 
 export function buildReferences(parentReferences: string[], parentMessageId: string): string[] {
-  const chain = [...parentReferences, parentMessageId]
+  const chain = [...parentReferences.filter(isMessageId), parentMessageId]
   if (chain.length <= MAX_REFERENCES) return chain
   return [chain[0], ...chain.slice(-(MAX_REFERENCES - 1))]
 }
 
-export function foldReferencesHeader(references: string[]): string {
-  if (references.length === 0) return ''
-  const lines: string[] = []
-  let current = references[0]
-  for (let i = 1; i < references.length; i++) {
-    if (current.length + 1 + references[i].length > 76) {
-      lines.push(current)
-      current = references[i]
-    } else {
-      current += ' ' + references[i]
-    }
-  }
-  lines.push(current)
-  return lines.join('\r\n ')
+/** The chain as one header. When it is too long for one, the first and the latest are what mail programs go by. */
+export function referencesHeader(references: string[]): string {
+  const room = 980
+  let latest = references.slice(1)
+  while (latest.length > 0 && [references[0], ...latest].join(' ').length > room) latest = latest.slice(1)
+  const line = [references[0], ...latest].join(' ')
+  return line.length <= room ? line : references[references.length - 1]
 }
+
+/** The SES id inside a Message-ID that SES wrote, or null for any other. */
+export const sesIdOf = (messageId: string): string | null => /^<([0-9a-z-]{20,100})@[a-z0-9-]+\.amazonses\.com>$/i.exec(messageId)?.[1] ?? null
 
 // Thread-Index: 22-byte base (6 bytes timestamp + 16 bytes GUID), base64-encoded
 // Child messages append 5-byte blocks for each reply level
@@ -51,6 +41,8 @@ export function generateThreadIndex(parentThreadIndex?: string): string {
     return buf.toString('base64')
   }
   const parent = Buffer.from(parentThreadIndex, 'base64')
+  // The parent comes from somebody's email. One that is not a thread index would only break the headers of the answer
+  if (!/^[A-Za-z0-9+/=]{28,700}$/.test(parentThreadIndex) || parent.length < 22 || (parent.length - 22) % 5 !== 0) return generateThreadIndex()
   const child = Buffer.alloc(parent.length + 5)
   parent.copy(child)
   const now = Date.now()
@@ -71,18 +63,9 @@ export function stripSubjectPrefix(subject: string): string {
   ).trim()
 }
 
-export function extractThreadIdFromMessageId(messageId: string): string | null {
-  const match = messageId.match(/<tid\.([A-Za-z0-9_-]+)\./)
-  if (!match) return null
-  try {
-    return Buffer.from(match[1], 'base64url').toString()
-  } catch {
-    return null
-  }
-}
-
 export async function resolveThread(
   db: DB,
+  organizationId: string,
   inboxId: string,
   opts: {
     inReplyTo?: string
@@ -100,36 +83,16 @@ export async function resolveThread(
   if (opts.references) candidateIds.push(...opts.references)
 
   if (candidateIds.length > 0) {
-    // Check for embedded thread IDs (our tid. format survives SES rewrite)
-    for (const id of candidateIds) {
-      const threadId = extractThreadIdFromMessageId(id)
-      if (threadId) {
-        const [existing] = await db
-          .select()
-          .from(threads)
-          .where(and(eq(threads.id, threadId), eq(threads.inboxId, inboxId)))
-          .limit(1)
-        if (existing) return { threadId, isNew: false }
-      }
-    }
-
-    // Match against stored messageId or sesMessageId on inbox_messages
-    const matches = await db
-      .select({ threadId: inboxMessages.threadId })
-      .from(inboxMessages)
-      .where(
-        and(
-          eq(inboxMessages.inboxId, inboxId),
-          or(
-            inArray(inboxMessages.messageId, candidateIds),
-            inArray(inboxMessages.sesMessageId, candidateIds),
-          ),
-        ),
-      )
-      .limit(1)
-
-    if (matches.length > 0 && matches[0].threadId) {
-      return { threadId: matches[0].threadId, isNew: false }
+    // An answer to a message of ours names the id that SES gave it
+    const sesIds = [...candidateIds, ...candidateIds.map(sesIdOf).filter((id): id is string => id !== null)]
+    // Two questions, each of which an index answers. Asked as one, SQLite would read the whole mailbox
+    for (const known of [inArray(inboxMessages.messageId, candidateIds), inArray(inboxMessages.sesMessageId, sesIds)]) {
+      const [match] = await db
+        .select({ threadId: inboxMessages.threadId })
+        .from(inboxMessages)
+        .where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), isNotNull(inboxMessages.threadId), known))
+        .limit(1)
+      if (match?.threadId) return { threadId: match.threadId, isNew: false }
     }
   }
 
@@ -142,18 +105,14 @@ export async function resolveThread(
       email.toLowerCase(),
     )
     if (normalized.length > 0 && outsideParties.length > 0) {
-      const allThreads = await db
-        .select()
+      const takesPart = sql`exists (select 1 from json_each(${threads.participants}) where ${inArray(sql`lower(json_extract(value, '$.email'))`, outsideParties)})`
+      const [same] = await db
+        .select({ id: threads.id })
         .from(threads)
-        .where(eq(threads.inboxId, inboxId))
-
-      for (const t of allThreads) {
-        if (!t.subject || stripSubjectPrefix(t.subject) !== normalized) continue
-        const participants = (t.participants ?? []).map((p) => p.email.toLowerCase())
-        if (outsideParties.some((email) => participants.includes(email))) {
-          return { threadId: t.id, isNew: false }
-        }
-      }
+        .where(inOrganization(threads, organizationId, eq(threads.inboxId, inboxId), eq(threads.subjectKey, normalized), takesPart))
+        .orderBy(sql`rowid`)
+        .limit(1)
+      if (same) return { threadId: same.id, isNew: false }
     }
   }
 
@@ -165,9 +124,11 @@ export async function resolveThread(
   ]
 
   await db.insert(threads).values({
+    organizationId: organizationId,
     id: threadId,
     inboxId,
     subject: opts.subject ?? null,
+    subjectKey: opts.subject ? stripSubjectPrefix(opts.subject) : null,
     participants,
     messageCount: 0,
   })
@@ -177,10 +138,11 @@ export async function resolveThread(
 
 export async function incrementThreadCount(
   db: DB,
+  organizationId: string,
   threadId: string,
   participantEmail?: string,
 ) {
-  const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1)
+  const [thread] = await db.select().from(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId))).limit(1)
   if (!thread) return
 
   const participants = thread.participants ?? []
@@ -195,5 +157,28 @@ export async function incrementThreadCount(
       lastMessageAt: new Date().toISOString(),
       participants,
     })
-    .where(eq(threads.id, threadId))
+    .where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
+}
+
+/**
+ * Notes the subject without its prefixes for conversations from before that was stored. Runs at every start, and finds
+ * nothing after the first one.
+ */
+export async function noteSubjects(db: DB): Promise<void> {
+  for (;;) {
+    const rows = await db
+      .select({ id: threads.id, organizationId: threads.organizationId, subject: threads.subject, updatedAt: threads.updatedAt })
+      .from(threads)
+      // cross-organization: startup upgrade over every organization
+      .where(sql`${threads.subjectKey} is null and ${threads.subject} is not null`)
+      .limit(500)
+    if (rows.length === 0) return
+    // the conversation itself did not change, so it keeps its time of last update
+    const noted = rows.map((row) =>
+      db.update(threads).set({ subjectKey: stripSubjectPrefix(row.subject!), updatedAt: row.updatedAt }).where(inOrganization(threads, row.organizationId, eq(threads.id, row.id))),
+    )
+    // Together, because every write on its own waits for the disk
+    await db.batch([noted[0], ...noted.slice(1)])
+    if (rows.length < 500) return
+  }
 }

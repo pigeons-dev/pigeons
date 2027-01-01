@@ -1,8 +1,27 @@
 import { Command } from 'commander'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { resolveConfig } from '../config.js'
 import { createClient } from '../client.js'
+
+interface Template {
+  slug: string
+  name: string
+  version: number
+  body: string
+}
+
+/** Every template, page after page. */
+async function allTemplates(client: ReturnType<typeof createClient>): Promise<Template[]> {
+  const all: Template[] = []
+  let cursor: string | null = null
+  do {
+    const page: { data: Template[]; has_more: boolean; next_cursor?: string | null } = await client.get(`/v1/templates${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
+    all.push(...page.data)
+    cursor = page.has_more ? (page.next_cursor ?? null) : null
+  } while (cursor)
+  return all
+}
 
 export const templatesCommand = new Command('templates').description('Manage templates')
 
@@ -14,12 +33,12 @@ templatesCommand
     const client = createClient(config)
 
     try {
-      const result = await client.get('/v1/templates')
-      if (result.data.length === 0) {
+      const all = await allTemplates(client)
+      if (all.length === 0) {
         console.log('No templates found')
         return
       }
-      for (const tpl of result.data) {
+      for (const tpl of all) {
         console.log(`  ${tpl.slug.padEnd(30)} v${tpl.version}  ${tpl.name}`)
       }
     } catch (err) {
@@ -36,7 +55,7 @@ templatesCommand
     const client = createClient(config)
 
     try {
-      const tpl = await client.get(`/v1/templates/${slug}`)
+      const tpl = await client.get(`/v1/templates/${encodeURIComponent(slug)}`)
       console.log(`Name:    ${tpl.name}`)
       console.log(`Slug:    ${tpl.slug}`)
       console.log(`Subject: ${tpl.subject}`)
@@ -68,15 +87,18 @@ templatesCommand
       for (const file of files) {
         const source = readFileSync(file, 'utf-8')
         const slug = opts.slug ?? basename(file, extname(file))
-        const name = opts.name ?? slug
-        const subject = opts.subject ?? `{{subject}}`
+        const at = `/v1/templates/${encodeURIComponent(slug)}`
+        const there = await client.get(at).then(() => true, (err: { status?: number }) => {
+          if (err.status === 404) return false
+          throw err
+        })
 
-        try {
-          await client.get(`/v1/templates/${slug}`)
-          const result = await client.patch(`/v1/templates/${slug}`, { body: source, name, subject })
+        if (there) {
+          // A name and a subject that are not given stay as they are on the server
+          const result = await client.patch(at, { body: source, name: opts.name, subject: opts.subject })
           console.log(`  ✓ updated  ${slug}  (v${result.version})`)
-        } catch {
-          const result = await client.post('/v1/templates', { slug, name, subject, body: source })
+        } else {
+          const result = await client.post('/v1/templates', { slug, name: opts.name ?? slug, subject: opts.subject ?? '{{subject}}', body: source })
           console.log(`  ✓ created  ${slug}  (v${result.version})`)
         }
       }
@@ -92,17 +114,18 @@ templatesCommand
   .action(async (path) => {
     const config = resolveConfig()
     const client = createClient(config)
-    const { writeFileSync, mkdirSync } = await import('node:fs')
 
     try {
       mkdirSync(path, { recursive: true })
-      const result = await client.get('/v1/templates')
-      for (const tpl of result.data) {
+      const all = await allTemplates(client)
+      for (const tpl of all) {
+        // The name comes from the server, and must stay a name in this folder
+        if (!/^[a-z0-9-]+$/.test(tpl.slug)) throw new Error(`The server has a template whose name cannot be a file: ${tpl.slug}`)
         const file = join(path, `${tpl.slug}.tsx`)
         writeFileSync(file, tpl.body)
         console.log(`  ✓ ${tpl.slug} → ${file}`)
       }
-      console.log(`\nPulled ${result.data.length} template(s)`)
+      console.log(`\nPulled ${all.length} template(s)`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
       process.exit(1)
@@ -119,7 +142,7 @@ templatesCommand
 
     try {
       const data = opts.data ? JSON.parse(opts.data) : undefined
-      const result = await client.post(`/v1/templates/${slug}/preview`, { data })
+      const result = await client.post(`/v1/templates/${encodeURIComponent(slug)}/preview`, { data })
       console.log(`Subject: ${result.subject}\n`)
       console.log('--- HTML ---')
       console.log(result.html)
@@ -139,7 +162,7 @@ templatesCommand
     const client = createClient(config)
 
     try {
-      await client.delete(`/v1/templates/${slug}`)
+      await client.delete(`/v1/templates/${encodeURIComponent(slug)}`)
       console.log(`✓ Deleted template: ${slug}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -148,7 +171,6 @@ templatesCommand
   })
 
 function getTemplateFiles(path: string): string[] {
-  const { statSync } = require('node:fs')
   const stat = statSync(path)
 
   if (stat.isFile()) return [path]

@@ -7,10 +7,16 @@ import {
 } from 'quickjs-emscripten-core'
 import quickJsVariant from '@jitl/quickjs-wasmfile-release-sync'
 import { ValidationError } from '../utils/errors.js'
+import { renderInWorker } from './render-pool.js'
 
 // Template code is untrusted. It runs inside QuickJS compiled to WebAssembly, a separate JavaScript engine with no
 // access to Node (no process, require, network or file system). There it only builds a description of the email as
 // plain data. The real React Email components are created from that data here, outside the sandbox.
+//
+// The data a template is filled with is untrusted too: in a customer's product it often holds what their users typed.
+// Turning it into HTML can take minutes and gigabytes (a long text in a Markdown or CodeBlock component), so all of
+// this runs in a worker thread that is stopped when it takes too long: see render-pool.ts. Only renderTemplateHere
+// does the work, and only the worker calls it.
 
 const TIMEOUT_MS = 1000
 const MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
@@ -99,12 +105,10 @@ export function isJsxTemplate(source: string): boolean {
 
 /** Replaces {{name}} with the matching value from data. Placeholders without a value are left as they are. */
 export function fillPlaceholders(text: string, data: Record<string, unknown>): string {
-  let filled = text
-  for (const [key, value] of Object.entries(data)) {
-    if (value == null) continue
-    filled = filled.split(`{{${key}}}`).join(String(value))
-  }
-  return filled
+  // One pass: a value that itself holds {{name}} is not filled in again with somebody else's value
+  return text.replace(/\{\{([^{}]+)\}\}/g, (placeholder, key: string) =>
+    Object.hasOwn(data, key) && data[key] != null ? String(data[key]) : placeholder,
+  )
 }
 
 function escapeHtml(value: unknown): string {
@@ -147,6 +151,7 @@ export async function renderForContact(
   data: Record<string, unknown>,
   contact: TemplateContact,
   unsubscribeLink: string | null,
+  owner?: string,
 ): Promise<{ subject: string; html: string }> {
   const fields = contactFields(contact)
   const unsubscribeUrl = unsubscribeLink ?? ''
@@ -157,17 +162,34 @@ export async function renderForContact(
   if (!template.body) return { subject, html: '' }
 
   if (isJsxTemplate(template.body)) {
-    const { html } = await renderTemplate(template.body, { ...data, ...fields, unsubscribeUrl })
+    const { html } = await renderTemplate(template.body, { ...data, ...fields, unsubscribeUrl }, owner)
     return { subject, html }
   }
 
   const escaped = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, escapeHtml(value)]))
-  const { html } = await renderTemplate(template.body, { ...data, ...escaped, unsubscribeUrl })
+  const { html } = await renderTemplate(template.body, { ...data, ...escaped, unsubscribeUrl }, owner)
   return { subject, html }
 }
 
-/** Renders a template of either kind to the HTML and plain-text bodies of an email. */
-export async function renderTemplate(
+/**
+ * Renders a template of either kind to the HTML and plain-text bodies of an email. `owner` is the organization it
+ * is rendered for: each one waits in its own line, so one with many slow templates does not hold up the others.
+ */
+export function renderTemplate(
+  source: string,
+  data: Record<string, unknown> = {},
+  owner = 'default',
+): Promise<{ html: string; text: string }> {
+  return renderInWorker(source, data, owner)
+}
+
+/** Loads what rendering needs, so that the first template does not pay for it. */
+export async function warmUp(): Promise<void> {
+  await Promise.all([loadReactEmail(), loadQuickJs()])
+}
+
+/** Does the rendering, in the thread it is called from. It can take as long as the template and its data make it. */
+export async function renderTemplateHere(
   source: string,
   data: Record<string, unknown> = {},
 ): Promise<{ html: string; text: string }> {

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 
+vi.mock('@aws-sdk/client-sesv2', async () => (await import('./helpers/ses.js')).mockSes())
+
 vi.mock('../utils/url-validation.js', () => ({
   validateWebhookUrl: vi.fn().mockResolvedValue(undefined),
   fetchWebhook: (url: string, init?: RequestInit) => fetch(url, init),
@@ -11,6 +13,7 @@ import * as schema from '../db/schema.js'
 import { createApp } from '../app.js'
 import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
+import { ses } from './helpers/ses.js'
 import type { Config } from '../config.js'
 import type { Server } from 'node:http'
 
@@ -51,6 +54,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -575,15 +579,15 @@ describe('send inbox message validation', () => {
   })
 
   it('accepts array of to addresses', async () => {
-    // Will fail at SES level since we're using test credentials,
-    // but the validation should pass
+    ses.sent.length = 0
     const { status } = await post(`/v1/inboxes/${inboxId}/messages`, {
       to: ['a@example.com', 'b@example.com'],
       subject: 'Multi-recipient',
       text: 'Hello all',
     })
-    // Will be 500 because SES isn't real, but should not be 400
-    expect(status).not.toBe(400)
+    expect(status).toBe(201)
+    expect(ses.sent).toHaveLength(1)
+    expect(ses.sent[0].Destination.ToAddresses).toEqual(['a@example.com', 'b@example.com'])
   })
 
   it('rejects reply to non-existent message', async () => {

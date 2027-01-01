@@ -62,7 +62,7 @@ export async function sendInboundTestEmail(opts: {
           ],
         },
       },
-      ConfigurationSetName: 'pigeons-tracking',
+      ConfigurationSetName: process.env.E2E_CONFIGURATION_SET ?? 'pigeons-tracking',
     }),
   )
   return result.MessageId!

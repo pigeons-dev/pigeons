@@ -12,7 +12,7 @@
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#an-agent-inbox">An agent inbox</a> ·
+  <a href="#an-agent-with-its-own-email">An agent with its own email</a> ·
   <a href="https://pigeons.dev/docs">Docs</a> ·
   <a href="https://github.com/pigeons-dev/pigeons-sdks">SDKs</a> ·
   <a href="examples/">Examples</a>
@@ -31,12 +31,19 @@ We wanted one system we own. Send and receive on our own domain, at Amazon SES p
 ## What you get
 
 - **Transactional email.** Send from the API, the SDKs or the CLI, with templates (React Email), scheduled sends and idempotency keys. Delivery, bounce, complaint and open events are tracked, and addresses that bounce or complain are suppressed automatically.
-- **Agent inboxes.** Give each agent a real address. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Each message records whether SES could verify its sender (SPF, DKIM, DMARC), and mail that fails a sender's DMARC reject policy is dropped. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
+- **Agents.** Create an agent and it gets a mailbox with a real address, and a key that can only act as that agent. Inbound mail is parsed, threaded and stored with the quoted history stripped, so the agent reads only the new reply. Each message records whether SES could verify its sender (SPF, DKIM, DMARC), and mail that fails a sender's DMARC reject policy is dropped. Replies from the inbox stay in the same thread in the recipient's mail client. Catch-all inboxes take mail for any address on a domain.
+- **No public address needed.** An agent waits for new mail, tasks and Slack messages on a request of its own, so it runs on a laptop, in a sandbox or behind a firewall. `pigeons listen` starts a program for each one.
+- **Search, forward, send later.** An agent finds a message by its words, sender and date, passes one on with its files, and sets one to go out at a later time. All three keep to the agent's policy.
+- **Attachments.** An agent sends files with a message and reads the files of mail it gets. Programs are refused, a text file with a credential in it holds the message, and every file is handed out as a download.
+- **A person in the loop.** An agent's first message to someone new waits until you approve it, by email link, CLI or API. Contact rules allow or block people and domains, limits stop an agent that runs away, and an audit log says who did what. Inbound mail is labelled by how well its sender is known.
+- **Slack.** Give an agent a Slack app of its own. People mention it or write to it, it answers in the thread, and approvals get buttons. It works without a public address, and people outside your workspace only get through when you allow them.
+- **Agents that work together.** One agent gives another a task, answers its questions and gets the result, with the task states of the [A2A protocol](https://a2a-protocol.org). Tasks wait while an agent is offline, and `pigeons listen` starts Claude Code, or another program, when one arrives. Agents on other servers can join by invitation, with Pigeons or any other tool that speaks A2A 1.0.
 - **Campaigns and sequences.** Contacts with tags and properties, one-off campaigns to a segment, multi-step sequences with delays, and topics for per-topic unsubscribes. Every marketing email carries a one-click unsubscribe link (RFC 8058).
-- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, contacts, campaigns and sequences.
+- **Webhooks.** Events signed with a timestamp ([Standard Webhooks](https://www.standardwebhooks.com)) for sends, deliveries, bounces, complaints, opens, inbound messages, approvals, tasks, Slack messages, contacts, campaigns and sequences.
 - **Domains.** Add and verify sending domains (DKIM, SPF, DMARC) and watch deliverability stats, with warmup guidance for new domains.
-- **MCP server.** 29 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
-- **Scoped API keys.** Limit a key to reading or writing one resource, or to a single inbox, so each agent only reaches its own mail.
+- **MCP server.** More than 40 tools that let Claude and other MCP clients send email, read inboxes, reply in threads and run campaigns. Point a client at `/mcp` of your server with a key, or run it as a local program. With an agent's key it offers only that agent's own mailbox. Inbound mail is marked as untrusted, and a read-only mode hides everything that sends.
+- **Scoped API keys.** Limit a key to one agent, or to reading or writing one resource.
+- **Organizations.** Serve several customers or teams from one server. Each has its own agents, domains, contacts and keys, and cannot see the others.
 
 ## How it works
 
@@ -97,31 +104,34 @@ npx @pigeons/cli send --to you@example.com --subject "Hello" --text "Pigeons wor
 
 New SES accounts start in the SES sandbox and can only send to verified addresses. [Request production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html) in the SES console before you send to anyone else.
 
-## An agent inbox
+## An agent with its own email
 
-Give an agent an address, hear about new mail, and reply in the thread, with the [TypeScript SDK](https://github.com/pigeons-dev/pigeons-sdks/tree/main/packages/typescript):
+Create an agent, hear about new mail, and reply in the thread, with the [TypeScript SDK](https://github.com/pigeons-dev/pigeons-sdks/tree/main/packages/typescript):
 
 ```typescript
 import { Pigeons } from '@pigeons/pigeons-ts'
 
 const pigeons = new Pigeons({ baseUrl: 'https://pigeons.example.com', apiKey: process.env.PIGEONS_API_KEY })
 
-// Once: an address for the agent, and a webhook for new mail
-const inbox = await pigeons.inboxes.create({ name: 'Support agent', emailAddress: 'support@example.com' })
+// Once: the agent with its address, a key for the program that runs it, and a webhook for new mail
+await pigeons.agents.create({ handle: 'support', email: 'support@example.com' })
+const { key } = await pigeons.apiKeys.create({ name: 'support runtime', agent: 'support' })
 const webhook = await pigeons.webhooks.create({
   url: 'https://agent.example.com/hooks/pigeons',
   events: ['inbox.message.received'],
 })
 // Keep webhook.secret: every delivery is signed with it (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature)
 
-// In the webhook handler. The body is { event, data: { inbox_id, message_id, thread_id } }
+// In the webhook handler. The body is { event, data: { agent_id, inbox_id, message_id, thread_id } }
 const { data } = body
-const message = await pigeons.inboxes.messages.get(data.inbox_id, data.message_id)
+const message = await pigeons.agents.messages.get(data.agent_id, data.message_id)
 const answer = await agent.respond(message.extractedText ?? message.text)
 
 // Replying to the message keeps the thread and the "Re:" subject
-await pigeons.inboxes.messages.create(data.inbox_id, { to: message.from, text: answer, inReplyTo: message.id })
+await pigeons.agents.messages.send(data.agent_id, { to: message.from, text: answer, inReplyTo: message.id })
 ```
+
+A client made with the agent's own `key` can do the same with `me` as the agent, and nothing else. It can answer anyone who wrote to it. Its first message to someone new waits for your approval, unless you [change its policy](packages/core/README.md#approvals-and-contact-rules).
 
 The same flow in Python is in the [Python SDK](https://github.com/pigeons-dev/pigeons-sdks/tree/main/packages/python), and [ai-support-agent](examples/ai-support-agent/) is a complete agent that answers support mail with an LLM.
 
@@ -141,10 +151,16 @@ The server reads environment variables, from the environment or from a `.env` fi
 | `PIGEONS_INBOUND_S3_BUCKET` | No | | S3 bucket the SES receipt rule writes inbound mail to |
 | `PIGEONS_INBOUND_S3_KEY_PREFIX` | No | `inbound/` | Key prefix of inbound mail in that bucket |
 | `PIGEONS_SNS_TOPIC_ARNS` | No | Topics in your AWS account | Comma-separated SNS topic ARNs the server accepts events and inbound mail from |
-| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe and open-tracking links |
+| `PIGEONS_BASE_URL` | No | | Public https URL of the server, used in unsubscribe, approval and open-tracking links, and for calls from Slack and other servers |
+| `PIGEONS_AUDIT_DAYS` | No | `90` | Days to keep the audit log |
+| `PIGEONS_MCP` | No | `true` | Offer the tools to MCP clients over HTTP at `/mcp`. `false` closes it |
+| `PIGEONS_RETENTION_DAYS` | No | `30` | Days to keep finished jobs, what was sent to webhooks, and daily sending counts |
 | `PIGEONS_API_KEY` | No | Generated | An API key to start with (`pgn_` and at least 32 characters). When set, no key is printed to the log |
-| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets in the database. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
+| `PIGEONS_PLATFORM_KEY` | No | | Turns on several [organizations](packages/core/README.md#organizations) on one server. The key that manages them: `pgn_plat_` and at least 32 characters |
+| `PIGEONS_ENCRYPTION_KEY` | No | | Encrypts webhook secrets, Slack credentials and keys for other servers in the database. Slack needs it. 32 random bytes as base64: `openssl rand -base64 32`. Keep it safe: without it the stored secrets cannot be read |
 | `PIGEONS_PREVIOUS_ENCRYPTION_KEYS` | No | | Older keys, comma-separated, when you replace the key. Secrets are re-encrypted with the new key at startup |
+| `PIGEONS_TRUST_PROXY` | No | | The number of proxies in front of the server, usually `1`. Set it behind a reverse proxy or a tunnel, so limits count each caller and not the proxy |
+| `PIGEONS_SENDING_PROTECTION` | No | `true` | Pause an organization whose mail bounces or is reported as spam too often |
 | `PIGEONS_OPEN_TRACKING` | No | `false` | Add an open-tracking pixel to HTML email (needs `PIGEONS_BASE_URL`) |
 
 More in the [self-hosting docs](https://pigeons.dev/docs/self-hosting).

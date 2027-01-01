@@ -34,11 +34,11 @@ beforeAll(async () => {
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
-  await db.insert(schema.apiKeys).values({ id: generateId('apiKey'), name: 'Test', prefix, hash, scopes: null })
-  await db.insert(schema.inboxes).values({ id: inboxId, name: 'Filters', emailAddress: 'filters@mail.example.com' })
+  await db.insert(schema.apiKeys).values({ organizationId: 'org_default', id: generateId('apiKey'), name: 'Test', prefix, hash, scopes: null })
+  await db.insert(schema.inboxes).values({ organizationId: 'org_default', id: inboxId, name: 'Filters', emailAddress: 'filters@mail.example.com' })
 
   for (const threadId of ['thr_one', 'thr_two']) {
-    await db.insert(schema.threads).values({ id: threadId, inboxId, subject: threadId, participants: [], messageCount: 0 })
+    await db.insert(schema.threads).values({ organizationId: 'org_default', id: threadId, inboxId, subject: threadId, participants: [], messageCount: 0 })
   }
   const messages = [
     { id: 'imsg_a', threadId: 'thr_one', labels: ['billing', 'urgent'] },
@@ -47,6 +47,7 @@ beforeAll(async () => {
   ]
   for (const message of messages) {
     await db.insert(schema.inboxMessages).values({
+      organizationId: 'org_default',
       ...message,
       inboxId,
       direction: 'inbound',

@@ -1,50 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
-  generateMessageId,
   buildReferences,
-  foldReferencesHeader,
+  referencesHeader,
+  sesIdOf,
   generateThreadIndex,
   stripSubjectPrefix,
-  extractThreadIdFromMessageId,
 } from '../services/threading.js'
-
-describe('generateMessageId', () => {
-  it('generates valid message IDs with angle brackets', () => {
-    const id = generateMessageId('example.com')
-    expect(id).toMatch(/^<[^@]+@example\.com>$/)
-  })
-
-  it('embeds thread ID when provided', () => {
-    const id = generateMessageId('example.com', 'thr_abc123')
-    expect(id).toContain('tid.')
-    expect(id).toMatch(/@example\.com>$/)
-  })
-
-  it('generates unique IDs', () => {
-    const ids = new Set(Array.from({ length: 100 }, () => generateMessageId('example.com')))
-    expect(ids.size).toBe(100)
-  })
-})
-
-describe('extractThreadIdFromMessageId', () => {
-  it('extracts thread ID from tid. format', () => {
-    const threadId = 'thr_abc123'
-    const msgId = generateMessageId('example.com', threadId)
-    const extracted = extractThreadIdFromMessageId(msgId)
-    expect(extracted).toBe(threadId)
-  })
-
-  it('returns null for non-tid message IDs', () => {
-    const msgId = generateMessageId('example.com')
-    expect(extractThreadIdFromMessageId(msgId)).toBeNull()
-  })
-
-  it('returns null for SES-style message IDs', () => {
-    expect(
-      extractThreadIdFromMessageId('<0100017c3d@us-east-1.amazonses.com>'),
-    ).toBeNull()
-  })
-})
 
 describe('buildReferences', () => {
   it('appends parent ID to chain', () => {
@@ -66,16 +27,22 @@ describe('buildReferences', () => {
   })
 })
 
-describe('foldReferencesHeader', () => {
-  it('returns empty string for empty array', () => {
-    expect(foldReferencesHeader([])).toBe('')
+describe('referencesHeader', () => {
+  it('names the whole chain when there is room, and otherwise the first and the latest', () => {
+    expect(referencesHeader(['<a@x.example>', '<b@x.example>'])).toBe('<a@x.example> <b@x.example>')
+    const chain = Array.from({ length: 20 }, (_, i) => `<${String(i).padStart(3, '0')}${'x'.repeat(90)}@example.com>`)
+    const line = referencesHeader(chain)
+    expect(line.length).toBeLessThanOrEqual(985)
+    expect([line.startsWith(chain[0]), line.endsWith(chain[19]), line.split(' ').every((id) => chain.includes(id))]).toEqual([true, true, true])
+    expect(referencesHeader([`<${'a'.repeat(245)}@x>`])).toHaveLength(249)
   })
+})
 
-  it('folds long chains at message ID boundaries', () => {
-    const refs = Array.from({ length: 5 }, (_, i) => `<msg${i}.longid12345@example.com>`)
-    const folded = foldReferencesHeader(refs)
-    expect(folded).toContain('<msg0')
-    expect(folded).toContain('<msg4')
+describe('sesIdOf', () => {
+  it('takes the id out of a Message-ID that SES wrote, in any region, and out of no other', () => {
+    const id = '010001a2c3f3e722-ce39b047-5f21-443a-85ba-708bf63f816f-000000'
+    expect([`<${id}@email.amazonses.com>`, `<${id}@eu-west-1.amazonses.com>`].map(sesIdOf)).toEqual([id, id])
+    expect([id, `<${id}@example.com>`, `<${id}@email.amazonses.com.evil.example>`, '<@email.amazonses.com>', ''].map(sesIdOf)).toEqual([null, null, null, null, null])
   })
 })
 

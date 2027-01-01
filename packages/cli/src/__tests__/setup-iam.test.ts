@@ -21,12 +21,14 @@ describe('serverPolicy', () => {
     expect(actions).toContain('s3:GetObject')
     for (const action of actions) expect(action).not.toMatch(/\*|Create(Bucket|Topic|ReceiptRule)|iam:/)
     expect(policy.Statement[0].Resource).toBe('arn:aws:ses:us-east-1:123456789012:*')
-    expect(policy.Statement[1].Resource).toBe('arn:aws:s3:::inbound-bucket/inbound/*')
+    expect(policy.Statement[2].Resource).toBe('arn:aws:s3:::inbound-bucket/inbound/*')
+    // The one statement for the whole account only reads its settings
+    expect(policy.Statement.filter((statement: any) => statement.Resource === '*').map((statement: any) => statement.Action)).toEqual(['ses:GetAccount'])
   })
 
   it('leaves out S3 when inbound mail is not set up', () => {
     const policy = serverPolicy({ region: 'us-east-1', accountId: '123456789012' })
-    expect(policy.Statement).toHaveLength(1)
+    expect(policy.Statement.flatMap((statement: any) => statement.Action).join(' ')).not.toContain('s3:')
   })
 })
 

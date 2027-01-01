@@ -307,7 +307,7 @@ async function release(args, { first = false } = {}) {
     for (const pkg of packages().filter((p) => p.registry === 'npm')) {
       if (dryRun) console.log(`  Would publish ${pkg.name}@${version}`)
       else if ((await registryInfo(pkg))?.has(version)) console.log(`  ${pkg.name}@${version} is already on npm.`)
-      else exec('npm', ['publish', '--access', 'public'], { cwd: pkg.dir })
+      else publishPackage(pkg)
     }
     // npm takes a few minutes to show a new package. Wait for it, so CI sees the versions as published
     if (!dryRun) {
@@ -471,13 +471,55 @@ function verifyTag(tag) {
 }
 
 // CI: publish each npm package whose version is not on npm yet
+/**
+ * A package's manifest as it goes to npm. While they are developed, the packages of this repository name each other
+ * with a `workspace:` range, which npm does not know. For the upload such a range is written as the version it
+ * stands for. All packages here share one version, so that is the version being released.
+ */
+function manifestToPublish(pkg) {
+  const manifest = readJson(join(pkg.dir, 'package.json'))
+  let changed = false
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+      if (!String(range).startsWith('workspace:')) continue
+      const local = packages().find((other) => other.name === name)
+      if (!local) fail(`${pkg.name} depends on ${name}, which is not one of the packages released here.`)
+      manifest[field][name] = `^${local.version}`
+      changed = true
+    }
+  }
+  return { manifest, changed }
+}
+
+function publishPackage(pkg) {
+  const file = join(pkg.dir, 'package.json')
+  const original = readFileSync(file, 'utf8')
+  const { manifest, changed } = manifestToPublish(pkg)
+  if (changed) writeJson(file, manifest)
+  try {
+    exec('npm', ['publish', '--access', 'public'], { cwd: pkg.dir })
+  } finally {
+    // The file in the repository keeps its `workspace:` range
+    if (changed) writeFileSync(file, original)
+  }
+}
+
 async function publishNpm() {
   for (const pkg of packages().filter((p) => p.registry === 'npm')) {
     if ((await registryInfo(pkg))?.has(pkg.version)) {
       console.log(`${pkg.name}@${pkg.version} is already on npm, skipping.`)
       continue
     }
-    exec('npm', ['publish', '--access', 'public'], { cwd: pkg.dir })
+    publishPackage(pkg)
+  }
+}
+
+/** Shows what each package would tell npm it needs, to check before a release. */
+function showManifests() {
+  for (const pkg of packages().filter((p) => p.registry === 'npm')) {
+    const { manifest } = manifestToPublish(pkg)
+    const own = Object.entries(manifest.dependencies ?? {}).filter(([name]) => packages().some((other) => other.name === name))
+    console.log(`${pkg.name}@${pkg.version}: ${own.length ? own.map(([name, range]) => `${name} ${range}`).join(', ') : 'needs none of the other packages'}`)
   }
 }
 
@@ -489,6 +531,7 @@ const commands = {
   first: () => release(args, { first: true }),
   'verify-tag': () => verifyTag(args[0]),
   'publish-npm': publishNpm,
+  manifests: showManifests,
   notes: () => console.log(changelogNotes(args[0]) || `Release ${args[0]}.`),
 }
 if (!commands[command]) fail(`Unknown command "${command ?? ''}". Use one of: ${Object.keys(commands).join(', ')}.`)

@@ -1,0 +1,1 @@
+ALTER TABLE `organizations` ADD `message_retention_days` integer;

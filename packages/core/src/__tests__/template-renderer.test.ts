@@ -163,3 +163,42 @@ describe('renderForContact', () => {
     expect(html).toContain('href="https://pigeons.example.com/v1/u/tok"')
   })
 })
+
+describe('a template or its data made to be expensive', () => {
+  const markdown = 'function Template({ text }) { return <Html><Body><Markdown>{text}</Markdown></Body></Html> }'
+  const small = 'function Template() { return <Html><Body><Text>Hi</Text></Body></Html> }'
+  // In a product this is what a user typed into a form. It took more than two minutes to render
+  const hostile = { text: '['.repeat(200_000) + '*'.repeat(200_000) }
+
+  it('is stopped, while the server goes on answering and other organizations are served', async () => {
+    let longestPause = 0
+    let last = Date.now()
+    const clock = setInterval(() => {
+      longestPause = Math.max(longestPause, Date.now() - last)
+      last = Date.now()
+    }, 20)
+    const order: string[] = []
+    const slow = ['first', 'second'].map((name) =>
+      renderTemplate(markdown, hostile, 'org_a').then(() => 'rendered', (err: Error) => (order.push(name), err.message)),
+    )
+    // Asked for last, and served after the first slow one, not after both
+    const other = await renderTemplate(small, {}, 'org_b')
+    order.push('other organization')
+    expect(other.html).toContain('Hi')
+    expect(await Promise.all(slow)).toEqual([
+      'Template failed to render: took longer than 3 seconds',
+      'Template failed to render: took longer than 3 seconds',
+    ])
+    expect(order).toEqual(['first', 'other organization', 'second'])
+    clearInterval(clock)
+    // Far below the minutes it would stand still, and above what a slow machine pauses by itself
+    expect(longestPause).toBeLessThan(10_000)
+    expect((await renderTemplate(small, {}, 'org_a')).html).toContain('Hi')
+  }, 90_000)
+
+  it('answers a mistake in a template as a mistake, not as a server error', async () => {
+    await expect(renderTemplate('function Template() { return <div style="color: red">x</div> }')).rejects.toMatchObject({
+      statusCode: 400, code: 'template_error',
+    })
+  })
+})

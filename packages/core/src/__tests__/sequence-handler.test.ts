@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import * as schema from '../db/schema.js'
 import { generateId } from '../utils/id.js'
 import { handleProcessSequenceStep } from '../workers/handlers/process-sequence-step.js'
+import { addTemplate } from './helpers/template.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
 
@@ -24,25 +25,29 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = drizzle(client, { schema })
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 })
 
-vi.mock('../services/email-sender.js', () => ({
+vi.mock('../services/email-sender.js', async (original) => ({
+  ...(await original<typeof import('../services/email-sender.js')>()),
   sendEmail: vi.fn().mockResolvedValue({ messageId: 'ses_mock_id' }),
 }))
 
 async function createSequence(status = 'active') {
   const id = generateId('sequence')
-  await db.insert(schema.sequences).values({ id, name: 'Test Seq', status: status as any })
+  await db.insert(schema.sequences).values({ organizationId: 'org_default', id, name: 'Test Seq', status: status as any })
   return id
 }
 
 async function createStep(sequenceId: string, position: number, overrides: Partial<typeof schema.sequenceSteps.$inferInsert> = {}) {
   const id = generateId('sequenceStep')
   await db.insert(schema.sequenceSteps).values({
+    organizationId: 'org_default',
     id,
     sequenceId,
     position,
     type: 'email',
+    ...(overrides.type && overrides.type !== 'email' ? {} : { templateId: 'basic' }),
     subject: `Step ${position}`,
     ...overrides,
   })
@@ -51,13 +56,14 @@ async function createStep(sequenceId: string, position: number, overrides: Parti
 
 async function createContact(overrides: Partial<typeof schema.contacts.$inferInsert> = {}) {
   const id = generateId('contact')
-  await db.insert(schema.contacts).values({ id, email: `${id}@example.com`, ...overrides })
+  await db.insert(schema.contacts).values({ organizationId: 'org_default', id, email: `${id}@example.com`, ...overrides })
   return id
 }
 
 async function createEnrollment(sequenceId: string, contactId: string, stepId: string) {
   const id = generateId('sequenceEnrollment')
   await db.insert(schema.sequenceEnrollments).values({
+    organizationId: 'org_default',
     id,
     sequenceId,
     contactId,
@@ -422,6 +428,7 @@ describe('handleProcessSequenceStep templates', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `seq-jsx-${templateId}`,
       name: 'Onboarding',

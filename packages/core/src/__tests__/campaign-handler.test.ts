@@ -26,13 +26,15 @@ beforeAll(async () => {
   await migrate(db, { migrationsFolder: 'drizzle' })
 })
 
-vi.mock('../services/email-sender.js', () => ({
+vi.mock('../services/email-sender.js', async (original) => ({
+  ...(await original<typeof import('../services/email-sender.js')>()),
   sendEmail: vi.fn().mockResolvedValue({ messageId: 'ses_mock_id' }),
 }))
 
 async function createCampaign(overrides: Partial<typeof schema.campaigns.$inferInsert> = {}) {
   const id = generateId('campaign')
   await db.insert(schema.campaigns).values({
+    organizationId: 'org_default',
     id,
     name: 'Test Campaign',
     subject: 'Test Subject',
@@ -45,6 +47,7 @@ async function createCampaign(overrides: Partial<typeof schema.campaigns.$inferI
 async function createContact(overrides: Partial<typeof schema.contacts.$inferInsert> = {}) {
   const id = generateId('contact')
   await db.insert(schema.contacts).values({
+    organizationId: 'org_default',
     id,
     email: `${id}@example.com`,
     ...overrides,
@@ -191,6 +194,7 @@ describe('handleSendCampaign', () => {
   it('uses template subject and body when templateId is set', async () => {
     const tplId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: tplId,
       slug: `tpl-${Date.now()}`,
       name: 'Campaign Template',
@@ -212,13 +216,13 @@ describe('handleSendCampaign', () => {
     expect(sent[0].subject).toBe('Template Subject')
   })
 
-  it('throws when template does not exist', async () => {
+  it('is paused when its template is gone, instead of saying for ever that it is being sent', async () => {
     const contactId = await createContact()
     const campaignId = await createCampaign({ templateId: 'tpl_nonexistent' })
-
-    await expect(
-      handleSendCampaign(db, config, { campaignId, contactIds: [contactId] }),
-    ).rejects.toThrow('Template')
+    await handleSendCampaign(db, config, { campaignId, contactIds: [contactId] })
+    const [campaign] = await db.select().from(schema.campaigns).where(eq(schema.campaigns.id, campaignId))
+    expect(campaign.status).toBe('paused')
+    expect((await db.select().from(schema.emails)).filter((e) => (e.tags as string[])?.includes(campaignId))).toEqual([])
   })
 
   it('uses campaign fromEmail over config default', async () => {
@@ -241,6 +245,7 @@ describe('handleSendCampaign unsubscribe links', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `unsub-${templateId}`,
       name: 'Newsletter',
@@ -274,6 +279,7 @@ describe('handleSendCampaign unsubscribe links', () => {
 
     const templateId = generateId('template')
     await db.insert(schema.templates).values({
+      organizationId: 'org_default',
       id: templateId,
       slug: `jsx-${templateId}`,
       name: 'JSX newsletter',

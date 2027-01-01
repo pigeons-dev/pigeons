@@ -1,9 +1,13 @@
+import { pageSize } from '../utils/cursor.js'
 import { Router } from 'express'
 import { z } from 'zod'
-import { eq, desc, lt, and, inArray } from 'drizzle-orm'
+import { eq, desc, lt } from 'drizzle-orm'
 import { contacts, subscriptionTopics } from '../db/schema.js'
+import { inOrganization } from '../db/scope.js'
+import { organizationOf } from '../middleware/context.js'
 import { generateId } from '../utils/id.js'
 import { NotFoundError, ConflictError, ValidationError } from '../utils/errors.js'
+import { fireWebhooks } from '../services/webhook-service.js'
 import type { DB } from '../db/index.js'
 
 const createContactSchema = z.object({
@@ -33,13 +37,14 @@ export function createContactRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(contacts)
-        .where(eq(contacts.email, body.email))
+        .where(inOrganization(contacts, organizationOf(req), eq(contacts.email, body.email)))
         .limit(1)
 
       if (existing) throw new ConflictError(`Contact with email '${body.email}' already exists`)
 
       const id = generateId('contact')
       await db.insert(contacts).values({
+        organizationId: organizationOf(req),
         id,
         email: body.email,
         firstName: body.firstName ?? null,
@@ -48,7 +53,8 @@ export function createContactRoutes(db: DB): Router {
         properties: body.properties ?? null,
       })
 
-      const [created] = await db.select().from(contacts).where(eq(contacts.id, id)).limit(1)
+      const [created] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.created', { contact_id: id, email: body.email })
       res.status(201).json(created)
     } catch (err) {
       next(err)
@@ -67,7 +73,7 @@ export function createContactRoutes(db: DB): Router {
         const [existing] = await db
           .select()
           .from(contacts)
-          .where(eq(contacts.email, item.email))
+          .where(inOrganization(contacts, organizationOf(req), eq(contacts.email, item.email)))
           .limit(1)
 
         if (existing) {
@@ -77,6 +83,7 @@ export function createContactRoutes(db: DB): Router {
 
         const id = generateId('contact')
         await db.insert(contacts).values({
+          organizationId: organizationOf(req),
           id,
           email: item.email,
           firstName: item.firstName ?? null,
@@ -85,6 +92,7 @@ export function createContactRoutes(db: DB): Router {
           properties: item.properties ?? null,
         })
 
+        await fireWebhooks(db, organizationOf(req), 'contact.created', { contact_id: id, email: item.email })
         results.push({ id, email: item.email })
         created++
       }
@@ -97,18 +105,17 @@ export function createContactRoutes(db: DB): Router {
 
   router.get('/', async (req, res, next) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 25, 100)
+      const limit = pageSize(req.query.limit)
       const cursor = req.query.cursor as string | undefined
       const tag = req.query.tag as string | undefined
 
       const conditions = []
       if (cursor) conditions.push(lt(contacts.createdAt, cursor))
 
-      const where = conditions.length > 0 ? and(...conditions) : undefined
       let data = await db
         .select()
         .from(contacts)
-        .where(where)
+        .where(inOrganization(contacts, organizationOf(req), ...conditions))
         .orderBy(desc(contacts.createdAt))
         .limit(limit + 1)
 
@@ -137,7 +144,7 @@ export function createContactRoutes(db: DB): Router {
       const [contact] = await db
         .select()
         .from(contacts)
-        .where(isId ? eq(contacts.id, param) : eq(contacts.email, param))
+        .where(inOrganization(contacts, organizationOf(req), isId ? eq(contacts.id, param) : eq(contacts.email, param)))
         .limit(1)
 
       if (!contact) throw new NotFoundError('Contact', param)
@@ -156,7 +163,7 @@ export function createContactRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(contacts)
-        .where(isId ? eq(contacts.id, param) : eq(contacts.email, param))
+        .where(inOrganization(contacts, organizationOf(req), isId ? eq(contacts.id, param) : eq(contacts.email, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Contact', param)
@@ -167,9 +174,10 @@ export function createContactRoutes(db: DB): Router {
       if (body.tags !== undefined) updates.tags = body.tags
       if (body.properties !== undefined) updates.properties = body.properties
 
-      await db.update(contacts).set(updates).where(eq(contacts.id, existing.id))
+      await db.update(contacts).set(updates).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
 
-      const [updated] = await db.select().from(contacts).where(eq(contacts.id, existing.id)).limit(1)
+      const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.updated', { contact_id: existing.id, changed: Object.keys(updates) })
       res.json(updated)
     } catch (err) {
       next(err)
@@ -184,12 +192,12 @@ export function createContactRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(contacts)
-        .where(isId ? eq(contacts.id, param) : eq(contacts.email, param))
+        .where(inOrganization(contacts, organizationOf(req), isId ? eq(contacts.id, param) : eq(contacts.email, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Contact', param)
 
-      await db.delete(contacts).where(eq(contacts.id, existing.id))
+      await db.delete(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
       res.json({ id: existing.id, deleted: true })
     } catch (err) {
       next(err)
@@ -205,29 +213,30 @@ export function createContactRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(contacts)
-        .where(isId ? eq(contacts.id, param) : eq(contacts.email, param))
+        .where(inOrganization(contacts, organizationOf(req), isId ? eq(contacts.id, param) : eq(contacts.email, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Contact', param)
 
       if (topicId) {
-        const [topic] = await db.select().from(subscriptionTopics).where(eq(subscriptionTopics.id, topicId)).limit(1)
+        const [topic] = await db.select().from(subscriptionTopics).where(inOrganization(subscriptionTopics, organizationOf(req), eq(subscriptionTopics.id, topicId))).limit(1)
         if (!topic) throw new NotFoundError('Topic', topicId)
 
         const current = (existing.unsubscribedTopics ?? []) as string[]
         if (!current.includes(topicId)) {
           await db.update(contacts).set({
             unsubscribedTopics: [...current, topicId],
-          }).where(eq(contacts.id, existing.id))
+          }).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
         }
       } else {
         await db.update(contacts).set({
           unsubscribed: true,
           unsubscribedAt: new Date().toISOString(),
-        }).where(eq(contacts.id, existing.id))
+        }).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
       }
 
-      const [updated] = await db.select().from(contacts).where(eq(contacts.id, existing.id)).limit(1)
+      const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.unsubscribed', { contact_id: existing.id, ...(topicId ? { topic_id: topicId } : {}) })
       res.json(updated)
     } catch (err) {
       next(err)
@@ -243,7 +252,7 @@ export function createContactRoutes(db: DB): Router {
       const [existing] = await db
         .select()
         .from(contacts)
-        .where(isId ? eq(contacts.id, param) : eq(contacts.email, param))
+        .where(inOrganization(contacts, organizationOf(req), isId ? eq(contacts.id, param) : eq(contacts.email, param)))
         .limit(1)
 
       if (!existing) throw new NotFoundError('Contact', param)
@@ -252,15 +261,16 @@ export function createContactRoutes(db: DB): Router {
         const current = (existing.unsubscribedTopics ?? []) as string[]
         await db.update(contacts).set({
           unsubscribedTopics: current.filter((id) => id !== topicId),
-        }).where(eq(contacts.id, existing.id))
+        }).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
       } else {
         await db.update(contacts).set({
           unsubscribed: false,
           unsubscribedAt: null,
-        }).where(eq(contacts.id, existing.id))
+        }).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id)))
       }
 
-      const [updated] = await db.select().from(contacts).where(eq(contacts.id, existing.id)).limit(1)
+      const [updated] = await db.select().from(contacts).where(inOrganization(contacts, organizationOf(req), eq(contacts.id, existing.id))).limit(1)
+      await fireWebhooks(db, organizationOf(req), 'contact.updated', { contact_id: existing.id, changed: ['unsubscribed'] })
       res.json(updated)
     } catch (err) {
       next(err)

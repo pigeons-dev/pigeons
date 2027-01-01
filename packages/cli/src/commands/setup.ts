@@ -1,13 +1,12 @@
 import { Command } from 'commander'
 import { randomBytes } from 'node:crypto'
-import { createInterface } from 'node:readline/promises'
-import { stdin, stdout } from 'node:process'
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts'
-import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand } from '@aws-sdk/client-sesv2'
-import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand } from '@aws-sdk/client-ses'
-import { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand } from '@aws-sdk/client-s3'
+import { SESv2Client, CreateEmailIdentityCommand, GetEmailIdentityCommand, CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand, GetConfigurationSetEventDestinationsCommand, PutAccountSuppressionAttributesCommand } from '@aws-sdk/client-sesv2'
+import { SESClient, CreateReceiptRuleSetCommand, SetActiveReceiptRuleSetCommand, CreateReceiptRuleCommand, DescribeActiveReceiptRuleSetCommand, DescribeReceiptRuleCommand, UpdateReceiptRuleCommand, type ReceiptRule } from '@aws-sdk/client-ses'
+import { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand, type BucketLocationConstraint } from '@aws-sdk/client-s3'
 import { SNSClient, CreateTopicCommand } from '@aws-sdk/client-sns'
 import { IAMClient } from '@aws-sdk/client-iam'
+import { ask, askSecret } from '../ask.js'
 import { createServerUser, serverPolicy } from './setup-iam.js'
 
 const SES_INBOUND_REGIONS = ['us-east-1', 'us-west-2', 'eu-west-1']
@@ -24,7 +23,6 @@ setupCommand
   .option('--skip-inbound', 'Skip inbound email setup (S3, SNS inbound topic, receipt rule)')
   .option('--no-iam-user', 'Do not create an IAM user for the server; print the policy it needs instead')
   .action(async (opts) => {
-    const rl = createInterface({ input: stdin, output: stdout })
     const failures: string[] = []
 
     try {
@@ -34,12 +32,12 @@ setupCommand
       const accessKeyId = opts.accessKeyId
         ?? process.env.AWS_ACCESS_KEY_ID
         ?? process.env.PIGEONS_AWS_ACCESS_KEY_ID
-        ?? await rl.question('  AWS Access Key ID: ')
+        ?? await ask('  AWS Access Key ID: ')
 
       const secretAccessKey = opts.secretAccessKey
         ?? process.env.AWS_SECRET_ACCESS_KEY
         ?? process.env.PIGEONS_AWS_SECRET_ACCESS_KEY
-        ?? await rl.question('  AWS Secret Access Key: ')
+        ?? await askSecret('  AWS Secret Access Key: ')
 
       const credentials = { accessKeyId, secretAccessKey }
 
@@ -61,7 +59,7 @@ setupCommand
       const regionInput = opts.region
         ?? process.env.AWS_REGION
         ?? process.env.PIGEONS_AWS_REGION
-        ?? await rl.question('  AWS region [us-east-1]: ')
+        ?? await ask('  AWS region [us-east-1]: ')
       const region = regionInput || 'us-east-1'
 
       if (!SES_INBOUND_REGIONS.includes(region) && !opts.skipInbound) {
@@ -71,7 +69,7 @@ setupCommand
       }
 
       // 4. Collect domain
-      const domain = opts.domain ?? await rl.question('  Email domain (e.g. example.com): ')
+      const domain = opts.domain ?? await ask('  Email domain (e.g. example.com): ')
       if (!domain) {
         console.error('\n  Error: Domain is required.')
         process.exit(1)
@@ -120,6 +118,16 @@ setupCommand
         }
       }
 
+      // SES itself then drops mail for addresses that bounced or complained, whatever the server asks for
+      step('Turning on the suppression list of the SES account')
+      try {
+        await sesv2.send(new PutAccountSuppressionAttributesCommand({ SuppressedReasons: ['BOUNCE', 'COMPLAINT'] }))
+        ok('SES keeps bounced and complained addresses from being written to')
+      } catch (err: any) {
+        fail(`Suppression list: ${err.message}`)
+        failures.push('SES suppression list  - requires ses:PutAccountSuppressionAttributes permission')
+      }
+
       // 7. Create SNS topic for events (delivery/bounce/complaint)
       let eventsTopicArn = ''
       const eventsTopicName = `pigeons-events-${slug}`
@@ -150,6 +158,13 @@ setupCommand
         } catch (err: any) {
           if (err.name === 'AlreadyExistsException') {
             ok('Event destination already exists')
+            // As with a second domain: the configuration set is there once, and its events go on to the topic it was made with
+            const { EventDestinations = [] } = await sesv2.send(new GetConfigurationSetEventDestinationsCommand({ ConfigurationSetName: configSetName })).catch(() => ({ EventDestinations: [] }))
+            const used = EventDestinations.find(({ Name }) => Name === 'pigeons-sns-events')?.SnsDestination?.TopicArn
+            if (used && used !== eventsTopicArn) {
+              warn(`Events of this account go to ${used}, so that is the topic to subscribe`)
+              eventsTopicArn = used
+            }
           } else {
             fail(`Event destination: ${err.message}`)
             failures.push('SES event destination  - requires ses:CreateConfigurationSetEventDestination permission')
@@ -165,28 +180,22 @@ setupCommand
         bucketName = `pigeons-inbound-${slug}`
         step('Creating S3 bucket for inbound emails')
         try {
-          try {
-            await s3.send(new HeadBucketCommand({ Bucket: bucketName }))
+          // Names of buckets are shared by everyone, and this one can be guessed. A bucket that somebody else made under
+          // it would receive the mail of this domain, so only one that belongs to this account counts as there.
+          let state = await stateOf(s3, bucketName, accountId)
+          if (state === 'of somebody else') {
+            bucketName = `pigeons-inbound-${slug}-${accountId}`
+            state = await stateOf(s3, bucketName, accountId)
+          }
+          if (state === 'of somebody else') throw new Error(`${bucketName} belongs to another account`)
+          if (state === 'ours') {
             ok(`S3 bucket ${bucketName} already exists`)
-          } catch (headErr: any) {
-            if (headErr.name === 'NotFound' || headErr.$metadata?.httpStatusCode === 404) {
-              const bucketParams: any = { Bucket: bucketName }
-              if (region !== 'us-east-1') {
-                bucketParams.CreateBucketConfiguration = { LocationConstraint: region }
-              }
-              await s3.send(new CreateBucketCommand(bucketParams))
-              ok(`Created S3 bucket: ${bucketName}`)
-            } else if (headErr.name === 'Forbidden' || headErr.$metadata?.httpStatusCode === 403) {
-              bucketName = `pigeons-inbound-${slug}-${accountId}`
-              const bucketParams: any = { Bucket: bucketName }
-              if (region !== 'us-east-1') {
-                bucketParams.CreateBucketConfiguration = { LocationConstraint: region }
-              }
-              await s3.send(new CreateBucketCommand(bucketParams))
-              ok(`Created S3 bucket: ${bucketName}`)
-            } else {
-              throw headErr
-            }
+          } else {
+            await s3.send(new CreateBucketCommand({
+              Bucket: bucketName,
+              ...(region !== 'us-east-1' ? { CreateBucketConfiguration: { LocationConstraint: region as BucketLocationConstraint } } : {}),
+            }))
+            ok(`Created S3 bucket: ${bucketName}`)
           }
         } catch (err: any) {
           fail(`S3 bucket: ${err.message}`)
@@ -201,6 +210,7 @@ setupCommand
             const bucketArn = `arn:aws:s3:::${bucketName}`
             await s3.send(new PutBucketPolicyCommand({
               Bucket: bucketName,
+              ExpectedBucketOwner: accountId,
               Policy: JSON.stringify({
                 Version: '2012-10-17',
                 Statement: [{
@@ -270,35 +280,26 @@ setupCommand
         }
 
         if (bucketName && inboundTopicArn) {
+          // S3 tells the topic that a message is there. An action of its own for SNS would carry the whole message,
+          // and SES bounces every message that is too large for that: 150 KB
+          const rule: ReceiptRule = {
+            Name: `pigeons-${slug}`,
+            Enabled: true,
+            Recipients: [domain],
+            Actions: [{ S3Action: { BucketName: bucketName, ObjectKeyPrefix: 'inbound/', TopicArn: inboundTopicArn } }],
+            ScanEnabled: true,
+          }
           step('Creating receipt rule')
           try {
-            await ses.send(new CreateReceiptRuleCommand({
-              RuleSetName: ruleSetName,
-              Rule: {
-                Name: `pigeons-${slug}`,
-                Enabled: true,
-                Recipients: [domain],
-                Actions: [
-                  {
-                    S3Action: {
-                      BucketName: bucketName,
-                      ObjectKeyPrefix: 'inbound/',
-                    },
-                  },
-                  {
-                    SNSAction: {
-                      TopicArn: inboundTopicArn,
-                      Encoding: 'UTF-8',
-                    },
-                  },
-                ],
-                ScanEnabled: true,
-              },
-            }))
+            await ses.send(new CreateReceiptRuleCommand({ RuleSetName: ruleSetName, Rule: rule }))
             ok(`Created receipt rule: pigeons-${slug}`)
           } catch (err: any) {
             if (err.name === 'AlreadyExistsException') {
               ok(`Receipt rule pigeons-${slug} already exists`)
+              await mendRule(ses, ruleSetName, rule.Name!).catch((mendErr: any) => {
+                fail(`Receipt rule: ${mendErr.message}`)
+                failures.push('SES receipt rule: mail over 150 KB bounces  - requires ses:DescribeReceiptRule and ses:UpdateReceiptRule permission')
+              })
             } else {
               fail(`Receipt rule: ${err.message}`)
               failures.push('SES receipt rule  - requires ses:CreateReceiptRule permission')
@@ -436,10 +437,34 @@ setupCommand
         console.error(`  AWS Error: ${err.Code ?? err.name}`)
       }
       process.exit(1)
-    } finally {
-      rl.close()
     }
   })
+
+/**
+ * Earlier versions made a rule whose SNS action carries the whole message, and SES bounces what is over 150 KB. The
+ * addresses of the rule and all else in it stay as they are.
+ */
+async function mendRule(ses: SESClient, ruleSet: string, name: string): Promise<void> {
+  const { Rule: rule } = await ses.send(new DescribeReceiptRuleCommand({ RuleSetName: ruleSet, RuleName: name }))
+  const notify = rule?.Actions?.find((action) => action.SNSAction)?.SNSAction?.TopicArn
+  const store = rule?.Actions?.find((action) => action.S3Action)?.S3Action
+  if (!rule || !notify || !store || store.TopicArn) return
+  step('Changing the receipt rule, so that mail over 150 KB is no longer bounced')
+  const Actions = rule.Actions!.filter((action) => action.SNSAction?.TopicArn !== notify).map((action) => (action.S3Action === store ? { S3Action: { ...store, TopicArn: notify } } : action))
+  await ses.send(new UpdateReceiptRuleCommand({ RuleSetName: ruleSet, Rule: { ...rule, Actions } }))
+  ok('Receipt rule changed: large mail is received now')
+}
+
+async function stateOf(s3: S3Client, bucket: string, accountId: string): Promise<'ours' | 'of somebody else' | 'free'> {
+  try {
+    await s3.send(new HeadBucketCommand({ Bucket: bucket, ExpectedBucketOwner: accountId }))
+    return 'ours'
+  } catch (err: any) {
+    if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) return 'free'
+    if (err.name === 'Forbidden' || err.$metadata?.httpStatusCode === 403) return 'of somebody else'
+    throw err
+  }
+}
 
 function step(msg: string) {
   process.stdout.write(`  … ${msg}`)

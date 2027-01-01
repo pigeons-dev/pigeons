@@ -50,6 +50,118 @@
       "when": 1797456759771,
       "tag": "0006_special_marvex",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798504944379,
+      "tag": "0007_organizations_and_agents",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798506834700,
+      "tag": "0008_policy_layer",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798508887738,
+      "tag": "0009_agent_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798510318065,
+      "tag": "0010_slack",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798511387329,
+      "tag": "0011_agents_on_other_servers",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798558192974,
+      "tag": "0012_sending_protection",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798559025875,
+      "tag": "0013_webhook_secret_overlap",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798559715963,
+      "tag": "0014_screening_and_read_only_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798561989816,
+      "tag": "0015_message_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798566358342,
+      "tag": "0016_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798567456475,
+      "tag": "0017_mail_taken",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798570525663,
+      "tag": "0018_message_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1798570727890,
+      "tag": "0019_scheduled_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1798642531035,
+      "tag": "0020_indexes_for_large_mailboxes",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1798643246342,
+      "tag": "0021_webhook_receivers_that_are_down",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1798650717231,
+      "tag": "0022_attachments_with_the_content_last",
+      "breakpoints": true
     }
   ]
 }

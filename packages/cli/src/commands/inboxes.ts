@@ -8,7 +8,7 @@ inboxesCommand
   .command('create')
   .description('Create an agent inbox')
   .requiredOption('--name <name>', 'Inbox name')
-  .option('--email <address>', 'Email address for the inbox')
+  .requiredOption('--email <address>', 'Email address for the inbox')
   .option('--description <desc>', 'Inbox description')
   .option('--webhook-url <url>', 'Webhook URL for incoming messages')
   .action(async (opts) => {
@@ -16,8 +16,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      const body: Record<string, string> = { name: opts.name }
-      if (opts.email) body.emailAddress = opts.email
+      const body: Record<string, string> = { name: opts.name, emailAddress: opts.email }
       if (opts.description) body.description = opts.description
       if (opts.webhookUrl) body.webhookUrl = opts.webhookUrl
 
@@ -68,7 +67,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      const inbox = await client.get(`/v1/inboxes/${id}`)
+      const inbox = await client.get(`/v1/inboxes/${encodeURIComponent(id)}`)
       console.log(`Name:        ${inbox.name}`)
       console.log(`ID:          ${inbox.id}`)
       console.log(`Email:       ${inbox.emailAddress}`)
@@ -92,7 +91,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      await client.post(`/v1/inboxes/${id}/pause`, {})
+      await client.post(`/v1/inboxes/${encodeURIComponent(id)}/pause`, {})
       console.log(`✓ Inbox paused: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -108,7 +107,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      await client.post(`/v1/inboxes/${id}/resume`, {})
+      await client.post(`/v1/inboxes/${encodeURIComponent(id)}/resume`, {})
       console.log(`✓ Inbox resumed: ${id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -132,7 +131,7 @@ inboxesCommand
       if (opts.threadId) params.set('threadId', opts.threadId)
       params.set('limit', opts.limit)
 
-      const result = await client.get(`/v1/inboxes/${inboxId}/messages?${params}`)
+      const result = await client.get(`/v1/inboxes/${encodeURIComponent(inboxId)}/messages?${params}`)
       if (result.data.length === 0) {
         console.log('No messages found')
         return
@@ -156,7 +155,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      const msg = await client.get(`/v1/inboxes/${inboxId}/messages/${messageId}`)
+      const msg = await client.get(`/v1/inboxes/${encodeURIComponent(inboxId)}/messages/${encodeURIComponent(messageId)}`)
       console.log(`ID:        ${msg.id}`)
       console.log(`Direction: ${msg.direction}`)
       console.log(`From:      ${msg.from}`)
@@ -198,7 +197,12 @@ inboxesCommand
       if (opts.html) body.html = opts.html
       if (opts.inReplyTo) body.inReplyTo = opts.inReplyTo
 
-      const msg = await client.post(`/v1/inboxes/${inboxId}/messages`, body)
+      const msg = await client.post(`/v1/inboxes/${encodeURIComponent(inboxId)}/messages`, body)
+      if (msg.status === 'held') {
+        console.log('This message has to be approved before it goes out')
+        console.log(`  Wait for it: pigeons approvals wait ${msg.approvalId}`)
+        return
+      }
       console.log(`✓ Sent message: ${msg.id}`)
     } catch (err) {
       console.error('Failed:', err instanceof Error ? err.message : err)
@@ -220,7 +224,7 @@ inboxesCommand
       if (opts.status) params.set('status', opts.status)
       params.set('limit', opts.limit)
 
-      const result = await client.get(`/v1/inboxes/${inboxId}/threads?${params}`)
+      const result = await client.get(`/v1/inboxes/${encodeURIComponent(inboxId)}/threads?${params}`)
       if (result.data.length === 0) {
         console.log('No threads found')
         return
@@ -245,7 +249,7 @@ inboxesCommand
     const client = createClient(config)
 
     try {
-      const thread = await client.get(`/v1/inboxes/${inboxId}/threads/${threadId}`)
+      const thread = await client.get(`/v1/inboxes/${encodeURIComponent(inboxId)}/threads/${encodeURIComponent(threadId)}`)
       console.log(`Thread:       ${thread.id}`)
       console.log(`Subject:      ${thread.subject}`)
       console.log(`Status:       ${thread.status}`)

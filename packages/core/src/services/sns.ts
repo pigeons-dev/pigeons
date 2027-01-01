@@ -77,9 +77,11 @@ export function createSnsVerifier(config: Config) {
       // server download a signing certificate. The signature check below is what proves the topic is real.
       const topicArn = typeof message.TopicArn === 'string' ? message.TopicArn : ''
       if (!(await isAllowedTopic(topicArn))) {
-        if (warned.size < 50 && !warned.has(topicArn)) {
-          warned.add(topicArn)
-          console.warn(`Rejected an SNS message from topic '${topicArn}', which is not one of this server's topics.`)
+        // Only what looks like a topic is written down: the caller chose this text
+        const shown = TOPIC_ARN_PATTERN.test(topicArn) ? topicArn : 'with a malformed name'
+        if (warned.size < 50 && !warned.has(shown)) {
+          warned.add(shown)
+          console.warn(`Rejected an SNS message from topic ${shown}, which is not one of this server's topics.`)
         }
         throw new SnsRejectedError('SNS topic is not allowed')
       }

@@ -10,6 +10,7 @@ import { generateId } from '../utils/id.js'
 import { injectTrackingPixel, shouldTrackOpens } from '../services/open-tracking.js'
 import type { Config } from '../config.js'
 import type { Server } from 'node:http'
+import { until } from './helpers/until.js'
 
 vi.mock('sns-validator', () => {
   return {
@@ -35,6 +36,10 @@ const config: Config = {
   baseUrl: 'https://mail.example.com',
 }
 
+/** Waits until this email counts so many opens. The image is served first, and counted after that. */
+const opened = (id: string, times: number) =>
+  until(async () => expect((await db.select().from(schema.emails).where(eq(schema.emails.id, id)))[0].openCount).toBe(times))
+
 beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = drizzle(client, { schema })
@@ -42,6 +47,7 @@ beforeAll(async () => {
 
   const { full, prefix, hash } = generateApiKey()
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -126,6 +132,7 @@ describe('tracking pixel endpoint', () => {
   it('returns 1x1 transparent GIF', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -144,6 +151,7 @@ describe('tracking pixel endpoint', () => {
   it('records first open with timestamp', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -154,7 +162,7 @@ describe('tracking pixel endpoint', () => {
     })
 
     await fetch(`${baseUrl}/v1/t/${emailId}`)
-    await new Promise((r) => setTimeout(r, 100))
+    await opened(emailId, 1)
 
     const [updated] = await db.select().from(schema.emails).where(eq(schema.emails.id, emailId)).limit(1)
     expect(updated!.openCount).toBe(1)
@@ -165,6 +173,7 @@ describe('tracking pixel endpoint', () => {
   it('increments open count on subsequent opens', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -175,9 +184,9 @@ describe('tracking pixel endpoint', () => {
     })
 
     await fetch(`${baseUrl}/v1/t/${emailId}`)
-    await new Promise((r) => setTimeout(r, 100))
+    await opened(emailId, 1)
     await fetch(`${baseUrl}/v1/t/${emailId}`)
-    await new Promise((r) => setTimeout(r, 100))
+    await opened(emailId, 2)
 
     const [updated] = await db.select().from(schema.emails).where(eq(schema.emails.id, emailId)).limit(1)
     expect(updated!.openCount).toBe(2)
@@ -186,6 +195,7 @@ describe('tracking pixel endpoint', () => {
   it('does not record opens when trackOpens is false', async () => {
     const emailId = generateId('email')
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: emailId,
       from: 'test@example.com',
       to: ['user@example.com'],
@@ -196,7 +206,11 @@ describe('tracking pixel endpoint', () => {
     })
 
     await fetch(`${baseUrl}/v1/t/${emailId}`)
-    await new Promise((r) => setTimeout(r, 100))
+    // One that is counted, opened after it: by the time it is, the first one was dealt with too
+    const counted = generateId('email')
+    await db.insert(schema.emails).values({ organizationId: 'org_default', id: counted, from: 'test@example.com', to: ['user@example.com'], subject: 'Test', html: '<p>Hello</p>', status: 'sent', trackOpens: true })
+    await fetch(`${baseUrl}/v1/t/${counted}`)
+    await opened(counted, 1)
 
     const [updated] = await db.select().from(schema.emails).where(eq(schema.emails.id, emailId)).limit(1)
     expect(updated!.openCount).toBe(0)

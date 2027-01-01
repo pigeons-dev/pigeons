@@ -9,6 +9,7 @@ import { generateApiKey } from '../utils/crypto.js'
 import { generateId } from '../utils/id.js'
 import type { DB } from '../db/index.js'
 import type { Config } from '../config.js'
+import { addTemplate } from './helpers/template.js'
 import type { Server } from 'node:http'
 
 let server: Server
@@ -33,10 +34,12 @@ beforeAll(async () => {
   const client = createClient({ url: ':memory:' })
   db = rawDrizzle(client, { schema }) as DB
   await migrate(db, { migrationsFolder: 'drizzle' })
+  await addTemplate(db)
 
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -288,7 +291,7 @@ describe('campaign with topicId', () => {
     const { data: topic } = await post('/v1/topics', { name: uniqueName() })
     const { status, data } = await post('/v1/campaigns', {
       name: 'Topic Campaign',
-      subject: 'Hello',
+      templateId: 'basic', subject: 'Hello',
       topicId: topic.id,
     })
     expect(status).toBe(201)
@@ -306,7 +309,7 @@ describe('campaign with topicId', () => {
 
     const { data: campaign } = await post('/v1/campaigns', {
       name: 'Topic Filter Test',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       topicId: topic.id,
     })
 
@@ -321,7 +324,7 @@ describe('campaign with topicId', () => {
 
     const { data: campaign } = await post('/v1/campaigns', {
       name: 'Topic Send Test',
-      subject: 'Hi',
+      templateId: 'basic', subject: 'Hi',
       topicId: topic.id,
     })
 
@@ -338,6 +341,7 @@ describe('campaign handler topic filtering', () => {
 
     const campaignId = generateId('campaign')
     await db.insert(schema.campaigns).values({
+      organizationId: 'org_default',
       id: campaignId,
       name: 'Handler Topic Test',
       subject: 'Test',
@@ -362,6 +366,7 @@ describe('sequence step topic filtering', () => {
 
     const seqId = generateId('sequence')
     await db.insert(schema.sequences).values({
+      organizationId: 'org_default',
       id: seqId,
       name: 'Seq Topic Test',
       status: 'active',
@@ -369,6 +374,7 @@ describe('sequence step topic filtering', () => {
 
     const stepId = generateId('sequenceStep')
     await db.insert(schema.sequenceSteps).values({
+      organizationId: 'org_default',
       id: stepId,
       sequenceId: seqId,
       position: 0,
@@ -379,6 +385,7 @@ describe('sequence step topic filtering', () => {
 
     const enrollId = generateId('sequenceEnrollment')
     await db.insert(schema.sequenceEnrollments).values({
+      organizationId: 'org_default',
       id: enrollId,
       sequenceId: seqId,
       contactId: contact.id,

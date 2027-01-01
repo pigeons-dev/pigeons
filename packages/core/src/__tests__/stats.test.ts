@@ -58,6 +58,7 @@ beforeAll(async () => {
   const { full, prefix, hash } = generateApiKey()
   apiKey = full
   await db.insert(schema.apiKeys).values({
+    organizationId: 'org_default',
     id: generateId('apiKey'),
     name: 'Test Key',
     prefix,
@@ -84,6 +85,7 @@ describe('domain stats', () => {
 
   it('sets up a domain and seed emails', async () => {
     await db.insert(schema.domains).values({
+      organizationId: 'org_default',
       id: generateId('domain'),
       domain: 'example.com',
       region: 'us-east-1',
@@ -96,6 +98,7 @@ describe('domain stats', () => {
     const statuses = ['sent', 'delivered', 'delivered', 'delivered', 'bounced', 'complained', 'failed'] as const
     for (const status of statuses) {
       await db.insert(schema.emails).values({
+        organizationId: 'org_default',
         id: generateId('email'),
         from: 'test@example.com',
         to: ['user@recipient.com'],
@@ -106,6 +109,7 @@ describe('domain stats', () => {
     }
 
     await db.insert(schema.emails).values({
+      organizationId: 'org_default',
       id: generateId('email'),
       from: 'test@example.com',
       to: ['user@recipient.com'],
@@ -153,6 +157,7 @@ describe('domain stats', () => {
 
   it('returns zero stats for domain with no emails', async () => {
     await db.insert(schema.domains).values({
+      organizationId: 'org_default',
       id: generateId('domain'),
       domain: 'empty.com',
       region: 'us-east-1',
@@ -203,6 +208,7 @@ describe('warmup guidance phases', () => {
   it('new domain gets "new" phase', async () => {
     const id = generateId('domain')
     await db.insert(schema.domains).values({
+      organizationId: 'org_default',
       id,
       domain: 'brand-new.com',
       region: 'us-east-1',
@@ -219,6 +225,7 @@ describe('warmup guidance phases', () => {
     const id = generateId('domain')
     const twoWeeksAgo = new Date(Date.now() - 14 * 86_400_000).toISOString()
     await db.insert(schema.domains).values({
+      organizationId: 'org_default',
       id,
       domain: 'warming-up.com',
       region: 'us-east-1',
@@ -228,6 +235,7 @@ describe('warmup guidance phases', () => {
 
     for (let i = 0; i < 5; i++) {
       await db.insert(schema.emails).values({
+        organizationId: 'org_default',
         id: generateId('email'),
         from: `test@warming-up.com`,
         to: ['user@recipient.com'],
@@ -245,6 +253,7 @@ describe('warmup guidance phases', () => {
     const id = generateId('domain')
     const twoMonthsAgo = new Date(Date.now() - 60 * 86_400_000).toISOString()
     await db.insert(schema.domains).values({
+      organizationId: 'org_default',
       id,
       domain: 'big-sender.com',
       region: 'us-east-1',
@@ -256,6 +265,7 @@ describe('warmup guidance phases', () => {
       id: generateId('email'),
       from: 'test@big-sender.com',
       to: ['user@recipient.com'],
+      organizationId: 'org_default',
       subject: 'Volume',
       html: '<p>test</p>',
       status: 'delivered' as const,

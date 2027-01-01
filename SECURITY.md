@@ -4,7 +4,7 @@
 
 If you discover a security vulnerability in Pigeons, please report it responsibly.
 
-**Email:** nihal.codes@gmail.com
+Report it privately on GitHub: open the [**Security** tab of this repository](https://github.com/pigeons-dev/pigeons/security/advisories/new) and choose **Report a vulnerability**. Only the maintainers see the report.
 
 **Do not** open a public GitHub issue for security vulnerabilities.
 
@@ -34,3 +34,7 @@ For SDK vulnerabilities, report to the [pigeons-sdks](https://github.com/pigeons
 ## Supported Versions
 
 Security fixes are applied to the latest release only.
+
+## What the server protects, and what it does not
+
+The [Security](https://pigeons.dev/docs/security/) page of the docs says what the server does, what is left to the operator, and what it does not protect against.
