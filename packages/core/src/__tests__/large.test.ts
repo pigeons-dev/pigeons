@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createClient, type Client } from '@libsql/client'
 import { eq, sql } from 'drizzle-orm'
 import { createDatabase, type DB } from '../db/index.js'
-import { deleteInParts, STEP_MS } from '../db/batches.js'
+import { deleteInParts, FIRST_PART, STEP_MS } from '../db/batches.js'
 import { migrate } from '../db/migrate.js'
 import { attachments, emails, inboxes, inboxMessages, jobs, messagePeople, organizations, taskMessages, tasks, threads, type MessageAuthentication } from '../db/schema.js'
 import { listMessages } from '../services/inbox-service.js'
@@ -225,13 +225,16 @@ describe('a server with a lot of mail', () => {
     expect(await db.$count(taskMessages)).toBe(1500)
   })
 
-  it('makes its parts smaller when one holds the database too long', async () => {
+  it('starts with a small part, and makes parts larger while quick and smaller after one that holds the database too long', async () => {
     await db.insert(jobs).values(Array.from({ length: 1000 }, (_, i) => ({ id: `job_p${i}`, organizationId: 'org_default', type: 'x', payload: {}, status: 'completed' as const, completedAt: OLD })))
     const sizes: number[] = []
     await deleteInParts(db, jobs, sql`${jobs.completedAt} < '2021'`, async (gone) => {
-      if (sizes.push(gone.length) === 1) await new Promise((resolve) => setTimeout(resolve, STEP_MS * 1.5))
+      if (sizes.push(gone.length) === 3) await new Promise((resolve) => setTimeout(resolve, STEP_MS * 1.5))
     })
-    expect(sizes).toEqual([500, 250, 250])
+    expect(sizes[0]).toBe(FIRST_PART)
+    expect(sizes[1]).toBeGreaterThan(sizes[0])
+    expect(sizes[3]).toBe(sizes[2] / 2)
+    expect(sizes.reduce((all, size) => all + size)).toBe(1000)
     expect(await db.$count(jobs, sql`${jobs.id} like 'job_p%'`)).toBe(0)
   })
 })

@@ -8,6 +8,8 @@ import type { DB } from './index.js'
 
 const LISTED = 10_000
 const PART = 500
+/** The first part of some work. A row can take milliseconds, a message with its search index and attachments */
+export const FIRST_PART = 25
 
 /** How long one part of a long piece of work may hold the database. Rows differ in size, so parts are made to fit it */
 export const STEP_MS = 50
@@ -21,9 +23,9 @@ export function inParts<T>(all: T[], size = PART): T[][] {
   return parts
 }
 
-/** A size of part that becomes smaller after a part that took too long, and larger again after quick ones. */
-export function pace(largest: number) {
-  let size = largest
+/** A size of part that starts small, grows while parts are quick, and becomes smaller after one that took too long. */
+export function pace(first: number, largest: number) {
+  let size = first
   return {
     get size() {
       return size
@@ -78,7 +80,7 @@ export async function deleteInParts<T extends SQLiteTable>(db: DB, table: T, whe
  * condition for a row that changed in the meantime. Once done, a row must no longer match, or it is found again.
  */
 export async function inPartsOf(db: DB, table: SQLiteTable, where: SQL, act: (which: SQL) => Promise<unknown>, opts: InParts = {}): Promise<void> {
-  const part = pace(PART)
+  const part = pace(FIRST_PART, PART)
   const handle = async (found: number[]) => {
     for (let at = 0; at < found.length; ) {
       const rows = found.slice(at, at + part.size)
@@ -97,7 +99,7 @@ export async function inPartsOf(db: DB, table: SQLiteTable, where: SQL, act: (wh
   }
   // cross-organization: only how far the table goes
   const [{ last }] = await db.select({ last: sql<number | null>`max(rowid)` }).from(table)
-  const stretch = pace(LISTED)
+  const stretch = pace(LISTED / 10, LISTED)
   for (let from = 0; last !== null && from < last; ) {
     const to = from + stretch.size
     // Not by an index: SQLite would take one for the organization, and read all its rows to find the stretch
