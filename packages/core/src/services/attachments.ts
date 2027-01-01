@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { and, eq, exists, inArray, isNotNull, lt, sql } from 'drizzle-orm'
+import { and, eq, exists, inArray, isNotNull, lt, sql, type SQL } from 'drizzle-orm'
 import { approvals, attachments, emails, inboxMessages, scheduledMessages, type AttachmentInfo } from '../db/schema.js'
+import { deleteInParts, inParts, inPartsOf } from '../db/batches.js'
 import { inOrganization } from '../db/scope.js'
 import { AppError, NotFoundError, ValidationError } from '../utils/errors.js'
 import { generateId } from '../utils/id.js'
@@ -251,36 +252,40 @@ export async function readStoredAttachment(db: DB, organizationId: string, owner
   return { filename: row.filename, contentType: row.contentType, size: row.size, content: row.content }
 }
 
+/** What files belong to */
+export type AttachmentOwner = 'message' | 'email' | 'approval' | 'scheduled'
+
+/** Removes the files of things that were just deleted. Found by their owner, so only those files are read. */
+export async function dropAttachmentsOf(db: DB, organizationId: string, ownerType: AttachmentOwner, ids: string[]): Promise<void> {
+  for (const part of inParts([...new Set(ids)])) {
+    await deleteInParts(db, attachments, inOrganization(attachments, organizationId, eq(attachments.ownerType, ownerType), inArray(attachments.ownerId, part)))
+  }
+}
+
 /**
- * Removes files whose message is gone: deleted, erased with a person, or a held message that was rejected, expired
- * or taken back. Run after anything that deletes messages, and once a day.
+ * Removes files whose message is gone for any reason: deleted, erased with a person, or a held message that was
+ * rejected, expired or taken back. Once a day, a stretch of files at a time. Whoever deletes messages drops their
+ * files at once, with `dropAttachmentsOf`.
  */
-export async function sweepAttachments(db: DB, organizationId?: string): Promise<void> {
-  const own = organizationId ? eq(attachments.organizationId, organizationId) : undefined
-  // cross-organization: when no organization is named, the daily run looks at every file once
-  await db.delete(attachments).where(
-    and(own, eq(attachments.ownerType, 'message'), sql`not exists (select 1 from ${inboxMessages} where ${inboxMessages.id} = ${attachments.ownerId} and ${inboxMessages.organizationId} = ${attachments.organizationId})`),
-  )
-  // cross-organization: the same for the emails of the API
-  await db.delete(attachments).where(
-    and(own, eq(attachments.ownerType, 'email'), sql`not exists (select 1 from ${emails} where ${emails.id} = ${attachments.ownerId} and ${emails.organizationId} = ${attachments.organizationId})`),
-  )
-  // cross-organization: and for messages that waited for a person and will not be sent
-  await db.delete(attachments).where(
-    and(
-      own,
-      eq(attachments.ownerType, 'approval'),
+export async function sweepAttachments(db: DB): Promise<void> {
+  const gone: Array<[AttachmentOwner, SQL]> = [
+    ['message', sql`not exists (select 1 from ${inboxMessages} where ${inboxMessages.id} = ${attachments.ownerId} and ${inboxMessages.organizationId} = ${attachments.organizationId})`],
+    ['email', sql`not exists (select 1 from ${emails} where ${emails.id} = ${attachments.ownerId} and ${emails.organizationId} = ${attachments.organizationId})`],
+    // Messages that waited for a person and will not be sent
+    [
+      'approval',
       sql`not exists (select 1 from ${approvals} where ${approvals.id} = ${attachments.ownerId} and ${approvals.organizationId} = ${attachments.organizationId} and ${approvals.status} = 'pending')`,
-    ),
-  )
-  // cross-organization: and for messages that waited for their time and went, or were taken back
-  await db.delete(attachments).where(
-    and(
-      own,
-      eq(attachments.ownerType, 'scheduled'),
+    ],
+    // Messages that waited for their time and went, or were taken back
+    [
+      'scheduled',
       sql`not exists (select 1 from ${scheduledMessages} where ${scheduledMessages.id} = ${attachments.ownerId} and ${scheduledMessages.organizationId} = ${attachments.organizationId} and ${scheduledMessages.status} = 'scheduled')`,
-    ),
-  )
+    ],
+  ]
+  for (const [ownerType, orphaned] of gone) {
+    // cross-organization: the daily run looks at every file once
+    await deleteInParts(db, attachments, and(eq(attachments.ownerType, ownerType), orphaned)!, undefined, { walk: true })
+  }
 }
 
 /**
@@ -289,15 +294,13 @@ export async function sweepAttachments(db: DB, organizationId?: string): Promise
  */
 export async function clearSentContent(db: DB, days: number): Promise<void> {
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
-  // cross-organization: the operator sets one time for the whole server
-  await db.update(attachments).set({ content: null }).where(and(eq(attachments.ownerType, 'message'), isNotNull(attachments.content), lt(attachments.createdAt, cutoff)))
-  // cross-organization: the same. An email that is still queued or scheduled keeps its files
+  const old = and(isNotNull(attachments.content), lt(attachments.createdAt, cutoff))
+  // cross-organization: the email of the file itself. One that is still queued or scheduled keeps its files
   const sent = db.select({ id: emails.id }).from(emails).where(and(eq(emails.id, attachments.ownerId), inArray(emails.status, ['sent', 'delivered', 'bounced', 'complained', 'failed'])))
-  // cross-organization: the same
-  await db
-    .update(attachments)
-    .set({ content: null })
-    .where(and(eq(attachments.ownerType, 'email'), isNotNull(attachments.content), lt(attachments.createdAt, cutoff), exists(sent)))
+  for (const which of [and(eq(attachments.ownerType, 'message'), old), and(eq(attachments.ownerType, 'email'), old, exists(sent))]) {
+    // cross-organization: the operator sets one time for the whole server. An index has the files whose content is kept
+    await inPartsOf(db, attachments, which!, (part) => db.update(attachments).set({ content: null }).where(part))
+  }
 }
 
 /** The header that makes a browser save a file instead of showing it, with a name it cannot misread. */

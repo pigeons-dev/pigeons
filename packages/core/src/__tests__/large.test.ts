@@ -2,12 +2,12 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createClient } from '@libsql/client'
+import { createClient, type Client } from '@libsql/client'
 import { eq, sql } from 'drizzle-orm'
 import { createDatabase, type DB } from '../db/index.js'
-import { deleteInParts } from '../db/batches.js'
+import { deleteInParts, STEP_MS } from '../db/batches.js'
 import { migrate } from '../db/migrate.js'
-import { emails, inboxes, inboxMessages, jobs, messagePeople, organizations, threads, type MessageAuthentication } from '../db/schema.js'
+import { attachments, emails, inboxes, inboxMessages, jobs, messagePeople, organizations, taskMessages, tasks, threads, type MessageAuthentication } from '../db/schema.js'
 import { listMessages } from '../services/inbox-service.js'
 import { VERIFIED, verification } from '../services/policy.js'
 import { exportOrganization, pruneMessages, pruneRecords } from '../services/retention.js'
@@ -184,6 +184,55 @@ describe('a server with a lot of mail', () => {
     ['conversations without a key', `select id from threads where subject_key is null and subject is not null limit 5`, 'threads_without_key_idx'],
   ])('finds %s with an index, over all organizations', async (_what, query, index) => {
     expect(await planOf(query)).toContain(index)
+  })
+
+  it('goes through files and tasks a stretch at a time, where no index says which can go', async () => {
+    // On the multi-day run, the clean-up read every file and every task in one statement each, and the server stood
+    // still for seconds, every day and after every start
+    const n = sql.raw(`with recursive n(i) as (select 0 union all select i + 1 from n where i < 2999)`)
+    await db.run(sql`insert into attachments (id, organization_id, owner_type, owner_id, filename, content_type, size, sha256, created_at, content)
+      ${n} select 'att_' || i, 'org_default', 'message', case when i < 2000 then 'inm_gone' || i else 'inm_11999' end, 'a.txt', 'text/plain', 1, 'sum', ${new Date().toISOString()}, x'61' from n`)
+    await db.run(sql`insert into tasks (id, organization_id, context_id, from_agent_id, to_agent_id, state, summary, created_at, updated_at)
+      ${n} select 'tsk_' || i, 'org_default', 'ctx', 'agt_a', 'agt_b', case when i % 2 = 0 then 'completed' else 'working' end, 'S', ${OLD}, ${OLD} from n where i < 2000`)
+    await db.run(sql`insert into task_messages (id, organization_id, task_id, agent_id, text, created_at)
+      ${n} select 'tsm_' || i, 'org_default', 'tsk_' || (i % 2000), 'agt_a', 'T', ${OLD} from n`)
+
+    const statements: string[] = []
+    const client = (db as unknown as { $client: Client }).$client
+    const [execute, batch] = [client.execute, client.batch]
+    const sqlOf = (statement: unknown) => (typeof statement === 'string' ? statement : (statement as { sql: string }).sql)
+    client.execute = ((statement: unknown, ...rest: unknown[]) => (statements.push(sqlOf(statement)), (execute as (...args: unknown[]) => unknown)(statement, ...rest))) as typeof client.execute
+    client.batch = ((all: unknown[], ...rest: unknown[]) => (statements.push(...all.map(sqlOf)), (batch as (...args: unknown[]) => unknown)(all, ...rest))) as typeof client.batch
+    try {
+      await pruneRecords(db, 30)
+      await pruneMessages(db)
+    } finally {
+      Object.assign(client, { execute, batch })
+    }
+
+    const whole: string[] = []
+    for (const statement of new Set(statements.filter((text) => /"(attachments|tasks|task_messages)"/.test(text)))) {
+      const args = Array((statement.match(/\?/g) ?? []).length).fill(1)
+      const plan = (await client.execute({ sql: `explain query plan ${statement}`, args })).rows.map((row) => String(row.detail))
+      const reads = plan.filter((step) => /^SCAN (attachments|tasks|task_messages)\b/.test(step) || /^SEARCH (attachments|tasks) USING INDEX \w+ \(organization_id=\?( AND owner_type=\?)?\)$/.test(step))
+      if (reads.length > 0) whole.push(`${reads.join(', ')}: ${statement.slice(0, 300)}`)
+    }
+    expect(whole).toEqual([])
+    // What can go is gone, and nothing else
+    expect(await db.$count(attachments)).toBe(1000)
+    expect(await db.$count(tasks)).toBe(1000)
+    expect(await db.$count(taskMessages, sql`${taskMessages.taskId} in (select id from tasks)`)).toBe(await db.$count(taskMessages))
+    expect(await db.$count(taskMessages)).toBe(1500)
+  })
+
+  it('makes its parts smaller when one holds the database too long', async () => {
+    await db.insert(jobs).values(Array.from({ length: 1000 }, (_, i) => ({ id: `job_p${i}`, organizationId: 'org_default', type: 'x', payload: {}, status: 'completed' as const, completedAt: OLD })))
+    const sizes: number[] = []
+    await deleteInParts(db, jobs, sql`${jobs.completedAt} < '2021'`, async (gone) => {
+      if (sizes.push(gone.length) === 1) await new Promise((resolve) => setTimeout(resolve, STEP_MS * 1.5))
+    })
+    expect(sizes).toEqual([500, 250, 250])
+    expect(await db.$count(jobs, sql`${jobs.id} like 'job_p%'`)).toBe(0)
   })
 })
 

@@ -8,7 +8,7 @@ import {
 import { breathe, deleteInParts, inParts, rowsIn, rowsOf } from '../db/batches.js'
 import { inOrganization, oneOf } from '../db/scope.js'
 import { audit } from './audit.js'
-import { clearSentContent, sweepAttachments } from './attachments.js'
+import { clearSentContent, dropAttachmentsOf, sweepAttachments } from './attachments.js'
 import { hashedAddress, PROTECTION } from './sending.js'
 import { FINISHED } from './tasks.js'
 import { unseal } from '../middleware/idempotency.js'
@@ -66,17 +66,24 @@ export async function pruneMessages(db: DB): Promise<void> {
     const cutoff = before(days!)
     // Mailbox by mailbox, as the messages are indexed
     for (const { inboxId } of await db.select({ inboxId: inboxes.id }).from(inboxes).where(inOrganization(inboxes, id))) {
-      await deleteInParts(db, inboxMessages, inOrganization(inboxMessages, id, eq(inboxMessages.inboxId, inboxId), lt(inboxMessages.createdAt, cutoff)), (gone) =>
-        tidyThreads(db, id, gone.flatMap(({ threadId }) => threadId ?? [])),
-      )
+      await deleteInParts(db, inboxMessages, inOrganization(inboxMessages, id, eq(inboxMessages.inboxId, inboxId), lt(inboxMessages.createdAt, cutoff)), async (gone) => {
+        await tidyThreads(db, id, gone.flatMap(({ threadId }) => threadId ?? []))
+        await dropAttachmentsOf(db, id, 'message', gone.map((message) => message.id))
+      })
     }
-    await deleteInParts(db, emails, inOrganization(emails, id, lt(emails.createdAt, cutoff)))
+    await deleteInParts(db, emails, inOrganization(emails, id, lt(emails.createdAt, cutoff)), (gone) => dropAttachmentsOf(db, id, 'email', gone.map((email) => email.id)))
     await deleteInParts(db, slackMessages, inOrganization(slackMessages, id, lt(slackMessages.createdAt, cutoff)))
-    await deleteInParts(db, approvals, inOrganization(approvals, id, ne(approvals.status, 'pending'), lt(approvals.createdAt, cutoff)))
-    await deleteInParts(db, tasks, inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)), (gone) =>
-      db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, gone.map((task) => task.id)))).then(() => {}),
+    await deleteInParts(db, approvals, inOrganization(approvals, id, ne(approvals.status, 'pending'), lt(approvals.createdAt, cutoff)), (gone) =>
+      dropAttachmentsOf(db, id, 'approval', gone.map((approval) => approval.id)),
     )
-    await sweepAttachments(db, id)
+    // No index has the time of the last change: the tasks are looked at a stretch at a time
+    await deleteInParts(
+      db,
+      tasks,
+      inOrganization(tasks, id, inArray(tasks.state, FINISHED), lt(tasks.updatedAt, cutoff)),
+      (gone) => db.delete(taskMessages).where(inOrganization(taskMessages, id, inArray(taskMessages.taskId, gone.map((task) => task.id)))).then(() => {}),
+      { walk: true },
+    )
   }
 }
 
@@ -95,7 +102,7 @@ export async function deleteMessage(db: DB, organizationId: string, inboxId: str
   const message = await messageOf(db, organizationId, inboxId, messageId)
   await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.id, message.id)))
   if (message.threadId) await tidyThreads(db, organizationId, [message.threadId])
-  await sweepAttachments(db, organizationId)
+  await dropAttachmentsOf(db, organizationId, 'message', [message.id])
   await audit(db, organizationId, { actor, action: 'message.deleted', target: message.id })
   return { id: message.id, deleted: true }
 }
@@ -106,7 +113,7 @@ export async function deleteThread(db: DB, organizationId: string, inboxId: stri
   if (!thread) throw new NotFoundError('Thread', threadId)
   const removed = await db.delete(inboxMessages).where(inOrganization(inboxMessages, organizationId, eq(inboxMessages.inboxId, inboxId), eq(inboxMessages.threadId, threadId))).returning({ id: inboxMessages.id })
   await db.delete(threads).where(inOrganization(threads, organizationId, eq(threads.id, threadId)))
-  await sweepAttachments(db, organizationId)
+  await dropAttachmentsOf(db, organizationId, 'message', removed.map((message) => message.id))
   await audit(db, organizationId, { actor, action: 'thread.deleted', target: threadId, detail: { messages: removed.length } })
   return { id: threadId, deleted: true, messages: removed.length }
 }
@@ -192,7 +199,7 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
         or(sql`lower(${inboxMessages.from}) = ${address}`, sql`lower(${inboxMessages.envelopeFrom}) = ${address}`, lists(inboxMessages.to, address), lists(inboxMessages.cc, address)),
       ),
     )
-    .returning({ threadId: inboxMessages.threadId, raw: inboxMessages.rawMimePath })
+    .returning({ id: inboxMessages.id, threadId: inboxMessages.threadId, raw: inboxMessages.rawMimePath })
   counts.messages = mail.length
   counts.rawMessagesLeftInStorage = mail.filter((message) => message.raw).length
   await tidyThreads(db, organizationId, mail.flatMap(({ threadId }) => threadId ?? []))
@@ -203,18 +210,16 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
     await db.update(threads).set({ participants }).where(inOrganization(threads, organizationId, eq(threads.id, thread.id)))
   }
 
-  counts.emails = (
-    await db
-      .delete(emails)
-      .where(inOrganization(emails, organizationId, or(lists(emails.to, address), lists(emails.cc, address), lists(emails.bcc, address))))
-      .returning({ id: emails.id })
-  ).length
-  counts.approvals = (
-    await db
-      .delete(approvals)
-      .where(inOrganization(approvals, organizationId, or(lists(approvals.recipients, address), listsIn(approvals.message, '$.to', address), listsIn(approvals.message, '$.cc', address))))
-      .returning({ id: approvals.id })
-  ).length
+  const sentTo = await db
+    .delete(emails)
+    .where(inOrganization(emails, organizationId, or(lists(emails.to, address), lists(emails.cc, address), lists(emails.bcc, address))))
+    .returning({ id: emails.id })
+  counts.emails = sentTo.length
+  const held = await db
+    .delete(approvals)
+    .where(inOrganization(approvals, organizationId, or(lists(approvals.recipients, address), listsIn(approvals.message, '$.to', address), listsIn(approvals.message, '$.cc', address))))
+    .returning({ id: approvals.id })
+  counts.approvals = held.length
   counts.rules = (
     await db.delete(contactRules).where(inOrganization(contactRules, organizationId, eq(contactRules.matchType, 'address'), eq(contactRules.match, address))).returning({ id: contactRules.id })
   ).length
@@ -236,9 +241,14 @@ export async function erasePerson(db: DB, organizationId: string, input: string,
   }
 
   // What was set to go to them later does not go
-  await db.delete(scheduledMessages).where(inOrganization(scheduledMessages, organizationId, or(listsIn(scheduledMessages.message, '$.to', address), listsIn(scheduledMessages.message, '$.cc', address))))
+  const later = await db
+    .delete(scheduledMessages)
+    .where(inOrganization(scheduledMessages, organizationId, or(listsIn(scheduledMessages.message, '$.to', address), listsIn(scheduledMessages.message, '$.cc', address))))
+    .returning({ id: scheduledMessages.id })
   // The files that went with any of it
-  await sweepAttachments(db, organizationId)
+  for (const [owner, gone] of [['message', mail], ['email', sentTo], ['approval', held], ['scheduled', later]] as const) {
+    await dropAttachmentsOf(db, organizationId, owner, gone.map((row) => row.id))
+  }
 
   const hash = hashedAddress(organizationId, address)
   const [suppressed] = await db.select().from(suppressions).where(inOrganization(suppressions, organizationId, inArray(suppressions.address, [address, hash]))).limit(1)
